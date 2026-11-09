@@ -54,6 +54,18 @@ var PageSceneStatic = (() => {
     const half = lineWidth / 2;
     return Math.min(Math.max(center, boxX + half), boxX + boxWidth - half);
   }
+  function outlineInTextFrame(outline, box, rotationDegrees) {
+    if (!rotationDegrees || !Number.isFinite(rotationDegrees)) return outline;
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    const radians = -rotationDegrees * Math.PI / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    return outline.map(([x, y]) => [
+      cx + (x - cx) * cos - (y - cy) * sin,
+      cy + (x - cx) * sin + (y - cy) * cos
+    ]);
+  }
   function parsePolygon(maskPolygon) {
     if (!maskPolygon) return null;
     try {
@@ -450,7 +462,13 @@ var PageSceneStatic = (() => {
           shape: object.style.shape === "elliptical" ? "elliptical" : "rectangular",
           boxX: fitBox.x,
           boxY: fitBox.y,
-          maskPolygon: object.style.maskPolygon ? JSON.stringify(object.style.maskPolygon) : void 0,
+          maskPolygon: object.style.maskPolygon ? JSON.stringify(
+            outlineInTextFrame(
+              object.style.maskPolygon,
+              object.transform,
+              object.transform.rotationDegrees
+            )
+          ) : void 0,
           fontWeight: String(object.style.weight),
           fontStyle: object.style.fontStyle === "italic" ? "italic" : "normal"
         },

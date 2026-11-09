@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  outlineInTextFrame,
   renderPageSceneSvg,
   resolvePageScene,
   type PageSceneContentInput,
@@ -355,5 +356,74 @@ describe("contract rule 8: the editor's typography", () => {
       measureText,
     );
     expect(explicitDefaults.objects).toEqual(before.objects);
+  });
+});
+
+describe("E3: a turned text box fits the outline turned back into its own frame", () => {
+  // A lopsided outline in the text's level frame: narrow and to the right at the top.
+  const box = { x: 0, y: 0, width: 200, height: 100 };
+  const level: [number, number][] = [
+    [120, 0],
+    [200, 0],
+    [200, 100],
+    [0, 100],
+  ];
+  const object = (rotationDegrees: number, outline: [number, number][]) => ({
+    objectId: "tilted",
+    text: "ab cd",
+    transform: { ...box, rotationDegrees },
+    writingMode: "horizontal-tb" as const,
+    alignment: "center" as const,
+    style: {
+      fontFamily: "Test Font",
+      fill: "#000000",
+      stroke: "",
+      weight: 400,
+      padding: 0,
+      fontSize: 10,
+      maskPolygon: outline,
+    },
+    visible: true,
+    zIndex: 1,
+  });
+  const lines = (rotationDegrees: number, outline: [number, number][]) =>
+    resolvePageScene(
+      {
+        source: { href: "source.png", width: 400, height: 400 },
+        cleanupAssets: [],
+        textObjects: [object(rotationDegrees, outline)],
+      },
+      measureText,
+    ).objects[0].lineBoxes.map((line) => ({
+      text: line.text,
+      x: Math.round(line.x * 1000) / 1000,
+      width: Math.round(line.width * 1000) / 1000,
+    }));
+
+  it("turns an outline back to where it was", () => {
+    const turned = outlineInTextFrame(level, box, -35);
+    const back = outlineInTextFrame(turned, box, 35);
+    back.forEach(([x, y], i) => {
+      expect(x).toBeCloseTo(level[i][0], 9);
+      expect(y).toBeCloseTo(level[i][1], 9);
+    });
+    expect(outlineInTextFrame(level, box, 0)).toBe(level);
+  });
+
+  it("wraps tilted text in a tilted balloon exactly as level text in the level balloon", () => {
+    const flat = lines(0, level);
+    // The outline matters here: in it the line sits right of centre, in a plain box it doesn't.
+    const plain = lines(0, [
+      [0, 0],
+      [200, 0],
+      [200, 100],
+      [0, 100],
+    ]);
+    expect(flat).not.toEqual(plain);
+    for (const degrees of [-40, 12, 90]) {
+      expect(lines(degrees, outlineInTextFrame(level, box, -degrees))).toEqual(
+        flat,
+      );
+    }
   });
 });

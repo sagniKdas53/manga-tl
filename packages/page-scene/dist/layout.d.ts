@@ -51,4 +51,11 @@ export interface FitTextInput {
 export type TextMeasurer = (font: string, text: string) => number;
 export declare function textFitBox(box: FitBox, inset?: TextBoxInset): FitBox;
 export declare function clampLineCenter(center: number, lineWidth: number, boxX: number, boxWidth: number): number;
+/**
+ * E3 (#180): a balloon outline, given in page pixels, in the level frame of a text box drawn turned
+ * by `rotationDegrees` about the box's centre. Text is fitted level and then turned, so the outline
+ * it is narrowed to has to be turned back first; otherwise a tilted balloon's spans land on the
+ * wrong lines. A level box gets its outline back unchanged.
+ */
+export declare function outlineInTextFrame(outline: [number, number][], box: FitBox, rotationDegrees: number): [number, number][];
 export declare function fitTextInBox({ text, maxWidth, maxHeight, fontFamily, defaultFontSize, shape, boxX, boxY, maskPolygon, fontWeight, fontStyle, }: FitTextInput, measureText: TextMeasurer): FitResult;

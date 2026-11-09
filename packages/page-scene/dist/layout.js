@@ -53,6 +53,25 @@ export function clampLineCenter(center, lineWidth, boxX, boxWidth) {
     const half = lineWidth / 2;
     return Math.min(Math.max(center, boxX + half), boxX + boxWidth - half);
 }
+/**
+ * E3 (#180): a balloon outline, given in page pixels, in the level frame of a text box drawn turned
+ * by `rotationDegrees` about the box's centre. Text is fitted level and then turned, so the outline
+ * it is narrowed to has to be turned back first; otherwise a tilted balloon's spans land on the
+ * wrong lines. A level box gets its outline back unchanged.
+ */
+export function outlineInTextFrame(outline, box, rotationDegrees) {
+    if (!rotationDegrees || !Number.isFinite(rotationDegrees))
+        return outline;
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    const radians = (-rotationDegrees * Math.PI) / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    return outline.map(([x, y]) => [
+        cx + (x - cx) * cos - (y - cy) * sin,
+        cy + (x - cx) * sin + (y - cy) * cos,
+    ]);
+}
 function parsePolygon(maskPolygon) {
     if (!maskPolygon)
         return null;

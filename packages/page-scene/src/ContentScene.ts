@@ -1,6 +1,7 @@
 import {
   clampLineCenter,
   fitTextInBox,
+  outlineInTextFrame,
   textFitBox,
   type FitBox,
   type TextMeasurer,
@@ -235,7 +236,13 @@ export function resolvePageScene(
         boxX: fitBox.x,
         boxY: fitBox.y,
         maskPolygon: object.style.maskPolygon
-          ? JSON.stringify(object.style.maskPolygon)
+          ? JSON.stringify(
+              outlineInTextFrame(
+                object.style.maskPolygon,
+                object.transform,
+                object.transform.rotationDegrees,
+              ),
+            )
           : undefined,
         fontWeight: String(object.style.weight),
         fontStyle: object.style.fontStyle === "italic" ? "italic" : "normal",

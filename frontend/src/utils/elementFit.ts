@@ -1,3 +1,4 @@
+import { outlineInTextFrame } from "@manga-library/page-scene";
 import type { LayerElement } from "../types";
 import { fitTextInBox, type FitResult } from "./fitText";
 import {
@@ -44,7 +45,7 @@ export function elementFit(
     element.boxShape === "elliptical" ? "elliptical" : "rectangular",
     box.x,
     box.y,
-    element.maskPolygon,
+    outlineForFit(element.maskPolygon, raw, element.rotation),
     element.fontWeight || "normal",
     element.fontStyle || "normal",
   );
@@ -55,4 +56,35 @@ export function elementFit(
   const overflow =
     fit.lines.length * fontSize * 1.2 > (element.maxHeight || 100);
   return { box, fit, fontSize, overflow };
+}
+
+/**
+ * E3 (#180): the stored outline (page pixels, JSON) turned into the element's level frame, the
+ * scene's rule (page-scene ContentScene). Anything that isn't a list of points is passed on as it
+ * is, and the fitter ignores it as before.
+ */
+function outlineForFit(
+  maskPolygon: string | null | undefined,
+  box: FitBox,
+  rotation: number | null | undefined,
+): string | null | undefined {
+  if (!maskPolygon || !rotation) return maskPolygon;
+  let points: unknown;
+  try {
+    points = JSON.parse(maskPolygon);
+  } catch {
+    return maskPolygon;
+  }
+  const valid =
+    Array.isArray(points) &&
+    points.every(
+      (point) =>
+        Array.isArray(point) &&
+        point.length === 2 &&
+        point.every((coordinate) => typeof coordinate === "number"),
+    );
+  if (!valid) return maskPolygon;
+  return JSON.stringify(
+    outlineInTextFrame(points as [number, number][], box, rotation),
+  );
 }
