@@ -162,6 +162,49 @@ describe("SettingsModal", () => {
     expect(screen.getAllByRole("combobox")).toHaveLength(12);
   });
 
+  it(
+    "keeps polling while the provider catalog is still empty",
+    { timeout: 15000 },
+    async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const empty = {
+          ...mockSettings,
+          activeProviders: [],
+          providerModelsMap: {},
+        };
+        (safeFetch as Mock)
+          .mockResolvedValueOnce({ ok: true, json: async () => empty })
+          .mockResolvedValueOnce({ ok: true, json: async () => empty })
+          .mockResolvedValue({ ok: true, json: async () => mockSettings });
+
+        render(
+          <SettingsModal
+            isOpen={true}
+            onClose={mockOnClose}
+            token="mock-token"
+          />,
+        );
+        expect(
+          await screen.findByText(
+            /Waiting for the worker to publish providers/,
+          ),
+        ).toBeInTheDocument();
+
+        await vi.advanceTimersByTimeAsync(2000);
+        await vi.advanceTimersByTimeAsync(2000);
+        await waitFor(() => {
+          expect(
+            screen.queryByText(/Waiting for the worker to publish providers/),
+          ).toBeNull();
+        });
+        expect((safeFetch as Mock).mock.calls.length).toBeGreaterThanOrEqual(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("handles saving the updated settings", { timeout: 30000 }, async () => {
     (safeFetch as Mock).mockResolvedValueOnce({
       ok: true,
