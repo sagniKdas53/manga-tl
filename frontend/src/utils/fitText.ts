@@ -1,5 +1,6 @@
 import {
   clampLineCenter,
+  SYMBOL_FALLBACK_FAMILY,
   fitTextInBox as fitTextWithMeasurer,
   type FitResult,
   type FitTextInput,
@@ -26,6 +27,9 @@ export const fontSpecs = (elements: Iterable<FontRef>): string[] => {
     const family = element.font || "Comic Neue";
     specs.add(`${weight} ${style}16px "${family}"`);
   }
+  // The symbol font (#325) is a fallback, so nothing asks for it by name; load it with the rest,
+  // or a canvas measures ♡ in a system font before the face arrives.
+  if (specs.size > 0) specs.add(`400 16px "${SYMBOL_FALLBACK_FAMILY}"`);
   return [...specs].sort();
 };
 

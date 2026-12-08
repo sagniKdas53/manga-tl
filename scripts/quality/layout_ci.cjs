@@ -114,19 +114,29 @@ function readScenes(container) {
   });
 }
 
+/** The symbol font the renderer loads after Comic Neue (#325), when this image has it. */
+function symbolFace() {
+  const file = path.join(RENDERER_APP, "fonts/NotoSansSymbols2-Regular.ttf");
+  if (!fs.existsSync(file)) return "";
+  const bytes = fs.readFileSync(file).toString("base64");
+  return `@font-face{font-family:"Noto Sans Symbols 2";src:url(data:font/ttf;base64,${bytes})}`;
+}
+
 async function openLayout() {
   const { chromium } = require(require.resolve("playwright", { paths: [RENDERER_APP, process.cwd()] }));
   const fontDir = "/usr/share/fonts/opentype/comic-neue";
   const font = (name) => fs.readFileSync(path.join(fontDir, name)).toString("base64");
   const face =
     `@font-face{font-family:"Comic Neue";font-weight:100 599;src:url(data:font/otf;base64,${font("ComicNeue-Regular.otf")})}` +
-    `@font-face{font-family:"Comic Neue";font-weight:600 1000;src:url(data:font/otf;base64,${font("ComicNeue-Bold.otf")})}`;
+    `@font-face{font-family:"Comic Neue";font-weight:600 1000;src:url(data:font/otf;base64,${font("ComicNeue-Bold.otf")})}` +
+    symbolFace();
   const browser = await chromium.launch();
   const page = await browser.newPage();
   await page.setContent(`<!doctype html><html><head><style>${face}</style></head><body></body></html>`);
   await page.evaluate(async () => {
     await document.fonts.load('700 16px "Comic Neue"', "a");
     await document.fonts.load('400 16px "Comic Neue"', "a");
+    await document.fonts.load('400 16px "Noto Sans Symbols 2"', "\u2661");
     await document.fonts.ready;
   });
   await page.addScriptTag({ path: path.join(RENDERER_APP, "dist/scene-static.js") });

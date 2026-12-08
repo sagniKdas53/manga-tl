@@ -1,3 +1,14 @@
+/* #325: the symbol font drawn after Comic Neue, the same file the page renderer loads
+   (services/page-renderer/fonts.json). Comic Neue has no ♡; without this each machine picked its
+   own system font for it. OFL: ./assets/fonts/OFL-NotoSansSymbols2.txt */
+@font-face {
+  font-family: "Noto Sans Symbols 2";
+  src: url("./assets/fonts/NotoSansSymbols2-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
 html,
 body,
 #root {

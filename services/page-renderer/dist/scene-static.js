@@ -23,6 +23,12 @@ var PageSceneStatic = (() => {
     mountPageScene: () => mountPageScene
   });
 
+  // ../../packages/page-scene/src/fonts.ts
+  var SYMBOL_FALLBACK_FAMILY = "Noto Sans Symbols 2";
+  function fontFamilyList(family) {
+    return `"${family}", "${SYMBOL_FALLBACK_FAMILY}", sans-serif`;
+  }
+
   // ../../packages/page-scene/src/layout.ts
   var DEFAULT_TEXT_BOX_INSET = {
     paddingPx: 4,
@@ -82,7 +88,7 @@ var PageSceneStatic = (() => {
         polygonPoints = null;
       }
     }
-    const fontFor = (fontSize2) => `${fontWeight} ${fontStyle === "italic" ? "italic " : ""}${fontSize2}px "${fontFamily}", sans-serif`;
+    const fontFor = (fontSize2) => `${fontWeight} ${fontStyle === "italic" ? "italic " : ""}${fontSize2}px ${fontFamilyList(fontFamily)}`;
     const measure = (fontSize2, value) => measureText(fontFor(fontSize2), value);
     const paragraphs = cleanText.split("\n");
     const wrapText = (fontSize2) => {
@@ -388,7 +394,7 @@ var PageSceneStatic = (() => {
   }
   function fontSpec(style, fontSize) {
     const italic = style.fontStyle === "italic" ? "italic " : "";
-    return `${style.weight} ${italic}${fontSize}px "${style.fontFamily}", sans-serif`;
+    return `${style.weight} ${italic}${fontSize}px ${fontFamilyList(style.fontFamily)}`;
   }
   function fixedFontSize(style) {
     const size = style.fontSize;
@@ -518,7 +524,7 @@ var PageSceneStatic = (() => {
       if (!resolved || resolved.lineBoxes.length === 0) return "";
       const centerX = object.transform.x + object.transform.width / 2;
       const centerY = object.transform.y + object.transform.height / 2;
-      const common = `font-family="${escapeXml(object.style.fontFamily)}" font-size="${svgNumber(resolved.fontSize)}" font-weight="${svgNumber(object.style.weight)}"${object.style.fontStyle === "italic" ? ' font-style="italic"' : ""} text-anchor="start" style="writing-mode:${escapeXml(object.writingMode)}"`;
+      const common = `font-family="${escapeXml(`"${object.style.fontFamily}", "${SYMBOL_FALLBACK_FAMILY}"`)}" font-size="${svgNumber(resolved.fontSize)}" font-weight="${svgNumber(object.style.weight)}"${object.style.fontStyle === "italic" ? ' font-style="italic"' : ""} text-anchor="start" style="writing-mode:${escapeXml(object.writingMode)}"`;
       const lineText = (line, paint) => `<text x="${svgNumber(line.x)}" y="${svgNumber(line.y + line.height * 0.8)}" ${paint} ${common}>${escapeXml(line.text)}</text>`;
       const strokePass = object.style.stroke ? resolved.lineBoxes.map(
         (line) => lineText(

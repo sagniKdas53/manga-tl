@@ -5,6 +5,7 @@ import {
   type FitBox,
   type TextMeasurer,
 } from "./layout.js";
+import { fontFamilyList, SYMBOL_FALLBACK_FAMILY } from "./fonts.js";
 
 export interface SceneAsset {
   href: string;
@@ -154,7 +155,7 @@ export interface ResolvedPageScene {
 
 function fontSpec(style: SceneTextStyle, fontSize: number) {
   const italic = style.fontStyle === "italic" ? "italic " : "";
-  return `${style.weight} ${italic}${fontSize}px "${style.fontFamily}", sans-serif`;
+  return `${style.weight} ${italic}${fontSize}px ${fontFamilyList(style.fontFamily)}`;
 }
 
 /** The user's fixed size when it is a usable number, else undefined (auto-fit). */
@@ -343,7 +344,8 @@ export function renderPageSceneSvg(scene: ResolvedPageScene): string {
       if (!resolved || resolved.lineBoxes.length === 0) return "";
       const centerX = object.transform.x + object.transform.width / 2;
       const centerY = object.transform.y + object.transform.height / 2;
-      const common = `font-family="${escapeXml(object.style.fontFamily)}" font-size="${svgNumber(resolved.fontSize)}" font-weight="${svgNumber(object.style.weight)}"${object.style.fontStyle === "italic" ? ' font-style="italic"' : ""} text-anchor="start" style="writing-mode:${escapeXml(object.writingMode)}"`;
+      // The symbol font after the family, as in fontSpec, so the SVG draws the glyphs it measured.
+      const common = `font-family="${escapeXml(`"${object.style.fontFamily}", "${SYMBOL_FALLBACK_FAMILY}"`)}" font-size="${svgNumber(resolved.fontSize)}" font-weight="${svgNumber(object.style.weight)}"${object.style.fontStyle === "italic" ? ' font-style="italic"' : ""} text-anchor="start" style="writing-mode:${escapeXml(object.writingMode)}"`;
       const lineText = (line: ResolvedLineBox, paint: string) =>
         `<text x="${svgNumber(line.x)}" y="${svgNumber(line.y + line.height * 0.8)}" ${paint} ${common}>${escapeXml(line.text)}</text>`;
       // Torii's order: the stroke pass for every line first, then the fill pass for every line.

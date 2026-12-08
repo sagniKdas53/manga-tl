@@ -1,3 +1,5 @@
+import { fontFamilyList } from "./fonts.js";
+
 export interface FitResult {
   fontSize: number;
   lines: string[];
@@ -179,7 +181,7 @@ export function fitTextInBox(
   }
 
   const fontFor = (fontSize: number) =>
-    `${fontWeight} ${fontStyle === "italic" ? "italic " : ""}${fontSize}px "${fontFamily}", sans-serif`;
+    `${fontWeight} ${fontStyle === "italic" ? "italic " : ""}${fontSize}px ${fontFamilyList(fontFamily)}`;
   const measure = (fontSize: number, value: string) =>
     measureText(fontFor(fontSize), value);
   const paragraphs = cleanText.split("\n");
