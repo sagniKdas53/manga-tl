@@ -184,6 +184,53 @@ describe("MoveChapterDialog", () => {
     });
   });
 
+  it("ignores a dry run that answers after the destination changed", async () => {
+    let answerDryRun: (body: unknown) => void = () => {};
+    mockSafeFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/series?"))
+        return ok({ content: [from, naruto, korean] });
+      if (url.startsWith("/api/series/s2/chapters")) return ok({ content: [] });
+      if (url.startsWith("/api/series/s3/chapters")) return ok({ content: [] });
+      if (url.endsWith("/move") && JSON.parse(init!.body as string).dryRun)
+        return new Promise((resolve) => {
+          answerDryRun = (body) =>
+            resolve({
+              ok: true,
+              status: 200,
+              json: () => Promise.resolve(body),
+            });
+        });
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+    render(
+      <MoveChapterDialog
+        open
+        onClose={vi.fn()}
+        user={user}
+        chapter={chapter}
+        series={from}
+        onMoved={vi.fn()}
+      />,
+    );
+    await pick("Solo Leveling");
+    await screen.findByLabelText(/Chapter number/);
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    await waitFor(() =>
+      expect(
+        mockSafeFetch.mock.calls.some(([url]) => String(url).endsWith("/move")),
+      ).toBe(true),
+    );
+
+    // The user picks another series while the first dry run is still out.
+    await pick("Naruto");
+    answerDryRun({ unkeptSettings: ["qaVlmModel"] });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Move" })).toBeEnabled(),
+    );
+    expect(screen.queryByText(/can't be kept/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Move anyway" })).toBeNull();
+  });
+
   it("does not offer the library to a chapter that is already a one-shot", async () => {
     render(
       <MoveChapterDialog
