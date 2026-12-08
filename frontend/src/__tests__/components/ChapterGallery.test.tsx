@@ -475,6 +475,99 @@ describe("ChapterGallery Component", () => {
     });
   });
 
+  it("asks for a project export from its own button", async () => {
+    mockSafeFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      headers: { get: () => "application/json" },
+      json: () => Promise.resolve({ message: "started" }),
+    });
+
+    render(
+      <ChapterGallery
+        mode="dark"
+        user={mockUser}
+        selectedSeries={mockSeries}
+        selectedChapter={mockChapter}
+        setSelectedChapter={mockSetSelectedChapter}
+        pages={mockPages}
+        setPages={mockSetPages}
+        pagesTotalCount={mockPages.length}
+        hasMorePages={false}
+        isLoadingMorePages={false}
+        onLoadMorePages={mockOnLoadMorePages}
+        refreshPages={mockRefreshPages}
+        sortAsc={true}
+        onToggleSort={mockOnToggleSort}
+        onSelectPage={mockOnSelectPage}
+        isLoadingDetails={false}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Export project (ZIP)" }),
+    );
+
+    await waitFor(() => {
+      expect(mockSafeFetch).toHaveBeenCalledWith(
+        "/api/series/chapters/c1/export?format=project",
+        expect.any(Object),
+      );
+    });
+  });
+
+  it("imports several page projects in page order and stops at a failure", async () => {
+    const sent: string[] = [];
+    mockSafeFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === "/api/chapters/c1/import-project") {
+        const file = (init?.body as FormData).get("file") as File;
+        sent.push(file.name);
+        if (file.name === "page-010.zip") {
+          return Promise.resolve({
+            ok: false,
+            json: () => Promise.resolve({ message: "bad archive" }),
+          });
+        }
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+    });
+
+    render(
+      <ChapterGallery
+        mode="dark"
+        user={mockUser}
+        selectedSeries={mockSeries}
+        selectedChapter={mockChapter}
+        setSelectedChapter={mockSetSelectedChapter}
+        pages={mockPages}
+        setPages={mockSetPages}
+        pagesTotalCount={mockPages.length}
+        hasMorePages={false}
+        isLoadingMorePages={false}
+        onLoadMorePages={mockOnLoadMorePages}
+        refreshPages={mockRefreshPages}
+        sortAsc={true}
+        onToggleSort={mockOnToggleSort}
+        onSelectPage={mockOnSelectPage}
+        isLoadingDetails={false}
+      />,
+    );
+    const projInput = document.querySelector(
+      "#project-import-upload",
+    ) as HTMLInputElement;
+    const files = [
+      "page-010.zip",
+      "page-002.zip",
+      "page-011.zip",
+      "page-001.zip",
+    ].map((name) => new File(["1"], name, { type: "application/zip" }));
+    fireEvent.change(projInput, { target: { files } });
+
+    await waitFor(() => {
+      expect(sent).toEqual(["page-001.zip", "page-002.zip", "page-010.zip"]);
+      expect(mockRefreshPages).toHaveBeenCalled();
+    });
+  });
+
   it("handles uploading multiple pages with progress", async () => {
     interface MockXHR {
       open: ReturnType<typeof vi.fn>;

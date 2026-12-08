@@ -33,6 +33,7 @@ const defaultProps: ChapterHeaderProps = {
   onEditClick: vi.fn(),
   onImportClick: vi.fn(),
   onExportClick: vi.fn(),
+  onExportProjectClick: vi.fn(),
   onReexportClick: vi.fn(),
   onClearExportsClick: vi.fn(),
   onUploadClick: vi.fn(),
@@ -174,6 +175,12 @@ describe("ChapterHeader", () => {
     render(<ChapterHeader {...defaultProps} />);
     fireEvent.click(screen.getByText("Export chapter (ZIP)"));
     expect(defaultProps.onExportClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls onExportProjectClick when Export project clicked", () => {
+    render(<ChapterHeader {...defaultProps} />);
+    fireEvent.click(screen.getByText("Export project (ZIP)"));
+    expect(defaultProps.onExportProjectClick).toHaveBeenCalledTimes(1);
   });
 
   it("calls onDeleteClick when Delete chapter clicked", () => {
