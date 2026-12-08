@@ -227,7 +227,10 @@ export const SeriesDetails: React.FC<SeriesDetailsProps> = ({
             headers: { Authorization: `Bearer ${user.token}` },
           });
           if (res.ok) {
+            // As for a move: filtering alone leaves the next batch's offset one too far along,
+            // so the loaded batches are refetched too (#313).
             setChapters((prev) => prev.filter((c) => c.id !== chapterId));
+            void refreshChapters?.();
             showToast("Chapter deleted successfully", "success");
           } else if (res.status === 403) {
             showToast(
