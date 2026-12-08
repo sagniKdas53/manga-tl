@@ -1151,6 +1151,11 @@ pub struct MoveChapterInput {
     /// would resolve it differently, so it keeps behaving the same.
     #[serde(default)]
     pub keepSettings: bool,
+    /// Check the move without making it: answers `{"unkeptSettings": [...]}` (or the refusal the
+    /// move itself would give) and changes nothing. The Move dialog asks this first, so it can
+    /// warn before the move about settings `keepSettings` can't keep (#308).
+    #[serde(default)]
+    pub dryRun: bool,
 }
 
 #[derive(Serialize)]
@@ -1161,6 +1166,8 @@ pub struct MoveChapterDto {
     pub series: SeriesDto,
     /// The one-shot the move emptied and deleted, if any.
     pub removedSeriesId: Option<Uuid>,
+    /// Settings `keepSettings` could not keep (see `unkept_settings`); empty without it.
+    pub unkeptSettings: Vec<&'static str>,
 }
 
 /// The chapter's settings columns, in the order `move_chapter`'s UPDATE binds them.
@@ -1218,6 +1225,18 @@ impl ChapterSettings {
         }
     }
 
+    /// The global values a move resolves against, for a chapter whose OCR provider resolves to
+    /// `ocr_provider`. Local OCR takes its own global model, as the job path does
+    /// (`global_ocr_model` in the coordinator); pinning the VLM default there would hand local
+    /// OCR a cloud model (#308 case 2).
+    fn of_global_for_ocr_provider(g: &GlobalSettings, ocr_provider: &str) -> Self {
+        let mut global = Self::of_global(g);
+        if ocr_provider == "local" {
+            global.ocr_model = Some(g.local_ocr_model.clone()).filter(|v| !v.trim().is_empty());
+        }
+        global
+    }
+
     fn of_global(g: &GlobalSettings) -> Self {
         let text = |v: &str| Some(v.to_string()).filter(|v| !v.trim().is_empty());
         Self {
@@ -1236,6 +1255,43 @@ impl ChapterSettings {
             use_fallback_models: Some(g.use_fallback_models),
         }
     }
+}
+
+/// The text settings a `keepSettings` move can't keep, by their API names (#308 case 1). The chapter
+/// leaves one unset, it resolves to nothing through the old series and the global default (so
+/// there is no value to pin: a blank on the chapter reads as unset), and the new series sets it.
+/// After the move the chapter takes the new series' value. The Move dialog names these and lets
+/// the user decide.
+fn unkept_settings(
+    chapter: &ChapterSettings,
+    from: &ChapterSettings,
+    to: &ChapterSettings,
+    global: &ChapterSettings,
+) -> Vec<&'static str> {
+    let set = |v: &Option<String>| {
+        v.as_deref()
+            .is_some_and(|v| crate::resolve::is_override(Some(v)))
+    };
+    type Field = fn(&ChapterSettings) -> &Option<String>;
+    let fields: [(&'static str, Field); 10] = [
+        ("ocrProvider", |s| &s.ocr_provider),
+        ("ocrModel", |s| &s.ocr_model),
+        ("tlProvider", |s| &s.tl_provider),
+        ("tlModel", |s| &s.tl_model),
+        ("qaProvider", |s| &s.qa_provider),
+        ("qaLlmModel", |s| &s.qa_llm_model),
+        ("qaVlmModel", |s| &s.qa_vlm_model),
+        ("qaMode", |s| &s.qa_mode),
+        ("routingStrategy", |s| &s.routing_strategy),
+        ("cleanupMode", |s| &s.cleanup_mode),
+    ];
+    fields
+        .into_iter()
+        .filter(|(_, field)| {
+            !set(field(chapter)) && !set(field(from)) && !set(field(global)) && set(field(to))
+        })
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// `keepSettings`: for each setting the chapter leaves unset, the value it resolves to through
@@ -1525,16 +1581,28 @@ pub async fn move_chapter(
         }
 
         let own = ChapterSettings::of_chapter(&chapter);
-        let settings = if dto.keepSettings {
-            pin_settings(
-                &own,
-                &ChapterSettings::of_series(&source),
-                &ChapterSettings::of_series(&target),
-                &ChapterSettings::of_global(&global),
+        let (settings, unkept) = if dto.keepSettings {
+            let from = ChapterSettings::of_series(&source);
+            let to = ChapterSettings::of_series(&target);
+            let ocr_provider = resolve_model(
+                chapter.ocr_provider.as_deref(),
+                source.ocr_provider.as_deref(),
+                &global.ocr_provider,
+            );
+            let global = ChapterSettings::of_global_for_ocr_provider(&global, &ocr_provider);
+            (
+                pin_settings(&own, &from, &to, &global),
+                unkept_settings(&own, &from, &to, &global),
             )
         } else {
-            own
+            (own, Vec::new())
         };
+        if dto.dryRun {
+            // Dropping the transaction rolls back anything done above (a new one-shot's row).
+            return Err(MoveRefusal::Response(
+                Json(json!({ "unkeptSettings": unkept })).into_response(),
+            ));
+        }
         let moved: Chapter = sqlx::query_as(
             "UPDATE chapters SET series_id = $2, chapter_number = $3, ocr_provider = $4, \
              ocr_model = $5, tl_provider = $6, tl_model = $7, qa_provider = $8, \
@@ -1581,11 +1649,12 @@ pub async fn move_chapter(
             target.id,
             (!removed).then_some(source.id),
             removed.then_some(source.id),
+            unkept,
         ))
     }
     .await;
 
-    let (chapter, target_id, source_left, removed) = match moved {
+    let (chapter, target_id, source_left, removed, unkept) = match moved {
         Ok(moved) => moved,
         Err(MoveRefusal::Response(response)) => return response,
         Err(MoveRefusal::Db(err)) => {
@@ -1614,6 +1683,7 @@ pub async fn move_chapter(
         chapter: chapter_dto,
         series: to_series_dto(&state, &row.series, resolved, row.oneshot_chapter_id),
         removedSeriesId: removed,
+        unkeptSettings: unkept,
     })
     .into_response()
 }
@@ -2423,5 +2493,59 @@ mod tests {
             &global,
         );
         assert_eq!(pinned.tl_model, None);
+    }
+
+    #[test]
+    fn an_empty_global_value_is_reported_not_pinned() {
+        let mut empty = settings(None, None);
+        empty.qa_vlm_model = None;
+        let mut target = settings(None, None);
+        target.qa_vlm_model = Some("new/vlm".into());
+        let mut global = settings(Some("global/tl"), Some("auto"));
+        global.qa_vlm_model = None;
+
+        assert_eq!(
+            unkept_settings(&empty, &empty, &target, &global),
+            vec!["qaVlmModel"]
+        );
+        // The chapter's own value, or a value through the old series or the global, is kept.
+        let mut own = empty.clone();
+        own.qa_vlm_model = Some("mine/vlm".into());
+        assert!(unkept_settings(&own, &empty, &target, &global).is_empty());
+        let mut old = empty.clone();
+        old.qa_vlm_model = Some("old/vlm".into());
+        assert!(unkept_settings(&empty, &old, &target, &global).is_empty());
+        // A new series that leaves it unset changes nothing.
+        assert!(unkept_settings(&empty, &empty, &empty, &global).is_empty());
+    }
+
+    #[test]
+    fn local_ocr_pins_the_local_global_model() {
+        let g = GlobalSettings {
+            ocr_model: "cloud/vlm".into(),
+            local_ocr_model: "PP-OCRv6".into(),
+            ..GlobalSettings::default()
+        };
+        assert_eq!(
+            ChapterSettings::of_global_for_ocr_provider(&g, "local")
+                .ocr_model
+                .as_deref(),
+            Some("PP-OCRv6")
+        );
+        assert_eq!(
+            ChapterSettings::of_global_for_ocr_provider(&g, "openrouter")
+                .ocr_model
+                .as_deref(),
+            Some("cloud/vlm")
+        );
+        let mut target = settings(None, None);
+        target.ocr_model = Some("other/vlm".into());
+        let pinned = pin_settings(
+            &settings(None, None),
+            &settings(None, None),
+            &target,
+            &ChapterSettings::of_global_for_ocr_provider(&g, "local"),
+        );
+        assert_eq!(pinned.ocr_model.as_deref(), Some("PP-OCRv6"));
     }
 }

@@ -1870,6 +1870,8 @@ export interface components {
              * @description Number in the destination; absent keeps the current one. A one-shot is always 1.
              */
             chapterNumber?: number;
+            /** @description Check the move without making it: answers {"unkeptSettings": [...]} (or the refusal the move would give) and changes nothing (#308). */
+            dryRun?: boolean;
             /** @description Write onto the chapter the values it resolved to before the move wherever the new series would resolve it differently. */
             keepSettings?: boolean;
             oneshot?: boolean;
@@ -1884,6 +1886,8 @@ export interface components {
              */
             removedSeriesId?: string;
             series?: components["schemas"]["SeriesDto"];
+            /** @description Settings keepSettings could not keep, by API name: the chapter resolved them to nothing and the new series sets them (#308). Empty without keepSettings. */
+            unkeptSettings?: string[];
         };
     };
     responses: never;

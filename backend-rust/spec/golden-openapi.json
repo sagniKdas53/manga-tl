@@ -1485,6 +1485,10 @@
             "format": "double",
             "type": "number"
           },
+          "dryRun": {
+            "description": "Check the move without making it: answers {\"unkeptSettings\": [...]} (or the refusal the move would give) and changes nothing (#308).",
+            "type": "boolean"
+          },
           "keepSettings": {
             "description": "Write onto the chapter the values it resolved to before the move wherever the new series would resolve it differently.",
             "type": "boolean"
@@ -1511,6 +1515,13 @@
           },
           "series": {
             "$ref": "#/components/schemas/SeriesDto"
+          },
+          "unkeptSettings": {
+            "description": "Settings keepSettings could not keep, by API name: the chapter resolved them to nothing and the new series sets them (#308). Empty without keepSettings.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"

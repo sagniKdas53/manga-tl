@@ -75,7 +75,7 @@ fn effective(default_model: &str, list: &[String]) -> String {
 
 /// The global settings values ChapterDto resolution needs. Field names mirror the
 /// SystemSettingsDto accessors used inside SeriesController.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct GlobalSettings {
     pub ocr_provider: String,
     pub ocr_model: String,
