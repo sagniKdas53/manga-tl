@@ -219,7 +219,9 @@ pub async fn setting_value(pool: &PgPool, key: &str, default: &str) -> String {
 }
 
 /// Upsert mirroring saveSetting(): nulls are skipped by CALLERS (Java checks before calling).
-pub async fn save_setting(pool: &PgPool, key: &str, value: &str) {
+/// A database error comes back to the caller, which answers the request with it (#238: a value
+/// too long for the old varchar(255) column used to panic the handler).
+pub async fn save_setting(pool: &PgPool, key: &str, value: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO system_settings (setting_key, setting_value, updated_at) \
          VALUES ($1, $2, now()) \
@@ -228,8 +230,8 @@ pub async fn save_setting(pool: &PgPool, key: &str, value: &str) {
     .bind(key)
     .bind(value)
     .execute(pool)
-    .await
-    .expect("settings upsert");
+    .await?;
+    Ok(())
 }
 
 pub async fn load_global_settings(pool: &PgPool, defaults: &PipelineDefaults) -> GlobalSettings {

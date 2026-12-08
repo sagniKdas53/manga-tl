@@ -621,6 +621,37 @@ async fn settings_get_put_roundtrip_and_validate_overrides() {
     .await
     .expect("custom models persisted");
     assert!(stored.contains("stealth/space-bunny-alpha"));
+
+    // #238: ten entries are far past the old varchar(255) limit; they save and read back.
+    let ten: Vec<serde_json::Value> = (0..10)
+        .map(|i| serde_json::json!({"provider":"openrouter","task":"tl","id":format!("vendor/a-long-model-name-{i}:free")}))
+        .collect();
+    let (status, _, saved) = send(
+        app.clone(),
+        "PUT",
+        "/tlhub/api/settings/custom-models",
+        Some(&token),
+        Some(serde_json::Value::Array(ten.clone()).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "a long list saves; got {saved:?}");
+    assert_eq!(saved, serde_json::Value::Array(ten.clone()));
+    let stored: String = sqlx::query_scalar(
+        "SELECT setting_value FROM system_settings WHERE setting_key = 'customModels'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("ten custom models persisted");
+    assert!(stored.len() > 255, "the test really is past the old limit");
+    let (_, _, settings) = send(
+        app.clone(),
+        "GET",
+        "/tlhub/api/settings",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(settings["customModels"], serde_json::Value::Array(ten));
     state.providers.set_custom_models(Vec::new());
 
     // --- restore shared state ---
