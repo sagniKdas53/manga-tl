@@ -46,8 +46,9 @@ const pick = async (name: string) => {
   fireEvent.click(await screen.findByRole("option", { name }));
 };
 
+/** The body of the last move request (the real move; a dry run, if any, comes first). */
 const moveBody = () => {
-  const [, init] = mockSafeFetch.mock.calls.find(([url]) =>
+  const [, init] = mockSafeFetch.mock.calls.findLast(([url]) =>
     String(url).endsWith("/move"),
   )!;
   return JSON.parse(init.body as string);
@@ -134,6 +135,53 @@ describe("MoveChapterDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Move" }));
     await waitFor(() => expect(onMoved).toHaveBeenCalled());
     expect(moveBody()).toEqual({ oneshot: true, keepSettings: false });
+  });
+
+  it("warns about a setting it can't keep, and moves only when told to move anyway", async () => {
+    const onMoved = vi.fn();
+    const bodies: Record<string, unknown>[] = [];
+    mockSafeFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/series?"))
+        return ok({ content: [from, naruto, korean] });
+      if (url.startsWith("/api/series/s3/chapters")) return ok({ content: [] });
+      if (url.endsWith("/move")) {
+        const body = JSON.parse(init!.body as string);
+        bodies.push(body);
+        return body.dryRun
+          ? ok({ unkeptSettings: ["qaVlmModel"] })
+          : ok({ chapter: { ...chapter, seriesId: "s3" }, series: korean });
+      }
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+    render(
+      <MoveChapterDialog
+        open
+        onClose={vi.fn()}
+        user={user}
+        chapter={chapter}
+        series={from}
+        onMoved={onMoved}
+      />,
+    );
+    await pick("Solo Leveling");
+    await screen.findByLabelText(/Chapter number/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(
+      await screen.findByText(/can't be kept: QA VLM model/),
+    ).toBeInTheDocument();
+    expect(onMoved).not.toHaveBeenCalled();
+    expect(bodies).toEqual([
+      { seriesId: "s3", chapterNumber: 6, keepSettings: true, dryRun: true },
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Move anyway" }));
+    await waitFor(() => expect(onMoved).toHaveBeenCalled());
+    expect(bodies[1]).toEqual({
+      seriesId: "s3",
+      chapterNumber: 6,
+      keepSettings: true,
+    });
   });
 
   it("does not offer the library to a chapter that is already a one-shot", async () => {

@@ -22,6 +22,10 @@ import { safeFetch } from "../utils";
  * pages, layers and renders stay as they are and nothing re-renders. Here the user picks where
  * it goes and its number there; a number already taken is shown before confirming, and the
  * server's 409 (with the next free number) covers a series too long to check from here.
+ *
+ * With "keep settings" on, Move first asks the server for a dry run (#308). A setting the chapter
+ * resolves to nothing today can't be kept if the new series sets one; the dialog names those and
+ * the user can check them, then click Move anyway.
  */
 
 export interface MoveChapterResult {
@@ -30,7 +34,23 @@ export interface MoveChapterResult {
   series: Series;
   /** The one-shot the move emptied and deleted, if any. */
   removedSeriesId?: string | null;
+  /** Settings `keepSettings` could not keep (API names). */
+  unkeptSettings?: string[];
 }
+
+/** How the dialog names a setting the server could not keep. */
+const SETTING_LABELS: Record<string, string> = {
+  ocrProvider: "OCR provider",
+  ocrModel: "OCR model",
+  tlProvider: "translation provider",
+  tlModel: "translation model",
+  qaProvider: "QA provider",
+  qaLlmModel: "QA LLM model",
+  qaVlmModel: "QA VLM model",
+  qaMode: "QA mode",
+  routingStrategy: "routing strategy",
+  cleanupMode: "cleanup mode",
+};
 
 interface MoveChapterDialogProps {
   open: boolean;
@@ -72,6 +92,8 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
   const [keepSettings, setKeepSettings] = useState(true);
   const [moving, setMoving] = useState(false);
   const [error, setError] = useState("");
+  // What the dry run said keepSettings can't keep; null until it has run for this choice.
+  const [unkept, setUnkept] = useState<string[] | null>(null);
 
   const label = chapter.title || `Chapter ${chapter.chapterNumber}`;
   const fromOneshot = isOneshot(series);
@@ -86,6 +108,7 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
       setNumber(chapter.chapterNumber);
       setKeepSettings(true);
       setError("");
+      setUnkept(null);
     });
     // Every page (the server serves at most 100 a page), so the search covers the whole
     // library; capped so a huge library can't keep the dialog fetching.
@@ -156,31 +179,48 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
   const canMove =
     !moving && (toLibrary || (Boolean(target) && number >= 0 && !clash));
 
+  const postMove = async (dryRun: boolean) => {
+    const request = toLibrary
+      ? { oneshot: true, keepSettings }
+      : { seriesId: target!.id, chapterNumber: number, keepSettings };
+    const res = await safeFetch(`/api/series/chapters/${chapter.id}/move`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${user.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(dryRun ? { ...request, dryRun: true } : request),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      if (res.status === 409 && typeof body?.nextFreeNumber === "number") {
+        setNumber(body.nextFreeNumber);
+      }
+      setError(body?.message || body?.detail || "The move failed.");
+      return null;
+    }
+    return body;
+  };
+
   const handleMove = async () => {
     if (!canMove) return;
     setMoving(true);
     setError("");
     try {
-      const res = await safeFetch(`/api/series/chapters/${chapter.id}/move`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${user.token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(
-          toLibrary
-            ? { oneshot: true, keepSettings }
-            : { seriesId: target!.id, chapterNumber: number, keepSettings },
-        ),
-      });
-      const body = await res.json().catch(() => null);
-      if (!res.ok) {
-        if (res.status === 409 && typeof body?.nextFreeNumber === "number") {
-          setNumber(body.nextFreeNumber);
+      // Ask first, unless the user has already seen the warning for this choice.
+      if (keepSettings && unkept === null) {
+        const preview = await postMove(true);
+        if (!preview) return;
+        const names: string[] = Array.isArray(preview.unkeptSettings)
+          ? preview.unkeptSettings
+          : [];
+        if (names.length > 0) {
+          setUnkept(names);
+          return;
         }
-        setError(body?.message || body?.detail || "The move failed.");
-        return;
       }
+      const body = await postMove(false);
+      if (!body) return;
       onMoved(body as MoveChapterResult);
       onClose();
     } catch {
@@ -213,6 +253,7 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
             setDestination(value);
             setTaken(null);
             setError("");
+            setUnkept(null);
           }}
           getOptionLabel={(option) => option.label}
           isOptionEqualToValue={(a, b) => a.id === b.id}
@@ -230,7 +271,10 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
             label="Chapter number"
             type="number"
             value={number}
-            onChange={(e) => setNumber(parseFloat(e.target.value) || 0)}
+            onChange={(e) => {
+              setNumber(parseFloat(e.target.value) || 0);
+              setUnkept(null);
+            }}
             error={clash}
             helperText={
               clash
@@ -270,7 +314,10 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
           control={
             <Checkbox
               checked={keepSettings}
-              onChange={(e) => setKeepSettings(e.target.checked)}
+              onChange={(e) => {
+                setKeepSettings(e.target.checked);
+                setUnkept(null);
+              }}
             />
           }
           label="Keep this chapter's models and settings"
@@ -283,6 +330,21 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
             ? "Anything it would otherwise pick up from the new series is set on the chapter."
             : "Anything not set on the chapter comes from the new series."}
         </Typography>
+
+        {keepSettings && unkept && unkept.length > 0 && (
+          <Alert
+            severity="warning"
+            sx={{ mt: 2 }}
+          >
+            {unkept.length === 1 ? "This setting" : "These settings"} can&apos;t
+            be kept:{" "}
+            {unkept.map((name) => SETTING_LABELS[name] ?? name).join(", ")}. The
+            chapter has no value for {unkept.length === 1 ? "it" : "them"} now,
+            and {target?.title ?? "the new series"} sets one, so the chapter
+            will use {target?.title ?? "the new series"}&apos;s. Check{" "}
+            {unkept.length === 1 ? "it" : "them"}, then click Move anyway.
+          </Alert>
+        )}
 
         {error && (
           <Alert
@@ -313,7 +375,7 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
             ) : null
           }
         >
-          {moving ? "Moving…" : "Move"}
+          {moving ? "Moving…" : unkept?.length ? "Move anyway" : "Move"}
         </Button>
       </DialogActions>
     </Dialog>
