@@ -2861,7 +2861,7 @@ pub async fn insert_image_public(
 /// one, since a version 2 file simply has no groups.
 const PROJECT_SCHEMA_VERSION: u64 = 3;
 
-fn validate_project_schema(project_json: &[u8]) -> Result<(), &'static str> {
+pub(crate) fn validate_project_schema(project_json: &[u8]) -> Result<(), &'static str> {
     let root: serde_json::Value =
         serde_json::from_slice(project_json).map_err(|_| "project.json is not valid JSON")?;
     match root
@@ -2882,7 +2882,7 @@ fn validate_project_schema(project_json: &[u8]) -> Result<(), &'static str> {
 
 /// Tracker R7: the archive's `cleanup/<sha256>.png` files. Each name must be the digest of its
 /// bytes; one that is not makes the whole archive unreadable rather than a page with a wrong patch.
-fn archive_cleanup_assets(
+pub(crate) fn archive_cleanup_assets(
     entries: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut assets = Vec::new();

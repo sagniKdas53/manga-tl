@@ -516,6 +516,79 @@ async fn export_zip_metadata_cache_hit_and_notifications() {
         "a pending revision cannot fall back: {pending_error}"
     );
 
+    // --- #205: the project export needs no render, so the pending revision does not stop it ---
+    let image_id: Uuid = sqlx::query_scalar("SELECT image_id FROM pages WHERE id = $1")
+        .bind(page_id)
+        .fetch_one(&pool)
+        .await
+        .expect("export image");
+    state
+        .storage
+        .upload_bytes(
+            &format!("originals/{image_id}.png"),
+            png_bytes(),
+            "image/png",
+        )
+        .await
+        .expect("re-upload original");
+    let _ = redis.delete(&format!("notifications:user:{user_id}")).await;
+    manga_backend::export::build_and_upload_export_of(
+        state.clone(),
+        chapter_id,
+        Some(user_id),
+        false,
+        manga_backend::export::ExportKind::Project,
+    )
+    .await;
+    let notes = pending_notifications(&redis, user_id).await;
+    assert!(
+        notes.iter().any(|n| n["type"] == "EXPORT_SUCCESS"),
+        "project export succeeds without a render: {notes:?}"
+    );
+    let keys = state
+        .storage
+        .list_keys_under_prefix(&format!("exports/{chapter_id}_"))
+        .await;
+    assert_eq!(keys.len(), 1, "one project zip: {keys:?}");
+    assert!(keys[0].ends_with("-project.zip"), "{keys:?}");
+    let zip_bytes = state
+        .storage
+        .download_bytes(&keys[0])
+        .await
+        .expect("project zip");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).expect("zip opens");
+    let mut names: Vec<String> = archive
+        .file_names()
+        .map(|n| n.expect("entry name").into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["meta-data.json", "page-001.zip"]);
+    let mut inner = Vec::new();
+    archive
+        .by_name("page-001.zip")
+        .expect("page project")
+        .read_to_end(&mut inner)
+        .expect("read page project");
+    let mut page_archive =
+        zip::ZipArchive::new(std::io::Cursor::new(inner)).expect("page project opens");
+    let mut original = Vec::new();
+    page_archive
+        .by_name("original.png")
+        .expect("the original, under its own extension")
+        .read_to_end(&mut original)
+        .expect("read original");
+    assert_eq!(original, png_bytes(), "the upload's own bytes");
+    let project: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
+        page_archive.by_name("project.json").expect("project.json"),
+    ))
+    .expect("project.json parses");
+    assert_eq!(project["schemaVersion"], 3);
+    assert_eq!(project["pageNumber"], 1);
+    assert_eq!(project["layers"][0]["type"], "translation");
+    assert_eq!(project["layers"][0]["elements"][0]["text"], "Hello");
+    assert!(project["exportedAt"].is_string());
+    manga_backend::export::clear_chapter_exports(&state, chapter_id).await;
+
     let _ = redis.delete(&format!("notifications:user:{user_id}")).await;
     cleanup_series(&pool, series_id).await;
     cleanup_series(&pool, empty_series).await;

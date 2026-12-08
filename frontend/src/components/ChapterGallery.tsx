@@ -310,37 +310,60 @@ export const ChapterGallery: React.FC<ChapterGalleryProps> = ({
   const handleProjectImportUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
   ) => {
-    const file = e.target.files?.[0];
-    if (!file || !selectedChapter || !user) return;
+    // #205: several page projects at once -- the page-NNN.zip files of a chapter project export
+    // -- go in name order, one at a time, since each import appends the next page.
+    const files = Array.from(e.target.files ?? []).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true }),
+    );
+    if (files.length === 0 || !selectedChapter || !user) return;
 
     // Reset input value so onChange triggers again for same file if needed
     e.target.value = "";
 
     setIsImportingProject(true);
-    showToast("Importing project layers...", "info");
+    showToast(
+      files.length > 1
+        ? `Importing ${files.length} page projects...`
+        : "Importing project layers...",
+      "info",
+    );
 
-    const formData = new FormData();
-    formData.append("file", file);
-
+    let imported = 0;
     try {
-      const res = await safeFetch(
-        `/api/chapters/${selectedChapter.id}/import-project`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${user.token}`,
-          },
-          body: formData,
-        } as RequestInit,
-      );
-
-      if (res.ok) {
-        showToast("Project imported successfully!", "success");
-        // Refresh pages list
-        await refreshPages();
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        showToast(errData.message || "Failed to import project", "error");
+      for (const file of files) {
+        const formData = new FormData();
+        formData.append("file", file);
+        const res = await safeFetch(
+          `/api/chapters/${selectedChapter.id}/import-project`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${user.token}`,
+            },
+            body: formData,
+          } as RequestInit,
+        );
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          const reason = errData.message || "Failed to import project";
+          // Stop at the first failure: the pages after it would land one slot early.
+          showToast(
+            files.length > 1
+              ? `${file.name}: ${reason} (${imported} of ${files.length} imported)`
+              : reason,
+            "error",
+          );
+          break;
+        }
+        imported += 1;
+      }
+      if (imported === files.length) {
+        showToast(
+          files.length > 1
+            ? `Imported ${files.length} page projects.`
+            : "Project imported successfully!",
+          "success",
+        );
       }
     } catch (err) {
       console.error(err);
@@ -349,6 +372,7 @@ export const ChapterGallery: React.FC<ChapterGalleryProps> = ({
         "error",
       );
     } finally {
+      if (imported > 0) await refreshPages();
       setIsImportingProject(false);
     }
   };
@@ -427,48 +451,61 @@ export const ChapterGallery: React.FC<ChapterGalleryProps> = ({
     });
   }, [selectedChapter, user.token, showToast, setConfirmModal]);
 
-  const handleExportChapterZip = useCallback(async () => {
-    if (!selectedChapter) return;
-    try {
-      const res = await safeFetch(
-        `/api/series/chapters/${selectedChapter.id}/export?format=zip`,
-        {
-          headers: { Authorization: `Bearer ${user.token}` },
-        },
-      );
-
-      if (!res.ok) {
-        throw new Error("Failed to export chapter zip");
-      }
-
-      const contentType = res.headers.get("content-type");
-      if (
-        res.status === 202 ||
-        (contentType && contentType.includes("application/json"))
-      ) {
-        const data = await res.json();
-        showToast(
-          data.message ||
-            "Export started in the background. You will be notified when it is ready.",
-          "info",
+  // #205: `zip` packages the rendered pages; `project` packages each page as an editable project
+  // archive (page-NNN.zip), which "Import project (ZIP)" reads back.
+  const requestChapterExport = useCallback(
+    async (format: "zip" | "project") => {
+      if (!selectedChapter) return;
+      try {
+        const res = await safeFetch(
+          `/api/series/chapters/${selectedChapter.id}/export?format=${format}`,
+          {
+            headers: { Authorization: `Bearer ${user.token}` },
+          },
         );
-        return;
-      }
 
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `chapter-${selectedChapter.chapterNumber}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.URL.revokeObjectURL(url);
-    } catch (error) {
-      console.error(error);
-      showToast("Error exporting chapter", "error");
-    }
-  }, [selectedChapter, user.token, showToast]);
+        if (!res.ok) {
+          throw new Error("Failed to export chapter zip");
+        }
+
+        const contentType = res.headers.get("content-type");
+        if (
+          res.status === 202 ||
+          (contentType && contentType.includes("application/json"))
+        ) {
+          const data = await res.json();
+          showToast(
+            data.message ||
+              "Export started in the background. You will be notified when it is ready.",
+            "info",
+          );
+          return;
+        }
+
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `chapter-${selectedChapter.chapterNumber}${format === "project" ? "-project" : ""}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(url);
+      } catch (error) {
+        console.error(error);
+        showToast("Error exporting chapter", "error");
+      }
+    },
+    [selectedChapter, user.token, showToast],
+  );
+  const handleExportChapterZip = useCallback(
+    () => requestChapterExport("zip"),
+    [requestChapterExport],
+  );
+  const handleExportChapterProject = useCallback(
+    () => requestChapterExport("project"),
+    [requestChapterExport],
+  );
 
   if (isLoadingDetails || !selectedSeries || !selectedChapter) {
     return (
@@ -671,6 +708,7 @@ export const ChapterGallery: React.FC<ChapterGalleryProps> = ({
           document.getElementById("project-import-upload")?.click()
         }
         onExportClick={handleExportChapterZip}
+        onExportProjectClick={handleExportChapterProject}
         onReexportClick={handleReexportChapterZip}
         onClearExportsClick={handleClearExports}
         onUploadClick={() => document.getElementById("file-upload")?.click()}
@@ -692,6 +730,7 @@ export const ChapterGallery: React.FC<ChapterGalleryProps> = ({
       <input
         id="project-import-upload"
         type="file"
+        multiple
         accept=".zip"
         style={{ display: "none" }}
         onChange={handleProjectImportUpload}

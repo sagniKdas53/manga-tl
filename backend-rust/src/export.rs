@@ -23,7 +23,49 @@ pub async fn build_and_upload_export(
     user_id: Option<Uuid>,
     force: bool,
 ) {
-    if let Err(notify) = try_build(&state, chapter_id, user_id, force).await {
+    build_and_upload_export_of(state, chapter_id, user_id, force, ExportKind::Rendered).await;
+}
+
+/// #205: what a chapter export packages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportKind {
+    /// Each page's current render as `NNN.png`, plus `meta-data.json`. The deliverable.
+    Rendered,
+    /// Each page as an editable project archive, `page-NNN.zip`, in the format the Reader's
+    /// page export writes and `POST /api/chapters/{id}/import-project` reads, plus
+    /// `meta-data.json`. No render is needed.
+    Project,
+}
+
+impl ExportKind {
+    /// The export route's `format` query parameter: `project` asks for page projects; anything
+    /// else (the frontend sends `zip`) is the rendered chapter, as before.
+    pub fn from_format(format: Option<&str>) -> Self {
+        match format {
+            Some("project") => Self::Project,
+            _ => Self::Rendered,
+        }
+    }
+
+    /// Appended to the export id. Both kinds keep the `{chapterId}_` prefix, so clearing a
+    /// chapter's exports and the retention sweeps cover both.
+    fn id_suffix(self) -> &'static str {
+        match self {
+            Self::Rendered => "",
+            Self::Project => "-project",
+        }
+    }
+}
+
+/// [`build_and_upload_export`] for either kind.
+pub async fn build_and_upload_export_of(
+    state: AppState,
+    chapter_id: Uuid,
+    user_id: Option<Uuid>,
+    force: bool,
+    kind: ExportKind,
+) {
+    if let Err(notify) = try_build(&state, chapter_id, user_id, force, kind).await {
         tracing::error!(
             "Failed to build export for chapter {chapter_id}: {}",
             notify.message
@@ -51,6 +93,7 @@ async fn try_build(
     chapter_id: Uuid,
     user_id: Option<Uuid>,
     force: bool,
+    kind: ExportKind,
 ) -> Result<(), ExportFailure> {
     let db_err = |e: sqlx::Error| ExportFailure {
         message: format!("database error: {e}"),
@@ -80,12 +123,32 @@ async fn try_build(
     // ---- canonical metadata (hashed BEFORE exportTimestamp is added) ----
     let chapter_meta = build_chapter_meta(state, &chapter, &pages).await?;
 
-    let hash = {
-        let canonical = serde_json::to_vec(&chapter_meta).unwrap_or_default();
-        let digest = Sha256::digest(&canonical);
-        hex::encode(digest)
+    // #205: a project export's pages are built before the hash, and the hash covers them too.
+    // They carry what the metadata does not -- which patches each region lets the render draw --
+    // so a change there is a new export, not a stale cache hit.
+    let projects = match kind {
+        ExportKind::Rendered => Vec::new(),
+        ExportKind::Project => {
+            let mut projects = Vec::with_capacity(pages.len());
+            for (page, page_meta) in pages
+                .iter()
+                .zip(chapter_meta["pages"].as_array().into_iter().flatten())
+            {
+                projects.push(page_project(state, page, page_meta["totalCost"].clone()).await?);
+            }
+            projects
+        }
     };
-    let hash_export_id = format!("{chapter_id}_{hash}");
+
+    let hash = {
+        let mut hasher = Sha256::new();
+        hasher.update(serde_json::to_vec(&chapter_meta).unwrap_or_default());
+        for project in &projects {
+            hasher.update(serde_json::to_vec(&project.document).unwrap_or_default());
+        }
+        hex::encode(hasher.finalize())
+    };
+    let hash_export_id = format!("{chapter_id}_{hash}{}", kind.id_suffix());
 
     let series_title =
         match sqlx::query_scalar::<_, String>("SELECT title FROM series WHERE id = $1")
@@ -103,12 +166,20 @@ async fn try_build(
         "seriesTitle": series_title,
         "chapterNumber": chapter.chapter_number.to_string(),
         "chapterTitle": chapter.title,
+        "exportKind": match kind {
+            ExportKind::Rendered => "rendered",
+            ExportKind::Project => "project",
+        },
     })
     .as_object()
     .cloned()
     .map(Value::Object)
     .unwrap_or_default();
 
+    let ready_message = match kind {
+        ExportKind::Rendered => "Your chapter export is ready for download.",
+        ExportKind::Project => "Your chapter project export is ready for download.",
+    };
     let cache_key = format!("exports/{hash_export_id}.zip");
     if !force && state.storage.file_exists(&cache_key).await {
         tracing::info!("Cache hit for export ZIP: {hash_export_id}");
@@ -119,7 +190,7 @@ async fn try_build(
                     user_id,
                     "EXPORT_SUCCESS",
                     "Export Ready",
-                    "Your chapter export is ready for download.",
+                    ready_message,
                     None,
                     Some(&string_map_of(&ctx)),
                 )
@@ -141,7 +212,19 @@ async fn try_build(
         let options: zip::write::FileOptions<'_, '_, ()> =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
-        for page in &pages {
+        for project in &projects {
+            let archive = project_archive(state, project, chrono::Utc::now()).await?;
+            writer
+                .start_file(format!("page-{:03}.zip", project.page_number), options)
+                .map_err(|e| ExportFailure {
+                    message: format!("zip write failed: {e}"),
+                })?;
+            std::io::Write::write_all(&mut writer, &archive).map_err(|e| ExportFailure {
+                message: format!("zip write failed: {e}"),
+            })?;
+        }
+
+        for page in pages.iter().filter(|_| kind == ExportKind::Rendered) {
             let artifact = match current_render_artifact(&state.pool, page.id).await {
                 Ok(CurrentRenderArtifact::Ready(artifact)) => artifact,
                 Ok(CurrentRenderArtifact::Pending { revision }) => {
@@ -220,7 +303,7 @@ async fn try_build(
                 user_id,
                 "EXPORT_SUCCESS",
                 "Export Ready",
-                "Your chapter export is ready for download.",
+                ready_message,
                 None,
                 Some(&string_map_of(&ctx)),
             )
@@ -593,6 +676,294 @@ async fn build_chapter_meta(
     Ok(Value::Object(chapter_meta))
 }
 
+// ---------------------------------------------------------------------------------------------
+// #205: page projects
+
+/// One page of a project export: its `project.json` (less `exportedAt`, which would defeat the
+/// content hash), where its original lives, and the cleanup files its elements name.
+struct PageProject {
+    page_id: Uuid,
+    page_number: i32,
+    original_path: String,
+    document: Value,
+    cleanup_shas: BTreeSet<String>,
+}
+
+/// Builds a page's `project.json` from its rows, as the Reader's page export does from the
+/// editor's state, so the archive imports through `import_project` unchanged.
+async fn page_project(
+    state: &AppState,
+    page: &Page,
+    total_cost: Value,
+) -> Result<PageProject, ExportFailure> {
+    let failed = |what: &str, e: &dyn std::fmt::Display| ExportFailure {
+        message: format!("page {}: {what}: {e}", page.page_number),
+    };
+    let image: Image = sqlx::query_as("SELECT * FROM images WHERE id = $1")
+        .bind(page.image_id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|e| failed("image lookup failed", &e))?;
+    let layers: Vec<Layer> = sqlx::query_as(
+        "SELECT * FROM layers WHERE page_id = $1 ORDER BY z_order ASC, created_at ASC, id ASC",
+    )
+    .bind(page.id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| failed("layer query failed", &e))?;
+    let shown: std::collections::HashSet<Uuid> = sqlx::query_scalar(concat!(
+        "SELECT l.id FROM layers l WHERE l.page_id = $1 AND ",
+        crate::layer_shown!("l"),
+    ))
+    .bind(page.id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| failed("layer query failed", &e))?
+    .into_iter()
+    .collect();
+    let regions: Vec<crate::models::OcrRegion> =
+        sqlx::query_as("SELECT * FROM ocr_regions WHERE page_id = $1")
+            .bind(page.id)
+            .fetch_all(&state.pool)
+            .await
+            .map_err(|e| failed("region query failed", &e))?;
+    let regions: HashMap<Uuid, RegionQa> = regions
+        .into_iter()
+        .map(|r| {
+            (
+                r.id,
+                RegionQa {
+                    status: r.qa_status,
+                    score: r.qa_score,
+                    feedback: r.qa_feedback,
+                },
+            )
+        })
+        .collect();
+    let mut layers_with_elements = Vec::with_capacity(layers.len());
+    for layer in layers {
+        let elements: Vec<LayerElement> =
+            sqlx::query_as("SELECT * FROM layer_elements WHERE layer_id = $1 ORDER BY id ASC")
+                .bind(layer.id)
+                .fetch_all(&state.pool)
+                .await
+                .map_err(|e| failed("element query failed", &e))?;
+        layers_with_elements.push((layer, elements));
+    }
+    // Only a patch on a shown layer needs the render's verdict, and building the scene needs a
+    // hashed, measured original. A page with no such patch does not need one to be exported.
+    let needs_verdict = layers_with_elements.iter().any(|(layer, elements)| {
+        shown.contains(&layer.id) && elements.iter().any(|el| el.cleanup_ref.is_some())
+    });
+    let painted = if needs_verdict {
+        painted_patches(state, page)
+            .await
+            .map_err(|e| failed("could not build the page scene", &e))?
+    } else {
+        std::collections::HashSet::new()
+    };
+
+    let document = page_project_document(
+        page.page_number,
+        &image,
+        &layers_with_elements,
+        &shown,
+        &painted,
+        &regions,
+        total_cost,
+    );
+    let cleanup_shas = layers_with_elements
+        .iter()
+        .flat_map(|(_, elements)| elements)
+        .filter_map(|el| crate::inpainting::CleanupRef::parse(el.cleanup_ref.as_ref()))
+        .flat_map(|r| [r.patch_sha256, r.mask_sha256])
+        .collect();
+    Ok(PageProject {
+        page_id: page.id,
+        page_number: page.page_number,
+        original_path: image.storage_path,
+        document,
+        cleanup_shas,
+    })
+}
+
+/// A region's QA verdict, which the Reader's page export copies onto each of its elements.
+struct RegionQa {
+    status: Option<String>,
+    score: Option<f64>,
+    feedback: Option<String>,
+}
+
+/// The Inpainting elements the page's render draws now (user decision R7-D4: the region decides).
+/// Read from the scene the render would build, inside a transaction that is rolled back, as the
+/// manual-cleanup underlay does.
+async fn painted_patches(
+    state: &AppState,
+    page: &Page,
+) -> Result<std::collections::HashSet<Uuid>, String> {
+    let mut tx = state.pool.begin().await.map_err(|e| e.to_string())?;
+    let built = crate::page_scene_builder::build_pipeline_scene(
+        state,
+        &mut tx,
+        page.id,
+        page.scene_revision,
+    )
+    .await;
+    tx.rollback().await.map_err(|e| e.to_string())?;
+    Ok(built?.validated.document["cleanup_artifacts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|artifact| artifact["cleanup_id"].as_str()?.strip_prefix("cleanup-"))
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect())
+}
+
+/// `project.json` (schemaVersion 3) for one page, field for field what `Reader.tsx`'s
+/// `handleExportZip` writes, without `exportedAt`.
+fn page_project_document(
+    page_number: i32,
+    image: &Image,
+    layers: &[(Layer, Vec<LayerElement>)],
+    shown: &std::collections::HashSet<Uuid>,
+    painted: &std::collections::HashSet<Uuid>,
+    regions: &HashMap<Uuid, RegionQa>,
+    total_cost: Value,
+) -> Value {
+    let layers: Vec<Value> = layers
+        .iter()
+        .map(|(layer, elements)| {
+            let elements: Vec<Value> = elements
+                .iter()
+                .map(|el| {
+                    let region = el.region_id.and_then(|id| regions.get(&id));
+                    let mut node = json!({
+                        "id": el.id.to_string(),
+                        "text": el.text,
+                        "font": el.font.clone().unwrap_or_else(|| "Comic Neue".into()),
+                        "size": el.size,
+                        "autoSize": el.auto_size,
+                        "x": el.x,
+                        "y": el.y,
+                        "maxWidth": el.max_width,
+                        "maxHeight": el.max_height,
+                        "rotation": el.rotation,
+                        // Tracker R7: an imported page has no regions to ask, so the region's
+                        // verdicts are baked in. A patch on a shown layer is visible only if the
+                        // render draws it now (R7-D4); hidden layers are history and keep theirs.
+                        "visible": if el.cleanup_ref.is_some() && shown.contains(&layer.id) {
+                            Some(painted.contains(&el.id))
+                        } else {
+                            el.visible
+                        },
+                        "wordWrap": el.word_wrap,
+                        "backgroundColor": el.background_color,
+                        "textColor": el.text_color,
+                        "fontWeight": el.font_weight.clone().unwrap_or_else(|| "normal".into()),
+                        "fontStyle": el.font_style.clone().unwrap_or_else(|| "normal".into()),
+                        "isManuallyEdited": el.is_manually_edited.unwrap_or(false),
+                        "boxShape": el.box_shape.clone().unwrap_or_else(|| "rectangular".into()),
+                        "maskPolygon": el.mask_polygon,
+                        "regionId": el.region_id.map(|id| id.to_string()),
+                        "qaStatus": region.and_then(|r| r.status.clone()),
+                        "qaScore": region.and_then(|r| r.score),
+                        "qaFeedback": region.and_then(|r| r.feedback.clone()),
+                    });
+                    if el.cleanup_ref.is_some() {
+                        node["cleanupRef"] = el.cleanup_ref.clone().unwrap_or(Value::Null);
+                        node["opacity"] = json!(el.opacity);
+                        node["hiddenWithText"] = json!(el.hidden_with_text == Some(true));
+                    }
+                    node
+                })
+                .collect();
+            json!({
+                "id": layer.id.to_string(),
+                "type": layer.layer_type,
+                "targetLanguage": layer.target_language,
+                "visible": layer.visible.unwrap_or(true),
+                "zOrder": layer.z_order,
+                "parentId": layer.parent_id.map(|id| id.to_string()),
+                "metadataJson": layer.metadata_json,
+                "elements": elements,
+            })
+        })
+        .collect();
+    json!({
+        "schemaVersion": 3,
+        "pageNumber": page_number,
+        "imageId": image.id.to_string(),
+        "dimensions": { "width": image.width, "height": image.height },
+        "totalCost": total_cost,
+        "layers": layers,
+    })
+}
+
+/// One page's project archive: `project.json`, the original upload as `original.<ext>` (its own
+/// bytes, not a re-encode), and `cleanup/<sha256>.png` for every patch and mask its elements name.
+async fn project_archive(
+    state: &AppState,
+    project: &PageProject,
+    exported_at: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<u8>, ExportFailure> {
+    let missing = |what: String| ExportFailure {
+        message: format!(
+            "page {}: {what} is missing from storage",
+            project.page_number
+        ),
+    };
+    let original = state
+        .storage
+        .download_bytes(&project.original_path)
+        .await
+        .ok_or_else(|| missing("the original image".into()))?;
+    let mut cleanup = Vec::with_capacity(project.cleanup_shas.len());
+    for sha in &project.cleanup_shas {
+        let path = crate::page_scene_builder::scene_asset_path(project.page_id, sha);
+        let bytes = state
+            .storage
+            .download_bytes(&path)
+            .await
+            .ok_or_else(|| missing(format!("cleanup file {sha}")))?;
+        cleanup.push((sha.clone(), bytes));
+    }
+    let mut document = project.document.clone();
+    document["exportedAt"] = json!(exported_at.to_rfc3339());
+    let original_name = format!(
+        "original{}",
+        crate::routes::page::file_extension_of(Some(&project.original_path))
+    );
+    write_project_archive(&document, (&original_name, &original), &cleanup).map_err(|e| {
+        ExportFailure {
+            message: format!("zip write failed: {e}"),
+        }
+    })
+}
+
+fn write_project_archive(
+    document: &Value,
+    original: (&str, &[u8]),
+    cleanup: &[(String, Vec<u8>)],
+) -> Result<Vec<u8>, zip::result::ZipError> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let mut writer = zip::ZipWriter::new(&mut buf);
+    let options: zip::write::FileOptions<'_, '_, ()> =
+        zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    writer.start_file(original.0, options)?;
+    std::io::Write::write_all(&mut writer, original.1)?;
+    for (sha, bytes) in cleanup {
+        writer.start_file(format!("cleanup/{sha}.png"), options)?;
+        std::io::Write::write_all(&mut writer, bytes)?;
+    }
+    writer.start_file("project.json", options)?;
+    std::io::Write::write_all(
+        &mut writer,
+        &serde_json::to_vec_pretty(document).unwrap_or_default(),
+    )?;
+    writer.finish()?;
+    Ok(buf.into_inner())
+}
+
 fn string_map_of(value: &Value) -> HashMap<String, String> {
     value
         .as_object()
@@ -651,5 +1022,205 @@ pub async fn cleanup_old_exports(state: &AppState) {
         .await
     {
         tracing::error!("Failed to clean up old exports in MinIO: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn image() -> Image {
+        Image {
+            id: Uuid::new_v4(),
+            created_at: chrono::Utc::now(),
+            filename: "001.jpg".into(),
+            hash: None,
+            height: Some(20),
+            width: Some(10),
+            last_edited_at: None,
+            last_rendered_at: None,
+            storage_path: "originals/x.jpg".into(),
+            thumbnail_storage_path: None,
+            reader_storage_path: None,
+            created_by: None,
+        }
+    }
+
+    fn layer(kind: &str, visible: bool) -> Layer {
+        serde_json::from_value(json!({
+            "id": Uuid::new_v4(),
+            "createdAt": chrono::Utc::now(),
+            "type": kind,
+            "visible": visible,
+            "zOrder": 1,
+            "pageId": Uuid::new_v4(),
+        }))
+        .expect("layer")
+    }
+
+    fn sha(byte: &[u8]) -> String {
+        hex::encode(Sha256::digest(byte))
+    }
+
+    fn patch(layer: &Layer, patch_bytes: &[u8], mask_bytes: &[u8]) -> LayerElement {
+        serde_json::from_value(json!({
+            "id": Uuid::new_v4(),
+            "x": 1.0,
+            "y": 2.0,
+            "maxWidth": 5,
+            "maxHeight": 5,
+            "visible": true,
+            "layerId": layer.id,
+            "cleanupRef": {
+                "patchSha256": sha(patch_bytes),
+                "patchByteLength": patch_bytes.len(),
+                "maskSha256": sha(mask_bytes),
+                "maskByteLength": mask_bytes.len(),
+                "generatorSha256": "0".repeat(64),
+                "bounds": {"x": 1, "y": 2, "width": 5, "height": 5},
+                "order": 0,
+            },
+            "opacity": 0.5,
+        }))
+        .expect("element")
+    }
+
+    fn text(layer: &Layer, region: Uuid) -> LayerElement {
+        serde_json::from_value(json!({
+            "id": Uuid::new_v4(),
+            "text": "あいうえお",
+            "x": 3.0,
+            "y": 4.0,
+            "visible": true,
+            "layerId": layer.id,
+            "regionId": region,
+        }))
+        .expect("element")
+    }
+
+    #[test]
+    fn a_patch_is_visible_only_if_the_render_draws_it_unless_its_layer_is_hidden() {
+        let shown_layer = layer("inpainting", true);
+        let hidden_layer = layer("inpainting", false);
+        let drawn = patch(&shown_layer, b"p1", b"m1");
+        let undrawn = patch(&shown_layer, b"p2", b"m2");
+        let history = patch(&hidden_layer, b"p3", b"m3");
+        let shown = HashSet::from([shown_layer.id]);
+        let painted = HashSet::from([drawn.id]);
+        let doc = page_project_document(
+            4,
+            &image(),
+            &[
+                (shown_layer, vec![drawn.clone(), undrawn.clone()]),
+                (hidden_layer, vec![history.clone()]),
+            ],
+            &shown,
+            &painted,
+            &HashMap::new(),
+            json!({"estimated_cost": 0.0}),
+        );
+        assert_eq!(doc["schemaVersion"], 3);
+        assert_eq!(doc["pageNumber"], 4);
+        let visible = |layer: usize, element: usize| {
+            doc["layers"][layer]["elements"][element]["visible"].clone()
+        };
+        assert_eq!(visible(0, 0), json!(true), "drawn patch stays visible");
+        assert_eq!(
+            visible(0, 1),
+            json!(false),
+            "a patch its region refuses is hidden"
+        );
+        assert_eq!(
+            visible(1, 0),
+            json!(true),
+            "a hidden layer keeps what it had"
+        );
+        let el = &doc["layers"][0]["elements"][0];
+        assert_eq!(el["opacity"], 0.5);
+        assert_eq!(el["hiddenWithText"], false);
+        assert_eq!(el["cleanupRef"]["patchSha256"], sha(b"p1"));
+    }
+
+    #[test]
+    fn a_text_element_carries_its_regions_qa_verdict() {
+        let tl = layer("translation", true);
+        let region = Uuid::new_v4();
+        let el = text(&tl, region);
+        let regions = HashMap::from([(
+            region,
+            RegionQa {
+                status: Some("approved".into()),
+                score: Some(0.9),
+                feedback: None,
+            },
+        )]);
+        let doc = page_project_document(
+            1,
+            &image(),
+            &[(tl, vec![el])],
+            &HashSet::new(),
+            &HashSet::new(),
+            &regions,
+            Value::Null,
+        );
+        let el = &doc["layers"][0]["elements"][0];
+        assert_eq!(el["qaStatus"], "approved");
+        assert_eq!(el["qaScore"], 0.9);
+        assert_eq!(el["regionId"], region.to_string());
+        assert_eq!(
+            el["font"], "Comic Neue",
+            "the importer's default, written out"
+        );
+        assert!(
+            el.get("cleanupRef").is_none(),
+            "only patches carry cleanup fields"
+        );
+    }
+
+    #[test]
+    fn a_page_project_archive_reads_back_as_the_importer_expects() {
+        let inpainting = layer("inpainting", true);
+        let el = patch(&inpainting, b"patch", b"mask");
+        let doc = page_project_document(
+            1,
+            &image(),
+            &[(inpainting, vec![el])],
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+            Value::Null,
+        );
+        let cleanup = vec![
+            (sha(b"patch"), b"patch".to_vec()),
+            (sha(b"mask"), b"mask".to_vec()),
+        ];
+        let bytes =
+            write_project_archive(&doc, ("original.jpg", b"jpeg bytes"), &cleanup).expect("zip");
+
+        let contents = crate::archive::read_archive(&bytes).expect("archive reads");
+        let project = contents.project_json.expect("project.json found");
+        crate::routes::page::validate_project_schema(&project).expect("schema accepted");
+        let (name, original) = contents.original_image.expect("original found");
+        assert_eq!(name, "original.jpg");
+        assert_eq!(original, b"jpeg bytes");
+        let mut assets = crate::routes::page::archive_cleanup_assets(&contents.entries)
+            .expect("cleanup names match their bytes");
+        assets.sort();
+        let mut expected = cleanup.clone();
+        expected.sort();
+        assert_eq!(assets, expected);
+    }
+
+    #[test]
+    fn the_format_parameter_picks_the_kind() {
+        assert_eq!(
+            ExportKind::from_format(Some("project")),
+            ExportKind::Project
+        );
+        assert_eq!(ExportKind::from_format(Some("zip")), ExportKind::Rendered);
+        assert_eq!(ExportKind::from_format(None), ExportKind::Rendered);
+        assert_eq!(ExportKind::Project.id_suffix(), "-project");
+        assert_eq!(ExportKind::Rendered.id_suffix(), "");
     }
 }
