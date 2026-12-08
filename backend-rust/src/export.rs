@@ -741,6 +741,11 @@ async fn page_project(
             (
                 r.id,
                 RegionQa {
+                    is_sfx: r
+                        .region_type
+                        .as_deref()
+                        .is_some_and(|kind| kind.eq_ignore_ascii_case("sfx")),
+                    has_worker_patch: r.cleanup_patch_sha256.is_some(),
                     status: r.qa_status,
                     score: r.qa_score,
                     feedback: r.qa_feedback,
@@ -800,6 +805,9 @@ struct RegionQa {
     status: Option<String>,
     score: Option<f64>,
     feedback: Option<String>,
+    /// For the render's SFX rule, which an imported page cannot ask (it has no regions).
+    is_sfx: bool,
+    has_worker_patch: bool,
 }
 
 /// The Inpainting elements the page's render draws now (user decision R7-D4: the region decides).
@@ -838,9 +846,20 @@ fn page_project_document(
     regions: &HashMap<Uuid, RegionQa>,
     total_cost: Value,
 ) -> Value {
+    // Regions whose patch the render draws now.
+    let painted_regions: std::collections::HashSet<Uuid> = layers
+        .iter()
+        .flat_map(|(_, elements)| elements)
+        .filter(|el| painted.contains(&el.id))
+        .filter_map(|el| el.region_id)
+        .collect();
     let layers: Vec<Value> = layers
         .iter()
         .map(|(layer, elements)| {
+            let text_layer = matches!(
+                layer.layer_type.to_ascii_lowercase().as_str(),
+                "translation" | "sfx"
+            );
             let elements: Vec<Value> = elements
                 .iter()
                 .map(|el| {
@@ -859,10 +878,25 @@ fn page_project_document(
                         // Tracker R7: an imported page has no regions to ask, so the region's
                         // verdicts are baked in. A patch on a shown layer is visible only if the
                         // render draws it now (R7-D4); hidden layers are history and keep theirs.
+                        // A NULL is hidden, as the render reads it; the importer shows anything
+                        // but `false`.
                         "visible": if el.cleanup_ref.is_some() && shown.contains(&layer.id) {
-                            Some(painted.contains(&el.id))
+                            painted.contains(&el.id)
+                        } else if text_layer
+                            && shown.contains(&layer.id)
+                            && el.cleanup_ref.is_none()
+                            && el.is_manually_edited != Some(true)
+                            && el.region_id.is_some_and(|id| {
+                                region.is_some_and(|r| r.is_sfx && !r.has_worker_patch)
+                                    && !painted_regions.contains(&id)
+                            })
+                        {
+                            // The render leaves an SFX with no patch undrawn, so the artist's
+                            // lettering shows. The imported page has no region to say so, and
+                            // would draw this text over it.
+                            false
                         } else {
-                            el.visible
+                            el.visible == Some(true)
                         },
                         "wordWrap": el.word_wrap,
                         "backgroundColor": el.background_color,
@@ -889,7 +923,7 @@ fn page_project_document(
                 "id": layer.id.to_string(),
                 "type": layer.layer_type,
                 "targetLanguage": layer.target_language,
-                "visible": layer.visible.unwrap_or(true),
+                "visible": layer.visible == Some(true),
                 "zOrder": layer.z_order,
                 "parentId": layer.parent_id.map(|id| id.to_string()),
                 "metadataJson": layer.metadata_json,
@@ -1218,6 +1252,8 @@ mod tests {
                 status: Some("approved".into()),
                 score: Some(0.9),
                 feedback: None,
+                is_sfx: false,
+                has_worker_patch: false,
             },
         )]);
         let doc = page_project_document(
@@ -1240,6 +1276,66 @@ mod tests {
         assert!(
             el.get("cleanupRef").is_none(),
             "only patches carry cleanup fields"
+        );
+    }
+
+    #[test]
+    fn what_the_render_leaves_undrawn_is_exported_hidden() {
+        let tl = layer("translation", true);
+        let inpainting = layer("inpainting", true);
+        let mut null_layer = layer("translation", true);
+        null_layer.visible = None;
+        let (bare_sfx, patched_sfx, dialogue) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let suppressed = text(&tl, bare_sfx);
+        let mut typed = text(&tl, bare_sfx);
+        typed.is_manually_edited = Some(true);
+        let drawn_sfx = text(&tl, patched_sfx);
+        let speech = text(&tl, dialogue);
+        let mut null_text = text(&tl, dialogue);
+        null_text.visible = None;
+        let mut sfx_patch = patch(&inpainting, b"p", b"m");
+        sfx_patch.region_id = Some(patched_sfx);
+        let region = |is_sfx| RegionQa {
+            status: None,
+            score: None,
+            feedback: None,
+            is_sfx,
+            has_worker_patch: false,
+        };
+        let regions = HashMap::from([
+            (bare_sfx, region(true)),
+            (patched_sfx, region(true)),
+            (dialogue, region(false)),
+        ]);
+        let shown = HashSet::from([tl.id, inpainting.id, null_layer.id]);
+        let painted = HashSet::from([sfx_patch.id]);
+        let doc = page_project_document(
+            1,
+            &image(),
+            &[
+                (tl, vec![suppressed, typed, drawn_sfx, speech, null_text]),
+                (inpainting, vec![sfx_patch]),
+                (null_layer, vec![]),
+            ],
+            &shown,
+            &painted,
+            &regions,
+            Value::Null,
+        );
+        let visible = |e: usize| doc["layers"][0]["elements"][e]["visible"].clone();
+        assert_eq!(
+            visible(0),
+            json!(false),
+            "an SFX with no patch is not drawn"
+        );
+        assert_eq!(visible(1), json!(true), "text typed into it by hand is");
+        assert_eq!(visible(2), json!(true), "an SFX with a drawn patch is");
+        assert_eq!(visible(3), json!(true), "dialogue is");
+        assert_eq!(visible(4), json!(false), "a NULL element is hidden");
+        assert_eq!(
+            doc["layers"][2]["visible"],
+            json!(false),
+            "a NULL layer is hidden"
         );
     }
 
