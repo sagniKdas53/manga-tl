@@ -119,7 +119,9 @@ export const NotificationCenter: React.FC<Props> = ({
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `${seriesTitle || "chapter"} - Chapter ${chapterNumber || "export"}.zip`;
+        // #205: a project export's id ends in "-project".
+        const kind = exportId.endsWith("-project") ? " (project)" : "";
+        a.download = `${seriesTitle || "chapter"} - Chapter ${chapterNumber || "export"}${kind}.zip`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);

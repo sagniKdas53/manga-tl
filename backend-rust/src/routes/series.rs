@@ -2355,12 +2355,15 @@ pub async fn export_chapter(
     }
 
     let force = params.get("force").map(|v| v == "true").unwrap_or(false);
+    // #205: `format=project` packages editable page projects; `zip` (or none) the rendered pages.
+    let kind = crate::export::ExportKind::from_format(params.get("format").map(String::as_str));
     // NOTE: like Java, the response's exportId is a RANDOM id; the real cache key is the
     // content hash carried in the SSE notification's context.exportId.
     let export_id = Uuid::new_v4();
 
     tokio::spawn(async move {
-        crate::export::build_and_upload_export(state, chapter_id, Some(user.id), force).await;
+        crate::export::build_and_upload_export_of(state, chapter_id, Some(user.id), force, kind)
+            .await;
     });
 
     (

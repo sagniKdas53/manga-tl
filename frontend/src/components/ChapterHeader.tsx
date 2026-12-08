@@ -31,6 +31,8 @@ export interface ChapterHeaderProps {
   onEditClick: () => void;
   onImportClick: () => void;
   onExportClick: () => void;
+  /** #205: the chapter as editable page projects, beside the rendered ZIP. */
+  onExportProjectClick: () => void;
   onReexportClick: () => void;
   onClearExportsClick: () => void;
   onUploadClick: () => void;
@@ -49,6 +51,7 @@ const ChapterHeader: React.FC<ChapterHeaderProps> = ({
   onEditClick,
   onImportClick,
   onExportClick,
+  onExportProjectClick,
   onReexportClick,
   onClearExportsClick,
   onUploadClick,
@@ -266,6 +269,13 @@ const ChapterHeader: React.FC<ChapterHeaderProps> = ({
             onClick={onExportClick}
           >
             Export chapter (ZIP)
+          </Button>
+          <Button
+            variant="outlined"
+            startIcon={<DownloadIcon />}
+            onClick={onExportProjectClick}
+          >
+            Export project (ZIP)
           </Button>
           <Button
             variant="outlined"
