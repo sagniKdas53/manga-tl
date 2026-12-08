@@ -37,7 +37,8 @@ export interface SettingsModalProps {
 const QA_MODES = ["auto", "llm", "vlm", "hybrid", "none"];
 
 const PROVIDER_REFETCH_DELAY_MS = 2000;
-const MAX_PROVIDER_REFETCH_ATTEMPTS = 5;
+// About a minute: long enough for a worker on a cold start to publish its catalog (#192).
+const MAX_PROVIDER_REFETCH_ATTEMPTS = 30;
 
 /** A provider is unavailable when unset or not among the active providers. */
 const isProviderUnavailable = (
@@ -45,9 +46,13 @@ const isProviderUnavailable = (
   activeProviders: string[],
 ) => !value || (activeProviders.length > 0 && !activeProviders.includes(value));
 
+/** True while the dialog should keep polling. An empty catalog counts: on a cold start the
+ * worker has not published its providers yet, and stopping then left every picker at N/A
+ * until the dialog was reopened (#192). */
 const isAnyProviderUnavailable = (data: SystemSettingsDto) => {
   const activeProviders = data.activeProviders || [];
   return (
+    activeProviders.length === 0 ||
     isProviderUnavailable(data.tlProvider, activeProviders) ||
     isProviderUnavailable(data.qaProvider, activeProviders)
   );
@@ -105,6 +110,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     providers,
   );
 
+  const [providerWaitExpired, setProviderWaitExpired] = useState(false);
   const refetchAttemptsRef = useRef(0);
   const refetchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savingRef = useRef(false);
@@ -121,7 +127,10 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     // published usable providers yet. Merges only the provider-related fields
     // so in-progress user edits are never clobbered.
     const scheduleRefetch = () => {
-      if (refetchAttemptsRef.current >= MAX_PROVIDER_REFETCH_ATTEMPTS) return;
+      if (refetchAttemptsRef.current >= MAX_PROVIDER_REFETCH_ATTEMPTS) {
+        setProviderWaitExpired(true);
+        return;
+      }
       refetchAttemptsRef.current += 1;
       refetchTimeoutRef.current = setTimeout(
         refetchSettings,
@@ -167,6 +176,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       })
       .then((data) => {
         setSettings(data);
+        setProviderWaitExpired(false);
         setLoading(false);
         if (isAnyProviderUnavailable(data)) scheduleRefetch();
       })
@@ -364,6 +374,23 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
             container
             spacing={1.5}
           >
+            {providers.length === 0 && (
+              <Grid size={12}>
+                <Typography
+                  role="status"
+                  variant="body2"
+                  color={
+                    providerWaitExpired ? "warning.main" : "text.secondary"
+                  }
+                  sx={{ display: "flex", alignItems: "center", gap: 1 }}
+                >
+                  {!providerWaitExpired && <CircularProgress size={14} />}
+                  {providerWaitExpired
+                    ? "The worker has not published any providers yet. Reopen Settings once it is running."
+                    : "Waiting for the worker to publish providers. The model lists fill in when it does."}
+                </Typography>
+              </Grid>
+            )}
             <Grid
               size={12}
               sx={{ my: 0, py: 0 }}
