@@ -48,9 +48,9 @@ const pick = async (name: string) => {
 
 /** The body of the last move request (the real move; a dry run, if any, comes first). */
 const moveBody = () => {
-  const [, init] = mockSafeFetch.mock.calls.findLast(([url]) =>
-    String(url).endsWith("/move"),
-  )!;
+  const [, init] = [...mockSafeFetch.mock.calls]
+    .reverse()
+    .find(([url]) => String(url).endsWith("/move"))!;
   return JSON.parse(init.body as string);
 };
 
