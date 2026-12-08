@@ -119,7 +119,7 @@ function symbolFace() {
   const file = path.join(RENDERER_APP, "fonts/NotoSansSymbols2-Regular.ttf");
   if (!fs.existsSync(file)) return "";
   const bytes = fs.readFileSync(file).toString("base64");
-  return `@font-face{font-family:"Noto Sans Symbols 2";src:url(data:font/ttf;base64,${bytes})}`;
+  return `@font-face{font-family:"Noto Sans Symbols 2";font-weight:400;src:url(data:font/ttf;base64,${bytes})}`;
 }
 
 async function openLayout() {
