@@ -451,8 +451,8 @@ export const ChapterGallery: React.FC<ChapterGalleryProps> = ({
     });
   }, [selectedChapter, user.token, showToast, setConfirmModal]);
 
-  // #205: `zip` packages the rendered pages; `project` packages each page as an editable project
-  // archive (page-NNN.zip), which "Import project (ZIP)" reads back.
+  // #205: `zip` packages the rendered pages; `project` packages the chapter as editable page
+  // projects in one flat archive (index.json + pages/NNN/), which "Import project (ZIP)" reads back.
   const requestChapterExport = useCallback(
     async (format: "zip" | "project") => {
       if (!selectedChapter) return;

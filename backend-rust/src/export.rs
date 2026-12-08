@@ -31,9 +31,9 @@ pub async fn build_and_upload_export(
 pub enum ExportKind {
     /// Each page's current render as `NNN.png`, plus `meta-data.json`. The deliverable.
     Rendered,
-    /// Each page as an editable project archive, `page-NNN.zip`, in the format the Reader's
-    /// page export writes and `POST /api/chapters/{id}/import-project` reads, plus
-    /// `meta-data.json`. No render is needed.
+    /// The chapter as editable page projects in one flat archive (see
+    /// [`chapter_project_files`]), which `POST /api/chapters/{id}/import-project` reads back.
+    /// No render is needed.
     Project,
 }
 
@@ -212,16 +212,19 @@ async fn try_build(
         let options: zip::write::FileOptions<'_, '_, ()> =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
-        for project in &projects {
-            let archive = project_archive(state, project, chrono::Utc::now()).await?;
-            writer
-                .start_file(format!("page-{:03}.zip", project.page_number), options)
-                .map_err(|e| ExportFailure {
+        if kind == ExportKind::Project {
+            let files =
+                chapter_project_files(state, &chapter_meta, &projects, chrono::Utc::now()).await?;
+            for (name, bytes) in files {
+                writer
+                    .start_file(name, options)
+                    .map_err(|e| ExportFailure {
+                        message: format!("zip write failed: {e}"),
+                    })?;
+                std::io::Write::write_all(&mut writer, &bytes).map_err(|e| ExportFailure {
                     message: format!("zip write failed: {e}"),
                 })?;
-            std::io::Write::write_all(&mut writer, &archive).map_err(|e| ExportFailure {
-                message: format!("zip write failed: {e}"),
-            })?;
+            }
         }
 
         for page in pages.iter().filter(|_| kind == ExportKind::Rendered) {
@@ -275,14 +278,19 @@ async fn try_build(
             })?;
         }
 
-        writer
-            .start_file("meta-data.json", options)
-            .map_err(|e| ExportFailure {
-                message: format!("zip write failed: {e}"),
+        // A project export's `index.json` carries the chapter's metadata instead.
+        if kind == ExportKind::Rendered {
+            writer
+                .start_file("meta-data.json", options)
+                .map_err(|e| ExportFailure {
+                    message: format!("zip write failed: {e}"),
+                })?;
+            std::io::Write::write_all(&mut writer, &timestamped_meta).map_err(|e| {
+                ExportFailure {
+                    message: format!("zip write failed: {e}"),
+                }
             })?;
-        std::io::Write::write_all(&mut writer, &timestamped_meta).map_err(|e| ExportFailure {
-            message: format!("zip write failed: {e}"),
-        })?;
+        }
         writer.finish().map_err(|e| ExportFailure {
             message: format!("zip finish failed: {e}"),
         })?;
@@ -899,69 +907,126 @@ fn page_project_document(
     })
 }
 
-/// One page's project archive: `project.json`, the original upload as `original.<ext>` (its own
-/// bytes, not a re-encode), and `cleanup/<sha256>.png` for every patch and mask its elements name.
-async fn project_archive(
+/// #205: names the chapter archive's `index.json` so the importer can tell it from a page archive.
+pub(crate) const CHAPTER_PROJECT_FORMAT: &str = "manga-tl/chapter-project";
+
+/// #205: a project export is one flat archive, not a ZIP of page ZIPs:
+///
+/// ```text
+/// index.json                  format, version, the chapter's metadata, and each page's files
+/// pages/001/project.json      the page's schemaVersion 3 project, as the Reader's page export
+/// pages/001/original.<ext>    the original upload's own bytes, not a re-encode
+/// cleanup/<sha256>.png        every patch and mask, shared by the pages that name them
+/// ```
+///
+/// `POST /api/chapters/{id}/import-project` reads it back page by page.
+async fn chapter_project_files(
     state: &AppState,
-    project: &PageProject,
+    chapter_meta: &Value,
+    projects: &[PageProject],
     exported_at: chrono::DateTime<chrono::Utc>,
-) -> Result<Vec<u8>, ExportFailure> {
-    let missing = |what: String| ExportFailure {
-        message: format!(
-            "page {}: {what} is missing from storage",
-            project.page_number
-        ),
-    };
-    let original = state
-        .storage
-        .download_bytes(&project.original_path)
-        .await
-        .ok_or_else(|| missing("the original image".into()))?;
-    let mut cleanup = Vec::with_capacity(project.cleanup_shas.len());
-    for sha in &project.cleanup_shas {
-        let path = crate::page_scene_builder::scene_asset_path(project.page_id, sha);
-        let bytes = state
+) -> Result<Vec<(String, Vec<u8>)>, ExportFailure> {
+    let mut pages = Vec::with_capacity(projects.len());
+    let mut cleanup: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for project in projects {
+        let missing = |what: String| ExportFailure {
+            message: format!(
+                "page {}: {what} is missing from storage",
+                project.page_number
+            ),
+        };
+        let original = state
             .storage
-            .download_bytes(&path)
+            .download_bytes(&project.original_path)
             .await
-            .ok_or_else(|| missing(format!("cleanup file {sha}")))?;
-        cleanup.push((sha.clone(), bytes));
-    }
-    let mut document = project.document.clone();
-    document["exportedAt"] = json!(exported_at.to_rfc3339());
-    let original_name = format!(
-        "original{}",
-        crate::routes::page::file_extension_of(Some(&project.original_path))
-    );
-    write_project_archive(&document, (&original_name, &original), &cleanup).map_err(|e| {
-        ExportFailure {
-            message: format!("zip write failed: {e}"),
+            .ok_or_else(|| missing("the original image".into()))?;
+        for sha in &project.cleanup_shas {
+            if cleanup.contains_key(sha) {
+                continue;
+            }
+            let path = crate::page_scene_builder::scene_asset_path(project.page_id, sha);
+            let bytes = state
+                .storage
+                .download_bytes(&path)
+                .await
+                .ok_or_else(|| missing(format!("cleanup file {sha}")))?;
+            cleanup.insert(sha.clone(), bytes);
         }
-    })
+        let ext = crate::routes::page::file_extension_of(Some(&project.original_path));
+        pages.push(ChapterProjectPage {
+            page_number: project.page_number,
+            document: project.document.clone(),
+            original: (ext, original),
+            cleanup_shas: project.cleanup_shas.clone(),
+        });
+    }
+    Ok(chapter_project_entries(
+        chapter_meta,
+        &pages,
+        &cleanup,
+        exported_at,
+    ))
 }
 
-fn write_project_archive(
-    document: &Value,
-    original: (&str, &[u8]),
-    cleanup: &[(String, Vec<u8>)],
-) -> Result<Vec<u8>, zip::result::ZipError> {
-    let mut buf = std::io::Cursor::new(Vec::new());
-    let mut writer = zip::ZipWriter::new(&mut buf);
-    let options: zip::write::FileOptions<'_, '_, ()> =
-        zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    writer.start_file(original.0, options)?;
-    std::io::Write::write_all(&mut writer, original.1)?;
-    for (sha, bytes) in cleanup {
-        writer.start_file(format!("cleanup/{sha}.png"), options)?;
-        std::io::Write::write_all(&mut writer, bytes)?;
+struct ChapterProjectPage {
+    page_number: i32,
+    document: Value,
+    /// The original's extension (with its dot) and bytes.
+    original: (String, Vec<u8>),
+    cleanup_shas: BTreeSet<String>,
+}
+
+/// The archive's entries, `index.json` first. Pure, so the layout is unit-tested.
+fn chapter_project_entries(
+    chapter_meta: &Value,
+    pages: &[ChapterProjectPage],
+    cleanup: &BTreeMap<String, Vec<u8>>,
+    exported_at: chrono::DateTime<chrono::Utc>,
+) -> Vec<(String, Vec<u8>)> {
+    let exported_at = exported_at.to_rfc3339();
+    let mut chapter = chapter_meta.clone();
+    if let Some(obj) = chapter.as_object_mut() {
+        // Each page's project.json carries what the metadata's page list would.
+        obj.remove("pages");
     }
-    writer.start_file("project.json", options)?;
-    std::io::Write::write_all(
-        &mut writer,
-        &serde_json::to_vec_pretty(document).unwrap_or_default(),
-    )?;
-    writer.finish()?;
-    Ok(buf.into_inner())
+    let mut files = Vec::with_capacity(1 + pages.len() * 2 + cleanup.len());
+    let mut index_pages = Vec::with_capacity(pages.len());
+    for page in pages {
+        let dir = format!("pages/{:03}", page.page_number);
+        let project_path = format!("{dir}/project.json");
+        let original_path = format!("{dir}/original{}", page.original.0);
+        index_pages.push(json!({
+            "pageNumber": page.page_number,
+            "project": project_path,
+            "original": original_path,
+            "cleanup": page.cleanup_shas,
+        }));
+        let mut document = page.document.clone();
+        document["exportedAt"] = json!(exported_at);
+        files.push((
+            project_path,
+            serde_json::to_vec_pretty(&document).unwrap_or_default(),
+        ));
+        files.push((original_path, page.original.1.clone()));
+    }
+    for (sha, bytes) in cleanup {
+        files.push((format!("cleanup/{sha}.png"), bytes.clone()));
+    }
+    let index = json!({
+        "format": CHAPTER_PROJECT_FORMAT,
+        "version": 1,
+        "exportedAt": exported_at,
+        "chapter": chapter,
+        "pages": index_pages,
+    });
+    files.insert(
+        0,
+        (
+            "index.json".to_string(),
+            serde_json::to_vec_pretty(&index).unwrap_or_default(),
+        ),
+    );
+    files
 }
 
 fn string_map_of(value: &Value) -> HashMap<String, String> {
@@ -1179,11 +1244,11 @@ mod tests {
     }
 
     #[test]
-    fn a_page_project_archive_reads_back_as_the_importer_expects() {
+    fn a_chapter_project_archive_reads_back_page_by_page_with_no_nested_zips() {
         let inpainting = layer("inpainting", true);
         let el = patch(&inpainting, b"patch", b"mask");
-        let doc = page_project_document(
-            1,
+        let doc_with_patch = page_project_document(
+            2,
             &image(),
             &[(inpainting, vec![el])],
             &HashSet::new(),
@@ -1191,25 +1256,76 @@ mod tests {
             &HashMap::new(),
             Value::Null,
         );
-        let cleanup = vec![
+        let plain_doc = page_project_document(
+            1,
+            &image(),
+            &[],
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+            Value::Null,
+        );
+        let cleanup: BTreeMap<String, Vec<u8>> = [
             (sha(b"patch"), b"patch".to_vec()),
             (sha(b"mask"), b"mask".to_vec()),
+        ]
+        .into_iter()
+        .collect();
+        let pages = vec![
+            ChapterProjectPage {
+                page_number: 2,
+                document: doc_with_patch,
+                original: (".png".into(), b"png bytes".to_vec()),
+                cleanup_shas: cleanup.keys().cloned().collect(),
+            },
+            ChapterProjectPage {
+                page_number: 1,
+                document: plain_doc,
+                original: (".jpg".into(), b"jpeg bytes".to_vec()),
+                cleanup_shas: BTreeSet::new(),
+            },
         ];
-        let bytes =
-            write_project_archive(&doc, ("original.jpg", b"jpeg bytes"), &cleanup).expect("zip");
+        let meta = json!({"chapterNumber": 3, "totalPages": 2, "pages": [{}, {}]});
+        let files = chapter_project_entries(&meta, &pages, &cleanup, chrono::Utc::now());
 
-        let contents = crate::archive::read_archive(&bytes).expect("archive reads");
-        let project = contents.project_json.expect("project.json found");
-        crate::routes::page::validate_project_schema(&project).expect("schema accepted");
-        let (name, original) = contents.original_image.expect("original found");
-        assert_eq!(name, "original.jpg");
-        assert_eq!(original, b"jpeg bytes");
-        let mut assets = crate::routes::page::archive_cleanup_assets(&contents.entries)
-            .expect("cleanup names match their bytes");
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names[0], "index.json");
+        assert!(names.contains(&"pages/001/original.jpg"));
+        assert!(names.contains(&"pages/002/project.json"));
+        assert!(
+            names.iter().all(|n| !n.ends_with(".zip")),
+            "no archive inside the archive: {names:?}"
+        );
+        let index: Value = serde_json::from_slice(&files[0].1).expect("index is JSON");
+        assert_eq!(index["format"], CHAPTER_PROJECT_FORMAT);
+        assert_eq!(index["chapter"]["chapterNumber"], 3);
+        assert!(index["chapter"].get("pages").is_none());
+
+        // Zip it as try_build does and read it as the importer does.
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buf);
+            let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
+            for (name, bytes) in &files {
+                writer.start_file(name, options).expect("start");
+                std::io::Write::write_all(&mut writer, bytes).expect("write");
+            }
+            writer.finish().expect("finish");
+        }
+        let contents = crate::archive::read_archive(&buf.into_inner()).expect("archive reads");
+        let read = crate::routes::page::read_chapter_project(&contents.entries)
+            .expect("chapter archive accepted");
+        assert_eq!(read.len(), 2);
+        assert_eq!(
+            read[0].original,
+            ("pages/001/original.jpg".to_string(), b"jpeg bytes".to_vec()),
+            "pages come back in page order"
+        );
+        assert!(read[0].cleanup_assets.is_empty());
+        let mut assets = read[1].cleanup_assets.clone();
         assets.sort();
-        let mut expected = cleanup.clone();
-        expected.sort();
-        assert_eq!(assets, expected);
+        let expected: Vec<(String, Vec<u8>)> = cleanup.into_iter().collect();
+        assert_eq!(assets, expected, "page 2 gets the files its patch names");
     }
 
     #[test]
