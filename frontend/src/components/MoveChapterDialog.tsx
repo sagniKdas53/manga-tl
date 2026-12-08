@@ -92,8 +92,11 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
   const [keepSettings, setKeepSettings] = useState(true);
   const [moving, setMoving] = useState(false);
   const [error, setError] = useState("");
-  // What the dry run said keepSettings can't keep; null until it has run for this choice.
-  const [unkept, setUnkept] = useState<string[] | null>(null);
+  // What the dry run said keepSettings can't keep, and the exact request it was asked for.
+  const [preview, setPreview] = useState<{
+    key: string;
+    names: string[];
+  } | null>(null);
 
   const label = chapter.title || `Chapter ${chapter.chapterNumber}`;
   const fromOneshot = isOneshot(series);
@@ -108,7 +111,7 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
       setNumber(chapter.chapterNumber);
       setKeepSettings(true);
       setError("");
-      setUnkept(null);
+      setPreview(null);
     });
     // Every page (the server serves at most 100 a page), so the search covers the whole
     // library; capped so a huge library can't keep the dialog fetching.
@@ -179,10 +182,16 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
   const canMove =
     !moving && (toLibrary || (Boolean(target) && number >= 0 && !clash));
 
-  const postMove = async (dryRun: boolean) => {
-    const request = toLibrary
-      ? { oneshot: true, keepSettings }
-      : { seriesId: target!.id, chapterNumber: number, keepSettings };
+  const moveRequest = toLibrary
+    ? { oneshot: true, keepSettings }
+    : { seriesId: target?.id, chapterNumber: number, keepSettings };
+  const requestKey = JSON.stringify(moveRequest);
+  // A warning stands only for the request it was asked for. A dry run that answers after the
+  // user changed the destination, number or checkbox is ignored, so its warning can't show under
+  // another choice, nor let "Move anyway" skip that choice's own dry run.
+  const unkept = preview?.key === requestKey ? preview.names : null;
+
+  const postMove = async (request: typeof moveRequest, dryRun: boolean) => {
     const res = await safeFetch(`/api/series/chapters/${chapter.id}/move`, {
       method: "POST",
       headers: {
@@ -206,20 +215,23 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
     if (!canMove) return;
     setMoving(true);
     setError("");
+    // The request as it is now; whatever the user changes while this runs is a new request.
+    const request = moveRequest;
+    const key = requestKey;
     try {
       // Ask first, unless the user has already seen the warning for this choice.
       if (keepSettings && unkept === null) {
-        const preview = await postMove(true);
-        if (!preview) return;
-        const names: string[] = Array.isArray(preview.unkeptSettings)
-          ? preview.unkeptSettings
+        const answer = await postMove(request, true);
+        if (!answer) return;
+        const names: string[] = Array.isArray(answer.unkeptSettings)
+          ? answer.unkeptSettings
           : [];
         if (names.length > 0) {
-          setUnkept(names);
+          setPreview({ key, names });
           return;
         }
       }
-      const body = await postMove(false);
+      const body = await postMove(request, false);
       if (!body) return;
       onMoved(body as MoveChapterResult);
       onClose();
@@ -253,7 +265,6 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
             setDestination(value);
             setTaken(null);
             setError("");
-            setUnkept(null);
           }}
           getOptionLabel={(option) => option.label}
           isOptionEqualToValue={(a, b) => a.id === b.id}
@@ -273,7 +284,6 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
             value={number}
             onChange={(e) => {
               setNumber(parseFloat(e.target.value) || 0);
-              setUnkept(null);
             }}
             error={clash}
             helperText={
@@ -316,7 +326,6 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
               checked={keepSettings}
               onChange={(e) => {
                 setKeepSettings(e.target.checked);
-                setUnkept(null);
               }}
             />
           }
