@@ -154,8 +154,10 @@ impl Dispatcher {
             return;
         }
 
-        self.dispatch_slot(&HEAVY_QUEUES, &capacities, true).await;
-        self.dispatch_slot(&LIGHT_QUEUES, &capacities, false).await;
+        self.dispatch_slot(&HEAVY_QUEUES, &mut capacities, true)
+            .await;
+        self.dispatch_slot(&LIGHT_QUEUES, &mut capacities, false)
+            .await;
     }
 
     async fn any_queue_has_items(&self, redis: &crate::redis_service::RedisService) -> bool {
@@ -238,7 +240,7 @@ impl Dispatcher {
     async fn dispatch_slot(
         &self,
         queues: &[&str],
-        capacities: &HashMap<String, Capacity>,
+        capacities: &mut HashMap<String, Capacity>,
         is_heavy: bool,
     ) {
         let Some(redis) = &self.state.redis else {
@@ -286,7 +288,7 @@ impl Dispatcher {
                 }
 
                 let mut sent = false;
-                for (worker_url, cap) in capacities {
+                for (worker_url, cap) in capacities.iter_mut() {
                     if !cap.has_slot(is_heavy) {
                         continue;
                     }
@@ -307,6 +309,9 @@ impl Dispatcher {
                             match status {
                                 202 => {
                                     sent = true;
+                                    // The snapshot is read once per cycle; count this job in it,
+                                    // or the rest of the cycle keeps seeing a free slot (#190).
+                                    cap.take_slot(is_heavy);
                                     self.workers
                                         .lock()
                                         .expect("worker state")
@@ -398,6 +403,16 @@ impl Capacity {
             active_heavy: int_at("active_heavy_jobs", 0),
             max_light: int_at("max_light_slots", 1),
             active_light: int_at("active_light_jobs", 0),
+        }
+    }
+
+    /// Counts a job just accepted by this worker against the snapshot.
+    fn take_slot(&mut self, heavy: bool) {
+        self.active_total += 1;
+        if heavy {
+            self.active_heavy += 1;
+        } else {
+            self.active_light += 1;
         }
     }
 
@@ -533,6 +548,27 @@ mod tests {
             workers.record_429("http://other:8000", now),
             (1, 10),
             "streaks are per worker"
+        );
+    }
+
+    #[test]
+    fn an_accepted_job_uses_up_its_slot_in_the_snapshot() {
+        let mut cap = Capacity::from_json(&json!({
+            "max_concurrent_jobs": 3,
+            "active_jobs": 1,
+            "max_heavy_slots": 1,
+            "active_heavy_jobs": 0,
+            "max_light_slots": 3,
+            "active_light_jobs": 1,
+        }));
+        assert!(cap.has_slot(true));
+        cap.take_slot(true);
+        assert!(!cap.has_slot(true), "the one heavy slot is taken");
+        assert!(cap.has_slot(false));
+        cap.take_slot(false);
+        assert!(
+            !cap.has_slot(false),
+            "light slots remain, but the total is reached"
         );
     }
 }
