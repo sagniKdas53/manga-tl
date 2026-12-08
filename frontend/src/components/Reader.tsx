@@ -32,7 +32,7 @@ import { ocrFragmentLabel, ocrFragmentsOf } from "../utils/ocrFragments";
 import { isGroupLayer, isLayerShown } from "../utils/layerTree";
 import type { LayerActions, LayerHistory } from "./LayerPanelMenus";
 import { useFontsVersion } from "../hooks/useFontsVersion";
-import { STROKE_WIDTH_RATIO } from "@manga-library/page-scene";
+import { fontFamilyList, STROKE_WIDTH_RATIO } from "@manga-library/page-scene";
 import {
   CLEANUP_PRESERVE_ASPECT_RATIO,
   isInpaintingLayer,
@@ -3705,7 +3705,7 @@ export const Reader: React.FC<ReaderProps> = ({
             textCtx.rotate((el.rotation * Math.PI) / 180);
             textCtx.translate(-cx, -cy);
           }
-          textCtx.font = `${el.fontWeight || "normal"} ${el.fontStyle === "italic" ? "italic " : ""}${fSize}px "${el.font || "Comic Neue"}", sans-serif`;
+          textCtx.font = `${el.fontWeight || "normal"} ${el.fontStyle === "italic" ? "italic " : ""}${fSize}px ${fontFamilyList(el.font || "Comic Neue")}`;
           textCtx.textAlign = "center";
           textCtx.textBaseline = "middle";
           const at = (j: number) => {
@@ -5496,7 +5496,9 @@ export const Reader: React.FC<ReaderProps> = ({
                                           left: `${lineCenterX - element.x - previewPadding}px`,
                                           top: `${lineY - element.y - previewPadding}px`,
                                           transform: "translate(-50%, -50%)",
-                                          fontFamily: `"${element.font || "Comic Neue"}", sans-serif`,
+                                          fontFamily: fontFamilyList(
+                                            element.font || "Comic Neue",
+                                          ),
                                           fontSize: `${fontSize}px`,
                                           fontWeight:
                                             element.fontWeight || "normal",
@@ -5526,7 +5528,9 @@ export const Reader: React.FC<ReaderProps> = ({
                                     data-text-pass={pass}
                                     style={{
                                       gridArea: "1 / 1",
-                                      fontFamily: `"${element.font || "Comic Neue"}", sans-serif`,
+                                      fontFamily: fontFamilyList(
+                                        element.font || "Comic Neue",
+                                      ),
                                       fontSize: `${fontSize}px`,
                                       fontWeight:
                                         element.fontWeight || "normal",

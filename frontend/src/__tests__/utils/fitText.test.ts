@@ -245,7 +245,8 @@ describe("ensureFontsLoaded", () => {
       { font: "Comic Neue", fontWeight: "normal", fontStyle: "italic" },
     ]);
 
-    expect(load).toHaveBeenCalledTimes(3);
+    expect(load).toHaveBeenCalledTimes(4); // three faces and the symbol font (#325)
+    expect(load).toHaveBeenCalledWith('400 16px "Noto Sans Symbols 2"');
     expect(load).toHaveBeenCalledWith('bold 16px "Comic Neue"');
     expect(load).toHaveBeenCalledWith('bold 16px "Bangers"');
     expect(load).toHaveBeenCalledWith('normal italic 16px "Comic Neue"');
@@ -271,12 +272,12 @@ describe("ensureFontsLoaded", () => {
     const load = vi
       .fn()
       .mockRejectedValueOnce(new Error("network error"))
-      .mockResolvedValueOnce([]);
+      .mockResolvedValue([]);
     vi.stubGlobal("document", { ...document, fonts: { load } });
 
     await expect(
       ensureFontsLoaded([{ font: "Broken Font" }, { font: "Comic Neue" }]),
     ).resolves.toBeUndefined();
-    expect(load).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledTimes(3); // both faces and the symbol font
   });
 });

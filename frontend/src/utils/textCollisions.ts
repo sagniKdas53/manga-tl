@@ -1,4 +1,4 @@
-import { clampLineCenter } from "@manga-library/page-scene";
+import { clampLineCenter, fontFamilyList } from "@manga-library/page-scene";
 import type { LayerElement, OcrRegion } from "../types";
 import type { ElementFit } from "./elementFit";
 
@@ -29,7 +29,7 @@ export function elementLineBoxes(
     element.y + height / 2 - ((fit.lines.length - 1) * lineHeight) / 2;
   const italic =
     (element.fontStyle || "normal").toLowerCase() === "italic" ? "italic " : "";
-  const font = `${element.fontWeight || "normal"} ${italic}${fontSize}px "${element.font || "Comic Neue"}", sans-serif`;
+  const font = `${element.fontWeight || "normal"} ${italic}${fontSize}px ${fontFamilyList(element.font || "Comic Neue")}`;
   return fit.lines.map((line, index) => {
     const width = measure(font, line);
     const center = clampLineCenter(

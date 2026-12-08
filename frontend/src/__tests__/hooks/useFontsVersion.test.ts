@@ -5,11 +5,11 @@ import { useFontsVersion } from "../../hooks/useFontsVersion";
 /** A stand-in for `document.fonts`: jsdom has no Font Loading API. */
 function fakeFontSet() {
   const target = new EventTarget();
-  let resolveLoad: () => void = () => {};
+  const pending: (() => void)[] = [];
   const load = vi.fn(
     () =>
       new Promise<FontFace[]>((resolve) => {
-        resolveLoad = () => resolve([]);
+        pending.push(() => resolve([]));
       }),
   );
   return {
@@ -18,7 +18,7 @@ function fakeFontSet() {
       addEventListener: target.addEventListener.bind(target),
       removeEventListener: vi.fn(target.removeEventListener.bind(target)),
     },
-    finishLoad: () => resolveLoad(),
+    finishLoad: () => pending.splice(0).forEach((resolve) => resolve()),
     fireLoadingDone: () => target.dispatchEvent(new Event("loadingdone")),
   };
 }
@@ -42,6 +42,10 @@ describe("useFontsVersion", () => {
 
     const { result } = renderHook(() => useFontsVersion(comic));
     expect(fonts.set.load).toHaveBeenCalledWith('bold 16px "Comic Neue"');
+    // The symbol fallback (#325) is asked for with the page's own faces.
+    expect(fonts.set.load).toHaveBeenCalledWith(
+      '400 16px "Noto Sans Symbols 2"',
+    );
     const before = result.current;
 
     await act(async () => {
@@ -75,7 +79,7 @@ describe("useFontsVersion", () => {
         { font: "Comic Neue", fontWeight: "bold", fontStyle: "normal" },
       ],
     });
-    expect(fonts.set.load).toHaveBeenCalledTimes(1);
+    expect(fonts.set.load).toHaveBeenCalledTimes(2); // the face and the symbol font
 
     rerender({
       els: [{ font: "Bangers", fontWeight: "bold", fontStyle: "normal" }],
