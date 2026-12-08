@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import SeriesDetails from "../../components/SeriesDetails";
 
@@ -235,6 +235,31 @@ describe("SeriesDetails", () => {
     fireEvent.click(screen.getByTitle("Move Chapter"));
     fireEvent.click(screen.getByRole("button", { name: "Finish move" }));
     expect(refreshChapters).toHaveBeenCalledTimes(1);
+  });
+
+  it("refetches the loaded batches after a chapter is deleted, so paging skips nothing", async () => {
+    const refreshChapters = vi.fn().mockResolvedValue(undefined);
+    render(
+      <SeriesDetails
+        user={mockUser}
+        selectedSeries={mockSeries}
+        setSelectedSeries={mockSetSelectedSeries}
+        chapters={mockChapters}
+        setChapters={mockSetChapters}
+        refreshChapters={refreshChapters}
+        onSelectChapter={mockOnSelectChapter}
+        isLoadingDetails={false}
+        sortAsc={true}
+        setSortAsc={mockSetSortAsc}
+        hasMoreChapters={true}
+        isLoadingMoreChapters={false}
+        onLoadMoreChapters={mockOnLoadMoreChapters}
+      />,
+    );
+
+    fireEvent.click(screen.getByTitle("Delete Chapter"));
+    fireEvent.click(screen.getByRole("button", { name: "Delete Chapter" }));
+    await waitFor(() => expect(refreshChapters).toHaveBeenCalledTimes(1));
   });
 
   it("opens delete confirm modal on delete series click", () => {
