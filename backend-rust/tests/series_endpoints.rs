@@ -944,6 +944,26 @@ async fn chapter_moves_between_series_and_oneshots() {
     let (_, b_list) = get(format!("/tlhub/api/series/{b_id}/chapters")).await;
     assert_eq!(b_list["totalElements"], 2);
 
+    // A dry run (#308) answers what keepSettings could not keep and changes nothing: the chapter
+    // stays in A and no one-shot is created.
+    let (status, preview) = post(
+        move_uri(&a_chapters[0]),
+        r#"{"oneshot":true,"keepSettings":true,"dryRun":true}"#.into(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert!(preview["unkeptSettings"].is_array(), "{preview}");
+    assert!(preview.get("chapter").is_none(), "nothing moved: {preview}");
+    let (_, a_list) = get(format!("/tlhub/api/series/{a_id}/chapters")).await;
+    assert_eq!(a_list["totalElements"], 1, "the chapter is still in A");
+    let oneshots: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM series WHERE kind = 'oneshot' AND title = 'First'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(oneshots, 0, "the dry run's one-shot was rolled back");
+
     // Series -> one-shot, with keepSettings: A's model is pinned (the one-shot sets none); the
     // one-shot takes A's languages and direction and the chapter's title.
     let (status, out) = post(
@@ -960,6 +980,7 @@ async fn chapter_moves_between_series_and_oneshots() {
     assert_eq!(oneshot["oneshotChapterId"], a_chapters[0].as_str());
     assert_eq!(out["chapter"]["chapterNumber"], 1.0);
     assert_eq!(out["chapter"]["tlModel"], "old/tl", "keepSettings pins it");
+    assert!(out["unkeptSettings"].is_array());
     let oneshot_id = oneshot["id"].as_str().unwrap().to_string();
     let (_, a_list) = get(format!("/tlhub/api/series/{a_id}/chapters")).await;
     assert_eq!(a_list["totalElements"], 0);
