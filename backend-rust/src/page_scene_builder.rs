@@ -464,7 +464,10 @@ pub async fn build_pipeline_scene(
     let mut elements: Vec<(i32, LayerElement)> = Vec::new();
     for layer in &layers {
         let rows: Vec<LayerElement> = sqlx::query_as(
-            "SELECT * FROM layer_elements WHERE layer_id = $1 AND COALESCE(visible, TRUE) = TRUE ORDER BY id",
+            // `IS TRUE`: a NULL switch is hidden, as the canvas, the hidden count and the worker
+            // read it (AUDIT-F25, #252). It used to be drawn here, so the export showed text the
+            // editor did not.
+            "SELECT * FROM layer_elements WHERE layer_id = $1 AND visible IS TRUE ORDER BY id",
         )
         .bind(layer.id)
         .fetch_all(&mut **tx)

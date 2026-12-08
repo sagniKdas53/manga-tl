@@ -1026,8 +1026,53 @@ async fn text_the_canvas_hides_covers_nothing_in_a_merge() {
     let merged: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(merged["hiddenTexts"], 0);
     assert_eq!(visible(&pool, lower).await, Some(true));
-    // The export draws what the canvas does: the merge wrote the null down as hidden, so the scene
-    // builder (which still reads a null as shown) leaves it out of the merged layer too.
+    // The export draws what the canvas does: the merge wrote the null down as hidden, and the
+    // scene builder reads a null as hidden too (#252).
+    assert_eq!(texts(&scene(&state, page_id).await), ["one"]);
+
+    cleanup_series(&pool, series_id).await;
+}
+
+/// #252: a text element whose switch is NULL is hidden on the canvas, so the export leaves it out
+/// too. The scene builder used to read NULL as shown.
+#[tokio::test]
+async fn a_text_element_with_a_null_switch_is_not_drawn() {
+    let Some((_app, pool, state)) = app().await else {
+        eprintln!(
+            "skipping: SPRING_DATASOURCE_URL / REDIS_TEST_ADDR / MINIO_TEST_ENDPOINT not set"
+        );
+        return;
+    };
+    let (series_id, page_id, _image, ocr, base) = seed_page(&pool).await;
+    seed_region(
+        &pool,
+        page_id,
+        (ocr, base),
+        1,
+        (10, 10, 60, 40),
+        "いち",
+        "one",
+        None,
+    )
+    .await;
+    let other = seed_region(
+        &pool,
+        page_id,
+        (ocr, base),
+        2,
+        (100, 100, 60, 40),
+        "に",
+        "two",
+        None,
+    )
+    .await;
+    sqlx::query("UPDATE layer_elements SET visible = NULL WHERE layer_id = $1 AND region_id = $2")
+        .bind(base)
+        .bind(other)
+        .execute(&pool)
+        .await
+        .expect("null switch");
+
     assert_eq!(texts(&scene(&state, page_id).await), ["one"]);
 
     cleanup_series(&pool, series_id).await;
