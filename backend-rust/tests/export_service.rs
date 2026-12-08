@@ -562,24 +562,32 @@ async fn export_zip_metadata_cache_hit_and_notifications() {
         .map(|n| n.expect("entry name").into_owned())
         .collect();
     names.sort();
-    assert_eq!(names, vec!["meta-data.json", "page-001.zip"]);
-    let mut inner = Vec::new();
-    archive
-        .by_name("page-001.zip")
-        .expect("page project")
-        .read_to_end(&mut inner)
-        .expect("read page project");
-    let mut page_archive =
-        zip::ZipArchive::new(std::io::Cursor::new(inner)).expect("page project opens");
+    assert_eq!(
+        names,
+        vec![
+            "index.json",
+            "pages/001/original.png",
+            "pages/001/project.json"
+        ],
+        "one flat archive, no ZIP inside it"
+    );
+    let index: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
+        archive.by_name("index.json").expect("index.json"),
+    ))
+    .expect("index.json parses");
+    assert_eq!(index["format"], "manga-tl/chapter-project");
+    assert_eq!(index["pages"][0]["project"], "pages/001/project.json");
     let mut original = Vec::new();
-    page_archive
-        .by_name("original.png")
+    archive
+        .by_name("pages/001/original.png")
         .expect("the original, under its own extension")
         .read_to_end(&mut original)
         .expect("read original");
     assert_eq!(original, png_bytes(), "the upload's own bytes");
     let project: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
-        page_archive.by_name("project.json").expect("project.json"),
+        archive
+            .by_name("pages/001/project.json")
+            .expect("project.json"),
     ))
     .expect("project.json parses");
     assert_eq!(project["schemaVersion"], 3);
