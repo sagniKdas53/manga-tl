@@ -464,6 +464,124 @@ async fn jobs_list_pause_gate_clear_and_per_job_rules() {
     cleanup_users(&pool).await;
 }
 
+/// #281: a backend restart leaves a job with a running lease to its worker, and fails a job whose
+/// page has moved on instead of re-running it. Needs no object storage.
+#[tokio::test]
+async fn startup_reset_spares_live_leases_and_fails_superseded_jobs() {
+    let _serial = SERIAL.lock().await;
+    let Some((_app, pool, _redis, state)) = app().await else {
+        return;
+    };
+    clear_jobs(&pool).await;
+
+    let live = seed_job(&pool, "PROCESSING", "cleanup", Some(1), Some(3), None).await;
+    sqlx::query(
+        "UPDATE jobs SET lease_token = 'live', lease_expires_at = now() + interval '2 minutes' \
+         WHERE id = $1",
+    )
+    .bind(&live)
+    .execute(&pool)
+    .await
+    .expect("live lease");
+    let lapsed = seed_job(&pool, "PROCESSING", "cleanup", Some(1), Some(3), None).await;
+    sqlx::query(
+        "UPDATE jobs SET lease_token = 'old', lease_expires_at = now() - interval '1 minute' \
+         WHERE id = $1",
+    )
+    .bind(&lapsed)
+    .execute(&pool)
+    .await
+    .expect("lapsed lease");
+
+    // A page at input generation 2 and a job built for generation 1.
+    let series_id = uuid::Uuid::new_v4();
+    let chapter_id = uuid::Uuid::new_v4();
+    let image_id = uuid::Uuid::new_v4();
+    let page_id = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO series (id, created_at, updated_at, title, reading_direction, original_language, source_language, target_language) \
+         VALUES ($1, now(), now(), 'Startup reset probe', 'rightToLeft', 'ja', 'ja', 'en')",
+    )
+    .bind(series_id)
+    .execute(&pool)
+    .await
+    .expect("series");
+    sqlx::query(
+        "INSERT INTO chapters (id, chapter_number, created_at, updated_at, use_context_memory, series_id) \
+         VALUES ($1, 1, now(), now(), FALSE, $2)",
+    )
+    .bind(chapter_id)
+    .bind(series_id)
+    .execute(&pool)
+    .await
+    .expect("chapter");
+    sqlx::query(
+        "INSERT INTO images (id, created_at, filename, storage_path, hash, width, height) \
+         VALUES ($1, now(), 'reset.png', 'originals/reset.png', $2, 10, 10)",
+    )
+    .bind(image_id)
+    .bind(format!("{:0>64}", image_id.simple().to_string()))
+    .execute(&pool)
+    .await
+    .expect("image");
+    sqlx::query(
+        "INSERT INTO pages (id, page_number, chapter_id, image_id, input_generation) \
+         VALUES ($1, 1, $2, $3, 2)",
+    )
+    .bind(page_id)
+    .bind(chapter_id)
+    .bind(image_id)
+    .execute(&pool)
+    .await
+    .expect("page");
+    let superseded = seed_job(&pool, "PROCESSING", "cleanup", Some(1), Some(3), None).await;
+    sqlx::query("UPDATE jobs SET page_id = $2, input_generation = 1 WHERE id = $1")
+        .bind(&superseded)
+        .bind(page_id)
+        .execute(&pool)
+        .await
+        .expect("superseded job");
+
+    manga_backend::jobs::recovery::reset_processing_jobs_to_pending(&state).await;
+
+    assert_eq!(
+        job_status(&pool, &live).await,
+        ("PROCESSING".to_string(), None, Some(1)),
+        "a job its worker still holds is left alone and keeps its attempt"
+    );
+    assert_eq!(
+        job_status(&pool, &lapsed).await,
+        ("PENDING".to_string(), None, Some(2)),
+        "a lapsed lease is orphaned work and is re-armed"
+    );
+    let (status, error, attempt) = job_status(&pool, &superseded).await;
+    assert_eq!((status.as_str(), attempt), ("FAILED", Some(1)));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("Superseded")),
+        "{error:?}"
+    );
+
+    clear_jobs(&pool).await;
+    let _ = sqlx::query("DELETE FROM pages WHERE id = $1")
+        .bind(page_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM images WHERE id = $1")
+        .bind(image_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM chapters WHERE id = $1")
+        .bind(chapter_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM series WHERE id = $1")
+        .bind(series_id)
+        .execute(&pool)
+        .await;
+}
+
 #[tokio::test]
 async fn recovery_reset_stale_and_debounced_render() {
     let _serial = SERIAL.lock().await;
