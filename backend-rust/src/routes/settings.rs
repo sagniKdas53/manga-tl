@@ -193,6 +193,50 @@ async fn save_geometry_settings(
     Ok(())
 }
 
+/// Saves the plain key/value fields of a settings update, stopping at the first database error.
+async fn save_dto_settings(
+    pool: &sqlx::PgPool,
+    dto: &SystemSettingsDto,
+) -> Result<(), sqlx::Error> {
+    save_setting(pool, "ocrProvider", &dto.ocrProvider).await?;
+    save_setting(pool, "ocrModel", &dto.ocrModel).await?;
+    save_setting(pool, "tlProvider", &dto.tlProvider).await?;
+    save_setting(pool, "tlModel", &dto.tlModel).await?;
+    save_setting(pool, "qaProvider", &dto.qaProvider).await?;
+    save_setting(pool, "qaLlmModel", &dto.qaLlmModel).await?;
+    save_setting(pool, "qaVlmModel", &dto.qaVlmModel).await?;
+    save_setting(pool, "qaMode", &dto.qaMode).await?;
+    save_setting(pool, "routingStrategy", &dto.routingStrategy).await?;
+    // useFallbackModels is Boolean in Java; null skips the write.
+    save_setting(
+        pool,
+        "useFallbackModels",
+        &dto.useFallbackModels.to_string(),
+    )
+    .await?;
+
+    // A cleanup mode applies to cleanup jobs dispatched from now on; pages already cleaned keep
+    // their patches until they are processed again (redo OCR), so nothing is invalidated here.
+    if let Some(mode) = dto.cleanupMode.as_deref() {
+        save_setting(pool, "cleanupMode", &crate::settings::cleanup_mode(mode)).await?;
+    }
+    // Like the cleanup mode, a grouping threshold applies to OCR run from now on (redo OCR to
+    // regroup a page), so it invalidates nothing.
+    if let Some(threshold) = dto.ocrMergeThreshold {
+        save_setting(
+            pool,
+            "ocrMergeThreshold",
+            &crate::settings::ocr_merge_threshold(threshold).to_string(),
+        )
+        .await?;
+    }
+    // So does the text angle: it applies to OCR run from now on (redo OCR to turn a page's text).
+    if let Some(enabled) = dto.ocrTextAngle {
+        save_setting(pool, "ocrTextAngle", if enabled { "true" } else { "false" }).await?;
+    }
+    Ok(())
+}
+
 /// GET /api/settings
 pub async fn get_settings(State(state): State<AppState>, _user: AuthUser) -> Response {
     Json(build_dto(&state).await).into_response()
@@ -211,51 +255,9 @@ pub async fn update_settings(
         return crate::error::unreadable_body("/api/settings");
     };
 
-    save_setting(&state.pool, "ocrProvider", &dto.ocrProvider).await;
-    save_setting(&state.pool, "ocrModel", &dto.ocrModel).await;
-    save_setting(&state.pool, "tlProvider", &dto.tlProvider).await;
-    save_setting(&state.pool, "tlModel", &dto.tlModel).await;
-    save_setting(&state.pool, "qaProvider", &dto.qaProvider).await;
-    save_setting(&state.pool, "qaLlmModel", &dto.qaLlmModel).await;
-    save_setting(&state.pool, "qaVlmModel", &dto.qaVlmModel).await;
-    save_setting(&state.pool, "qaMode", &dto.qaMode).await;
-    save_setting(&state.pool, "routingStrategy", &dto.routingStrategy).await;
-    // useFallbackModels is Boolean in Java; null skips the write.
-    save_setting(
-        &state.pool,
-        "useFallbackModels",
-        &dto.useFallbackModels.to_string(),
-    )
-    .await;
-
-    // A cleanup mode applies to cleanup jobs dispatched from now on; pages already cleaned keep
-    // their patches until they are processed again (redo OCR), so nothing is invalidated here.
-    if let Some(mode) = dto.cleanupMode.as_deref() {
-        save_setting(
-            &state.pool,
-            "cleanupMode",
-            &crate::settings::cleanup_mode(mode),
-        )
-        .await;
-    }
-    // Like the cleanup mode, a grouping threshold applies to OCR run from now on (redo OCR to
-    // regroup a page), so it invalidates nothing.
-    if let Some(threshold) = dto.ocrMergeThreshold {
-        save_setting(
-            &state.pool,
-            "ocrMergeThreshold",
-            &crate::settings::ocr_merge_threshold(threshold).to_string(),
-        )
-        .await;
-    }
-    // So does the text angle: it applies to OCR run from now on (redo OCR to turn a page's text).
-    if let Some(enabled) = dto.ocrTextAngle {
-        save_setting(
-            &state.pool,
-            "ocrTextAngle",
-            if enabled { "true" } else { "false" },
-        )
-        .await;
+    if let Err(err) = save_dto_settings(&state.pool, &dto).await {
+        tracing::error!("Could not persist settings: {err}");
+        return crate::error::internal_error("/api/settings");
     }
 
     if let Err(err) = save_geometry_settings(
@@ -406,7 +408,10 @@ pub async fn put_custom_models(
     let Ok(json) = serde_json::to_string(&models) else {
         return crate::error::internal_error("/api/settings/custom-models");
     };
-    save_setting(&state.pool, "customModels", &json).await;
+    if let Err(err) = save_setting(&state.pool, "customModels", &json).await {
+        tracing::error!("Could not persist custom models: {err}");
+        return crate::error::internal_error("/api/settings/custom-models");
+    }
     state.providers.set_custom_models(models);
     Json(state.providers.custom_models()).into_response()
 }

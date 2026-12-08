@@ -552,7 +552,7 @@ ALTER TABLE public.series OWNER TO tladmin;
 
 CREATE TABLE public.system_settings (
     setting_key character varying(255) NOT NULL,
-    setting_value character varying(255) NOT NULL,
+    setting_value text NOT NULL,
     updated_at timestamp(6) with time zone NOT NULL
 );
 
