@@ -30,6 +30,32 @@ struct WorkerState {
     consecutive_429s: HashMap<String, u32>,
 }
 
+impl WorkerState {
+    /// A 429 from `worker_url`: extends its streak and puts it on a cooldown that doubles with
+    /// each 429 in a row (10, 20, 40, then 60 s at most). Returns the streak and the cooldown.
+    fn record_429(&mut self, worker_url: &str, now: Instant) -> (u32, u64) {
+        let counter = self
+            .consecutive_429s
+            .entry(worker_url.to_string())
+            .or_insert(0);
+        *counter += 1;
+        let consecutive = *counter;
+        let cooldown_secs = (COOLDOWN_BASE_SECS << (consecutive - 1).min(6)).min(COOLDOWN_MAX_SECS);
+        self.cooldown_until.insert(
+            worker_url.to_string(),
+            now + Duration::from_secs(cooldown_secs),
+        );
+        (consecutive, cooldown_secs)
+    }
+
+    /// A job was accepted (202): the worker has room again, so its 429 streak ends. This is the
+    /// only thing that ends it. A saturated worker still answers its `/capabilities` probe with
+    /// 200, and resetting there made every 429 count as the first (#189, AUDIT-B23).
+    fn record_accepted(&mut self, worker_url: &str) {
+        self.consecutive_429s.remove(worker_url);
+    }
+}
+
 pub struct Dispatcher {
     state: AppState,
     http: reqwest::Client,
@@ -117,12 +143,8 @@ impl Dispatcher {
                         "Worker {url} capabilities probe returned {status}; skipping this cycle"
                     );
                 } else if let Ok(body) = response.json::<serde_json::Value>().await {
+                    // The 429 streak is left alone here: see WorkerState::record_accepted.
                     capacities.insert(url.clone(), Capacity::from_json(&body));
-                    self.workers
-                        .lock()
-                        .expect("worker state")
-                        .consecutive_429s
-                        .remove(url);
                 }
             } else {
                 tracing::debug!("Worker {url} is unreachable for capabilities");
@@ -285,6 +307,10 @@ impl Dispatcher {
                             match status {
                                 202 => {
                                     sent = true;
+                                    self.workers
+                                        .lock()
+                                        .expect("worker state")
+                                        .record_accepted(worker_url);
                                     mark_job_started(&self.state.pool, &job_id).await;
                                     break;
                                 }
@@ -304,27 +330,11 @@ impl Dispatcher {
                                     break;
                                 }
                                 429 => {
-                                    let consecutive = {
-                                        let mut workers =
-                                            self.workers.lock().expect("worker state");
-                                        let counter = workers
-                                            .consecutive_429s
-                                            .entry(worker_url.clone())
-                                            .or_insert(0);
-                                        *counter += 1;
-                                        *counter
-                                    };
-                                    let cooldown_secs = (COOLDOWN_BASE_SECS
-                                        << (consecutive - 1).min(6))
-                                    .min(COOLDOWN_MAX_SECS);
-                                    self.workers
+                                    let (consecutive, cooldown_secs) = self
+                                        .workers
                                         .lock()
                                         .expect("worker state")
-                                        .cooldown_until
-                                        .insert(
-                                            worker_url.clone(),
-                                            Instant::now() + Duration::from_secs(cooldown_secs),
-                                        );
+                                        .record_429(worker_url, Instant::now());
                                     tracing::warn!(
                                         "Worker {worker_url} returned 429 (consecutive={consecutive}). Cooling down for {cooldown_secs}s."
                                     );
@@ -492,4 +502,37 @@ pub fn spawn(state: AppState) {
             tokio::time::sleep(Duration::from_millis(poll_ms)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_429_streak_escalates_until_a_job_is_accepted() {
+        let mut workers = WorkerState::default();
+        let now = Instant::now();
+        let url = "http://worker:8000";
+        // A saturated worker keeps answering its probe with 200 between these; that no longer
+        // resets anything, so the cooldowns climb (#189).
+        let cooldowns: Vec<u64> = (0..5).map(|_| workers.record_429(url, now).1).collect();
+        assert_eq!(cooldowns, vec![10, 20, 40, 60, 60]);
+        assert_eq!(
+            workers.cooldown_until[url],
+            now + Duration::from_secs(60),
+            "the cooldown runs from the 429"
+        );
+
+        workers.record_accepted(url);
+        assert_eq!(
+            workers.record_429(url, now),
+            (1, 10),
+            "a 202 ends the streak"
+        );
+        assert_eq!(
+            workers.record_429("http://other:8000", now),
+            (1, 10),
+            "streaks are per worker"
+        );
+    }
 }
