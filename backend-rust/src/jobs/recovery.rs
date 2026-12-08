@@ -34,7 +34,27 @@ where
     }
 }
 
+/// The page's current input generation, or None when the page is gone or unreadable.
+async fn page_input_generation<'e, E>(executor: E, page_id: Uuid) -> Option<i32>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    sqlx::query_scalar("SELECT input_generation FROM pages WHERE id = $1")
+        .bind(page_id)
+        .fetch_optional(executor)
+        .await
+        .ok()
+        .flatten()
+}
+
+const SUPERSEDED_ERROR: &str = "Superseded: the page inputs were replaced while this attempt ran";
+
 /// Boot-time reset of orphaned PROCESSING jobs, in one transaction.
+///
+/// Only jobs that are really orphaned (#281). The worker is not restarted with the backend, so a
+/// job whose lease is still running is live: its heartbeat keeps it so, and if the worker is in
+/// fact gone the lease runs out and the stale sweep re-arms it. A job whose page has moved on is
+/// failed as superseded, as the stale sweep does, rather than run again only to be refused.
 pub async fn reset_processing_jobs_to_pending(state: &AppState) {
     let mut tx = match state.pool.begin().await {
         Ok(tx) => tx,
@@ -49,7 +69,39 @@ pub async fn reset_processing_jobs_to_pending(state: &AppState) {
             .await
             .unwrap_or_default();
 
+    let now = chrono::Utc::now();
     for job in processing {
+        if let Some(expires_at) = job.lease_expires_at.filter(|expires_at| *expires_at > now) {
+            tracing::info!(
+                "Startup: leaving job {} ({}) to its worker; its lease runs until {expires_at}",
+                job.id,
+                job.job_type
+            );
+            continue;
+        }
+        if let Some(page_id) = job.page_id
+            && page_input_generation(&mut *tx, page_id)
+                .await
+                .is_some_and(|current| current != job.input_generation)
+        {
+            tracing::warn!(
+                "Startup: failing superseded job {} ({}): its page has moved past input generation {}",
+                job.id,
+                job.job_type,
+                job.input_generation
+            );
+            let failed = sqlx::query(
+                "UPDATE jobs SET status='FAILED', error=$2, updated_at=now() WHERE id=$1",
+            )
+            .bind(&job.id)
+            .bind(SUPERSEDED_ERROR)
+            .execute(&mut *tx)
+            .await;
+            if failed.is_ok_and(|done| done.rows_affected() > 0) {
+                fail_render_ledger(&mut *tx, &job.id).await;
+            }
+            continue;
+        }
         let attempt = job.attempt.map(|a| a + 1).unwrap_or(1);
         let max_attempts = job.max_attempts.unwrap_or(3);
         if attempt > max_attempts {
@@ -144,13 +196,7 @@ pub async fn recover_stale_processing_jobs(state: &AppState) {
         // geometry it was built for, and its callback would then be refused on the generation
         // fence anyway. Up to `max_attempts` runs of that is not a retry, it is waste.
         if let Some(page_id) = job.page_id {
-            let page_generation: Option<i32> =
-                sqlx::query_scalar("SELECT input_generation FROM pages WHERE id = $1")
-                    .bind(page_id)
-                    .fetch_optional(&state.pool)
-                    .await
-                    .ok()
-                    .flatten();
+            let page_generation = page_input_generation(&state.pool, page_id).await;
             if page_generation.is_some_and(|current| current != job.input_generation) {
                 tracing::warn!(
                     "Abandoning stale job {} ({}): its page is at input generation {:?}, the job at {}",
@@ -160,11 +206,11 @@ pub async fn recover_stale_processing_jobs(state: &AppState) {
                     job.input_generation
                 );
                 let failed = sqlx::query(
-                    "UPDATE jobs SET status='FAILED', \
-                       error='Superseded: the page inputs were replaced while this attempt ran', \
-                       updated_at=now() WHERE id=$1 AND status='PROCESSING'",
+                    "UPDATE jobs SET status='FAILED', error=$2, updated_at=now() \
+                     WHERE id=$1 AND status='PROCESSING'",
                 )
                 .bind(&job.id)
+                .bind(SUPERSEDED_ERROR)
                 .execute(&state.pool)
                 .await;
                 if failed.is_ok_and(|done| done.rows_affected() > 0) {

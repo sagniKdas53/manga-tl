@@ -3,6 +3,7 @@ name: ${DEV_PROJECT_NAME:-manga-quality-dev}
 
 services:
   db:
+    restart: unless-stopped
     image: postgres:15-alpine
     environment:
       POSTGRES_DB: manga_library
@@ -20,6 +21,7 @@ services:
       retries: 20
 
   redis:
+    restart: unless-stopped
     image: valkey/valkey:8-alpine
     command: [ valkey-server, --appendonly, "yes" ]
     volumes: [ "dev-redis:/data" ]
@@ -30,6 +32,7 @@ services:
       retries: 20
 
   seaweedfs:
+    restart: unless-stopped
     image: chrislusf/seaweedfs:4.52
     # `weed mini` runs the master, volume server, filer and S3 gateway in one process. The credentials
     # come from the environment, so the secret file is read into it here. -ip names the service, not an
@@ -53,6 +56,10 @@ services:
       retries: 20
 
   backend:
+    # As in docker-compose.yml. The backend exits when Postgres is not up yet (by design),
+    # and `docker compose restart` does not wait for health checks, so without a policy a
+    # restart could leave it down (#281).
+    restart: unless-stopped
     build:
       context: .
       dockerfile: backend-rust/Dockerfile
@@ -93,6 +100,7 @@ services:
       retries: 20
 
   page-renderer:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: services/page-renderer/Dockerfile
@@ -113,6 +121,7 @@ services:
           memory: ${PAGE_RENDERER_MEMORY:-2g}
 
   worker:
+    restart: unless-stopped
     build: ./worker
     env_file: [ ./secrets/runtime/models.env ]
     environment:
