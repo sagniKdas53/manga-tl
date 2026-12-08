@@ -1237,6 +1237,103 @@ async fn reorder_pages_applies_the_requested_order() {
     order_cleanup(&pool, NS, TITLE).await;
 }
 
+/// #191: a reorder locks the chapter's pages before it checks the list. A delete that commits
+/// while the reorder waits on its lock is seen by the check, so the request is refused instead
+/// of answering 200 over a chapter it did not fully renumber. Pages are seeded in SQL, so this
+/// needs no object storage.
+#[tokio::test]
+async fn reorder_checks_the_page_list_under_its_lock() {
+    let Some((app, pool)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL or MINIO_TEST_ENDPOINT not set");
+        return;
+    };
+    const NS: &str = "__pglockreorder-e2e";
+    const TITLE: &str = "PageOrder Locked Reorder Probe";
+    let token = order_probe(&pool, NS, TITLE).await;
+    let (status, _, body, _) = send_json(
+        app.clone(),
+        "POST",
+        "/tlhub/api/series",
+        &token,
+        format!(r#"{{"title":"{TITLE}","readingDirection":"rightToLeft"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let series_id = json_field(&body, "id");
+    let (status, _, body, _) = send_json(
+        app.clone(),
+        "POST",
+        &format!("/tlhub/api/series/{series_id}/chapters"),
+        &token,
+        r#"{"chapterNumber":1}"#.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let chapter_id: Uuid = json_field(&body, "id").parse().unwrap();
+    let mut page_ids = Vec::new();
+    for number in 1..=3 {
+        let image_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO images (id, created_at, filename, storage_path, hash, width, height, created_by) \
+             SELECT $1, now(), 'probe.png', 'originals/probe.png', $2, 10, 10, id FROM users WHERE email LIKE $3 || '%'",
+        )
+        .bind(image_id)
+        .bind(format!("{:0>64}", image_id.simple().to_string()))
+        .bind(NS)
+        .execute(&pool)
+        .await
+        .expect("image");
+        let page_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO pages (id, page_number, chapter_id, image_id) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(page_id)
+        .bind(number)
+        .bind(chapter_id)
+        .bind(image_id)
+        .execute(&pool)
+        .await
+        .expect("page");
+        page_ids.push(page_id);
+    }
+
+    // Another connection deletes the middle page and holds its transaction open.
+    let mut other = pool.begin().await.expect("second connection");
+    sqlx::query("SELECT id FROM pages WHERE chapter_id = $1 FOR UPDATE")
+        .bind(chapter_id)
+        .execute(&mut *other)
+        .await
+        .expect("lock");
+    sqlx::query("DELETE FROM pages WHERE id = $1")
+        .bind(page_ids[1])
+        .execute(&mut *other)
+        .await
+        .expect("delete");
+
+    let reversed: Vec<Uuid> = page_ids.iter().rev().copied().collect();
+    let (task_app, task_token) = (app.clone(), token.clone());
+    let uri = format!("/tlhub/api/chapters/{chapter_id}/pages/reorder");
+    let payload = serde_json::to_string(&reversed).unwrap();
+    let reorder =
+        tokio::spawn(async move { send_json(task_app, "PUT", &uri, &task_token, payload).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        !reorder.is_finished(),
+        "the reorder waits for the other transaction"
+    );
+    other.commit().await.expect("commit delete");
+
+    let (status, _, body, _) = reorder.await.expect("reorder task");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        numbers(&pool, &chapter_id.to_string()).await,
+        vec![1, 3],
+        "nothing was renumbered"
+    );
+
+    order_cleanup(&pool, NS, TITLE).await;
+}
+
 #[tokio::test]
 async fn move_repairs_a_chapter_left_with_a_stranded_page_number() {
     let Some((app, pool)) = app().await else {
