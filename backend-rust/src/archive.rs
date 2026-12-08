@@ -66,7 +66,9 @@ pub fn read_archive(bytes: &[u8]) -> Result<ArchiveContents, String> {
 
         let lower = name.to_lowercase();
         if name == "project.json" || lower.ends_with("project.json") {
-            contents.project_json = Some(buffer);
+            // Kept in `entries` too: a chapter project archive (#205) has one per page.
+            contents.project_json = Some(buffer.clone());
+            contents.entries.insert(name, buffer);
             continue;
         }
         if is_image(&name) {

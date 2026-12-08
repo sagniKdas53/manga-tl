@@ -2533,7 +2533,14 @@ pub async fn upload_zip_archive(
         }
     };
 
-    // pageNumber semantics match the single-image path: default max+1.
+    // #205: read as one page project, a chapter archive would keep only one of its pages.
+    if is_chapter_project(&contents.entries) {
+        return zip_error(
+            "error: this is a chapter project archive; use Import project on the chapter instead"
+                .into(),
+        );
+    }
+
     // pageNumber semantics match the single-image path: default max+1.
     let requested = match page_number {
         Some(n) => n,
@@ -3291,6 +3298,7 @@ pub async fn import_project(
     let mut project_json: Option<Vec<u8>> = None;
     let mut original: Option<(String, Vec<u8>)> = None;
     let mut cleanup_assets: Result<Vec<(String, Vec<u8>)>, String> = Ok(Vec::new());
+    let mut chapter_archive: Option<std::collections::BTreeMap<String, Vec<u8>>> = None;
 
     const INSTANCE: &str = "/api/chapters/{chapterId}/import-project";
     loop {
@@ -3324,6 +3332,9 @@ pub async fn import_project(
             }
         }
         match crate::archive::read_archive(&bytes) {
+            Ok(contents) if is_chapter_project(&contents.entries) => {
+                chapter_archive = Some(contents.entries);
+            }
             Ok(contents) => {
                 cleanup_assets = archive_cleanup_assets(&contents.entries);
                 project_json = contents.project_json;
@@ -3343,6 +3354,10 @@ pub async fn import_project(
         }
     }
 
+    if let Some(entries) = chapter_archive {
+        return import_chapter_project(&state, user.id, chapter_id, &entries).await;
+    }
+
     let Some(project_bytes) = project_json else {
         return (
             StatusCode::BAD_REQUEST,
@@ -3358,6 +3373,177 @@ pub async fn import_project(
         Ok(assets) => assets,
         Err(message) => return error::bad_request(&message, INSTANCE),
     };
+    match import_page_project(
+        &state,
+        user.id,
+        chapter_id,
+        &project_bytes,
+        original,
+        &cleanup_assets,
+    )
+    .await
+    {
+        Ok(page_id) => Json(json!({
+            "status": "success",
+            "pageId": page_id.to_string(),
+        }))
+        .into_response(),
+        Err(response) => response,
+    }
+}
+
+const IMPORT_PROJECT_INSTANCE: &str = "/api/chapters/{chapterId}/import-project";
+
+/// #205: an archive whose `index.json` names the chapter project format.
+pub(crate) fn is_chapter_project(entries: &std::collections::BTreeMap<String, Vec<u8>>) -> bool {
+    entries
+        .get("index.json")
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+        .and_then(|index| {
+            index
+                .get("format")
+                .and_then(serde_json::Value::as_str)
+                .map(|f| f == crate::export::CHAPTER_PROJECT_FORMAT)
+        })
+        .unwrap_or(false)
+}
+
+/// One page of a chapter project archive, read out of it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct ChapterProjectPage {
+    pub project_json: Vec<u8>,
+    pub original: (String, Vec<u8>),
+    pub cleanup_assets: Vec<(String, Vec<u8>)>,
+}
+
+/// #205: reads a chapter project archive (see `export::chapter_project_files`) into its pages,
+/// in page order. Checks everything before anything is imported, so a broken archive adds no
+/// pages: each page's project must be schema version 3 and its original present, and every
+/// `cleanup/` file must match its name.
+pub(crate) fn read_chapter_project(
+    entries: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<ChapterProjectPage>, String> {
+    let index: serde_json::Value = entries
+        .get("index.json")
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+        .ok_or("index.json is not valid JSON")?;
+    match index.get("version").and_then(serde_json::Value::as_u64) {
+        Some(1) => {}
+        _ => return Err("index.json version is unsupported".into()),
+    }
+    let cleanup: std::collections::HashMap<String, Vec<u8>> =
+        archive_cleanup_assets(entries)?.into_iter().collect();
+    let mut listed: Vec<&serde_json::Value> = index
+        .get("pages")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("index.json lists no pages")?
+        .iter()
+        .collect();
+    if listed.is_empty() {
+        return Err("index.json lists no pages".into());
+    }
+    listed.sort_by_key(|p| p.get("pageNumber").and_then(serde_json::Value::as_i64));
+    let mut pages = Vec::with_capacity(listed.len());
+    for (i, page) in listed.into_iter().enumerate() {
+        let file = |key: &str| -> Result<(String, Vec<u8>), String> {
+            let name = page
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("index.json page {} has no {key}", i + 1))?;
+            let bytes = entries
+                .get(name)
+                .ok_or_else(|| format!("{name} is missing from the archive"))?;
+            Ok((name.to_string(), bytes.clone()))
+        };
+        let (project_name, project_json) = file("project")?;
+        validate_project_schema(&project_json).map_err(|m| format!("{project_name}: {m}"))?;
+        let original = file("original")?;
+        let mut cleanup_assets = Vec::new();
+        for sha in project_cleanup_shas(&project_json) {
+            // A patch whose files are missing is skipped by the restore, as for a page archive.
+            if let Some(bytes) = cleanup.get(&sha) {
+                cleanup_assets.push((sha, bytes.clone()));
+            }
+        }
+        pages.push(ChapterProjectPage {
+            project_json,
+            original,
+            cleanup_assets,
+        });
+    }
+    Ok(pages)
+}
+
+/// The patch and mask files a project's elements name, so each page stores only its own.
+fn project_cleanup_shas(project_json: &[u8]) -> std::collections::BTreeSet<String> {
+    let root: serde_json::Value = serde_json::from_slice(project_json).unwrap_or_default();
+    let mut shas = std::collections::BTreeSet::new();
+    let layers = root.get("layers").and_then(serde_json::Value::as_array);
+    for layer in layers.into_iter().flatten() {
+        let elements = layer.get("elements").and_then(serde_json::Value::as_array);
+        for el in elements.into_iter().flatten() {
+            if let Some(reference) = crate::inpainting::CleanupRef::parse(el.get("cleanupRef")) {
+                shas.insert(reference.patch_sha256);
+                shas.insert(reference.mask_sha256);
+            }
+        }
+    }
+    shas
+}
+
+/// #205: imports every page of a chapter project archive after the chapter's last page, in
+/// order. Stops at the first page that fails; the pages before it stay imported.
+async fn import_chapter_project(
+    state: &AppState,
+    user_id: Uuid,
+    chapter_id: Uuid,
+    entries: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Response {
+    let pages = match read_chapter_project(entries) {
+        Ok(pages) => pages,
+        Err(message) => return error::bad_request(&message, IMPORT_PROJECT_INSTANCE),
+    };
+    let mut page_ids = Vec::with_capacity(pages.len());
+    for page in pages {
+        match import_page_project(
+            state,
+            user_id,
+            chapter_id,
+            &page.project_json,
+            Some(page.original),
+            &page.cleanup_assets,
+        )
+        .await
+        {
+            Ok(page_id) => page_ids.push(page_id.to_string()),
+            Err(response) => {
+                tracing::error!(
+                    "chapter project import into {chapter_id} stopped after {} pages",
+                    page_ids.len()
+                );
+                return response;
+            }
+        }
+    }
+    Json(json!({
+        "status": "success",
+        "pageId": page_ids.first(),
+        "pageIds": page_ids,
+    }))
+    .into_response()
+}
+
+/// Imports one page project onto the chapter's next slot (or replaces the page already
+/// occupying it), returning the page's id.
+async fn import_page_project(
+    state: &AppState,
+    user_id: Uuid,
+    chapter_id: Uuid,
+    project_bytes: &[u8],
+    original: Option<(String, Vec<u8>)>,
+    cleanup_assets: &[(String, Vec<u8>)],
+) -> Result<Uuid, Response> {
+    const INSTANCE: &str = IMPORT_PROJECT_INSTANCE;
     let page_count: i32 =
         sqlx::query_scalar("SELECT COUNT(*)::int FROM pages WHERE chapter_id = $1")
             .bind(chapter_id)
@@ -3406,14 +3592,14 @@ pub async fn import_project(
                                 .await
                                 .is_err()
                             {
-                                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                                return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
                             }
                             let created = insert_image_public(
                                 &state.pool,
                                 original_name.as_str(),
                                 &storage_path,
                                 &file_hash,
-                                Some(user.id),
+                                Some(user_id),
                             )
                             .await;
                             generate_thumbnail(
@@ -3435,11 +3621,11 @@ pub async fn import_project(
         }
         None => {
             let Some((original_name, original_bytes)) = original else {
-                return (
+                return Err((
                     StatusCode::BAD_REQUEST,
                     Json(json!({ "message": "original.png missing in zip" })),
                 )
-                    .into_response();
+                    .into_response());
             };
             let file_hash = hex::encode(sha2::Sha256::digest(&original_bytes));
             let ext = file_extension_of(Some(&original_name));
@@ -3452,14 +3638,14 @@ pub async fn import_project(
                 .await
                 .is_err()
             {
-                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
             }
             let image = insert_image_public(
                 &state.pool,
                 &original_name,
                 &storage_path,
                 &file_hash,
-                Some(user.id),
+                Some(user_id),
             )
             .await;
             generate_thumbnail(&state.storage, &state.pool, image.id, &original_bytes).await;
@@ -3481,12 +3667,12 @@ pub async fn import_project(
     };
 
     match restore_project_page(
-        &state,
+        state,
         page.id,
-        &project_bytes,
+        project_bytes,
         true,
         replacement_image_id,
-        &cleanup_assets,
+        cleanup_assets,
     )
     .await
     {
@@ -3497,12 +3683,8 @@ pub async fn import_project(
             if replacement_image_id.is_some() && page.page_number == 1 {
                 recalculate_chapter_cover(&state.pool, chapter_id).await;
             }
-            Json(json!({
-                "status": "success",
-                "pageId": page.id.to_string(),
-            }))
-            .into_response()
+            Ok(page.id)
         }
-        Err(_) => error::internal_error(INSTANCE),
+        Err(_) => Err(error::internal_error(INSTANCE)),
     }
 }

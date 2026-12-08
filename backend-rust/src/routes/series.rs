@@ -1906,6 +1906,16 @@ fn read_import_archive(bytes: &[u8]) -> Result<crate::archive::ArchiveContents, 
         )
             .into_response()
     })?;
+    // #205: its images are originals and cleanup patches, not a chapter's pages.
+    if crate::routes::page::is_chapter_project(&contents.entries) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "message": "This is a chapter project archive. Open the chapter and use Import project instead."
+            })),
+        )
+            .into_response());
+    }
     if contents.images_sorted.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,

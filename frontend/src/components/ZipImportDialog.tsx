@@ -170,7 +170,7 @@ export const ZipImportDialog: React.FC<ZipImportDialogProps> = ({
       if (isProjectArchive) {
         releaseArchivePages(pages);
         setReadError(
-          "This is a page project archive. Open the chapter and use Import project (ZIP) instead.",
+          "This is a project archive. Open the chapter and use Import project (ZIP) instead.",
         );
       } else if (pages.length === 0) {
         setReadError(

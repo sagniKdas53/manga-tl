@@ -451,7 +451,7 @@ describe("ZipImportDialog", () => {
       />,
     );
     expect(
-      await screen.findByText(/This is a page project archive/),
+      await screen.findByText(/This is a project archive/),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Import" })).toBeDisabled();
   });

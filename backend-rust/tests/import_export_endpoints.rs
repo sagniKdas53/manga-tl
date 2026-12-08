@@ -679,6 +679,64 @@ async fn image_archive_upload_and_project_restore() {
         Some(serde_json::json!([[24, 24], [44, 24], [44, 44], [24, 44]]))
     );
 
+    // #205: a chapter project archive (index.json + pages/NNN/) imports every page, in order.
+    let chapter_uuid = uuid::Uuid::parse_str(&chapter_id).unwrap();
+    let pages_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pages WHERE chapter_id=$1")
+        .bind(chapter_uuid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let index = r#"{"format":"manga-tl/chapter-project","version":1,"chapter":{},"pages":[
+        {"pageNumber":2,"project":"pages/002/project.json","original":"pages/002/original.png"},
+        {"pageNumber":1,"project":"pages/001/project.json","original":"pages/001/original.png"}]}"#;
+    let page_project = |n: u8| {
+        format!(
+            r#"{{"schemaVersion":3,"layers":[{{"id":"t","type":"translation","targetLanguage":"en","visible":true,"zOrder":1,"elements":[{{"text":"page {n}","x":1,"y":1,"maxWidth":10,"maxHeight":10,"visible":true}}]}}]}}"#
+        )
+        .into_bytes()
+    };
+    let chapter_zip = zip_of(
+        vec![
+            ("index.json".into(), index.as_bytes().to_vec()),
+            ("pages/001/project.json".into(), page_project(1)),
+            ("pages/001/original.png".into(), png_bytes([1, 2, 3])),
+            ("pages/002/project.json".into(), page_project(2)),
+            ("pages/002/original.png".into(), png_bytes([4, 5, 6])),
+        ],
+        None,
+    );
+    let body = multipart(&[], Some(("file", "chapter.zip", &chapter_zip)));
+    let (status, _, resp_body) = send(
+        &app,
+        "POST",
+        &format!("/tlhub/api/chapters/{chapter_id}/import-project"),
+        &token,
+        Some("multipart/form-data; boundary=__import_boundary__"),
+        body,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&resp_body)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&resp_body).unwrap();
+    let page_ids = parsed["pageIds"].as_array().expect("pageIds").clone();
+    assert_eq!(page_ids.len(), 2);
+    for (i, page_id) in page_ids.iter().enumerate() {
+        let (number, text): (i32, Option<String>) = sqlx::query_as(
+            "SELECT p.page_number, le.text FROM pages p JOIN layers l ON l.page_id=p.id \
+             JOIN layer_elements le ON le.layer_id=l.id WHERE p.id=$1",
+        )
+        .bind(uuid::Uuid::parse_str(page_id.as_str().unwrap()).unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(number as i64, pages_before + 1 + i as i64);
+        assert_eq!(text.as_deref(), Some(format!("page {}", i + 1).as_str()));
+    }
+
     // A cleanup file whose bytes do not match its name makes the archive unreadable.
     let tampered = zip_of(
         vec![
