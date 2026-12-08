@@ -243,7 +243,9 @@ async function registerFreshAccount(request, base) {
   const password = crypto.randomBytes(24).toString("base64url");
   const result = await requestJson(request, `${base}/api/auth/register`, {
     method: "POST",
-    data: { email, password, displayName: "Quality A03 Runner" },
+    // The backend refuses any registration after the first that names no role (AUDIT-T6, #211);
+    // the first account becomes admin whatever is sent.
+    data: { email, password, displayName: "Quality A03 Runner", role: "translator" },
   });
   if (!result.token) throw new Error("fresh account registration did not return a token");
   return { email, password, role: result.user?.role || result.role || "unknown" };
@@ -390,7 +392,10 @@ capture_quality_baseline.cjs — fresh A03 pipeline data plus A04 browser export
 
   --out <dir>              run directory (required)
   --base <url>             isolated stack, default http://localhost:18081/tlhub
-  --register               create an ephemeral account on a fresh isolated database
+  --register               create an ephemeral translator account (the admin, on an empty
+                           database). A translator can delete the test series only while
+                           SELF_HOSTED_ADMIN is on (the default); otherwise an admin must
+                           remove it. List each source page once: a repeat is deduplicated.
   --email <email>          existing account, or TLHUB_EMAIL
   --password <password>    existing account, or TLHUB_PASSWORD
   --headed                 show the browser
