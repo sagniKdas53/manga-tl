@@ -224,7 +224,7 @@ async fn displayed_translation_regions(
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT e.region_id::text FROM layer_elements e JOIN layers l ON l.id = e.layer_id \
          WHERE l.page_id = $1 AND l.type ILIKE 'translation' AND e.region_id IS NOT NULL \
-           AND COALESCE(l.visible, TRUE) AND COALESCE(e.visible, TRUE) \
+           AND COALESCE(l.visible, TRUE) AND e.visible IS TRUE \
            AND btrim(COALESCE(e.text, '')) <> ''",
     )
     .bind(page_id)
@@ -4190,7 +4190,7 @@ async fn qa_may_edit(
          WHERE e.region_id = $1 \
            AND l.type ILIKE 'translation' \
            AND COALESCE(l.visible, TRUE) = TRUE \
-           AND COALESCE(e.visible, TRUE) = TRUE \
+           AND e.visible IS TRUE \
            AND l.metadata_json->>'overlay' = 'true' \
          ORDER BY l.z_order DESC LIMIT 1",
     )
