@@ -124,7 +124,7 @@ To respect remote API limitations and avoid bombarding servers with request stor
 
 #### QA mode auto-detection & fallbacks
 
-When `QA_MODE=auto` (default) is configured in your environment, the worker evaluates available capabilities at startup to determine the most suitable QA pipeline. `auto` mode will **never** select `hybrid` by default. If both VLM and LLM capabilities are present, `auto` defaults to `vlm` to save on API costs and processing time. You must explicitly select `hybrid` to use the two-step pipeline:
+The QA mode is chosen in **Settings** (the global default), and a chapter or series override beats it. There is no environment variable for it: `QA_MODE` was removed in #318 because every QA job already carried the mode from Settings, so the variable never took effect. `auto` (the default) picks a pipeline from the configured models and will **never** select `hybrid`. If both VLM and LLM capabilities are present, `auto` picks `vlm` to save on API costs and processing time. You must explicitly select `hybrid` to use the two-step pipeline:
 
 * **VLM Mode (`vlm`)**: Activated if `PREFERRED_VLM_MODEL` is set, or if `LOCAL_VLM_MODEL` is set (and `DISABLE_LOCAL_LLM` is false). Performs a single-pass side-by-side visual comparison (original vs typeset image). It does **not** use a text-only LLM.
 * **Hybrid Mode (`hybrid`)**: A two-step pipeline. First, an LLM performs text-only semantic translation review. After applying text fixes, a VLM performs a final visual layout check.

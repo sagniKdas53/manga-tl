@@ -44,7 +44,7 @@ class DevSetupTests(unittest.TestCase):
     def test_catalog_defaults_seed_qa_without_static_model_env(self):
         report = dev_setup.initialize(self.root, True, self.import_path, None)
         self.assertEqual(report["models"]["QA_VLM_MODEL"], "vision")
-        self.assertEqual(report["models"]["QA_MODE"], "auto")
+        self.assertNotIn("QA_MODE", report["models"])
         runtime = self.root / "secrets/runtime"
         self.assertNotIn("fixture-private-key", (runtime / "models.env").read_text())
         self.assertEqual(runtime.stat().st_mode & 0o777, 0o700)
@@ -78,20 +78,19 @@ class DevSetupTests(unittest.TestCase):
             dev_setup.resolve_models(catalog, keys, {"TL_FALLBACK_MODEL": "missing"})
 
     def test_explicit_overrides_and_fallbacks_remain_explicit(self):
-        overrides = {"QA_MODE": "llm", "TL_LLM_MODEL_LIST": "text,other"}
+        overrides = {"TL_LLM_MODEL_LIST": "text,other"}
         result = dev_setup.resolve_models(
             self.catalog, {"TEST_API_KEY": "key"}, overrides
         )
         self.assertEqual(result["TL_LLM_MODEL"], "text")
         self.assertEqual(result["TL_LLM_MODEL_LIST"], "text,other")
-        self.assertEqual(result["QA_MODE"], "llm")
         with self.assertRaises(ValueError):
             dev_setup.resolve_models(self.catalog, {}, {"TL_MODEL_PROVIDER": "test"})
 
     def test_no_keys_reports_cloud_translation_unavailable(self):
         report = dev_setup.initialize(self.root, True, None, None)
         self.assertFalse(report["cloud_translation_configured"])
-        self.assertEqual(report["models"]["QA_MODE"], "none")
+        self.assertNotIn("QA_MODE", report["models"])
 
     def test_yolo_copy_is_verified_and_idempotent(self):
         source = self.root / "source.onnx"

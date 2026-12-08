@@ -371,7 +371,6 @@ services:
       - LOCAL_LLM_ENDPOINT=${LOCAL_LLM_ENDPOINT:-http://ollama:11434/v1/chat/completions}
       - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-gemma4:e4b}
       - LOCAL_VLM_MODEL=${LOCAL_VLM_MODEL:-qwen2.5-vl-3b-instruct}
-      - QA_MODE=${QA_MODE:-auto}
       - RENDER_CACHE_DIR=/app/rendered_cache
       # Finally the remote workers, to distribute load to shouldn't this be added to the back-end
       # See .env.example: raised from 2 on 2026-08-02 per AUDIT-W10, together with a light-slot

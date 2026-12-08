@@ -138,7 +138,7 @@ the automated output:
 ```markdown
 # Run notes
 - Pages uploaded: 20, chapter "X" of series "Y"
-- Providers: OCR=<...>, TL=<...>, QA=<...>, QA_MODE=<...>
+- Providers: OCR=<...>, TL=<...>, QA=<...>, QA mode (Settings)=<...>
 - Felt slow at: <when, doing what>
 - Anything that looked wrong in the UI: <...>
 - Profiles taken: 1,2,3,4  (or which ones you skipped and why)

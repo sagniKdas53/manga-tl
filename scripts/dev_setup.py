@@ -152,9 +152,6 @@ def resolve_models(catalog: dict, keys: dict, overrides: dict) -> dict[str, str]
                 f"TL_FALLBACK_MODEL is not in the {tl_provider} translation catalog: {tl_fallback}"
             )
         result["TL_FALLBACK_MODEL"] = tl_fallback
-    result["QA_MODE"] = overrides.get("QA_MODE") or (
-        "auto" if result.get("QA_LLM_MODEL") or result.get("QA_VLM_MODEL") else "none"
-    )
     return result
 
 

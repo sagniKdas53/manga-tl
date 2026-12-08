@@ -240,8 +240,6 @@ pub async fn load_global_settings(pool: &PgPool, defaults: &PipelineDefaults) ->
     let ocr_provider = or_default(defaults.ocr_provider.clone(), "openrouter");
     let tl_provider = or_default(defaults.tl_provider.clone(), "openrouter");
     let qa_provider = or_default(defaults.qa_provider.clone(), "openrouter");
-    let qa_mode_env = or_default(defaults.paddle_rec_model.clone(), ""); // placeholder guard
-    let _ = qa_mode_env;
 
     GlobalSettings {
         ocr_model: setting_value(
