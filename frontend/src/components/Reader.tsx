@@ -18,15 +18,16 @@ import {
   layerCosts,
   type LayerCostMeta,
 } from "../utils";
-import {
-  fitTextInBox,
-  clampLineCenter,
-  ensureFontsLoaded,
-} from "../utils/fitText";
+import { ensureFontsLoaded } from "../utils/fitText";
 import { loadOriginalImage, toReaderUrl } from "../utils/readerImage";
 import { paintLayerMask } from "../utils/maskPaint";
 import { elementFit } from "../utils/elementFit";
-import { collisionsByRegion, drawnTexts } from "../utils/textCollisions";
+import {
+  collisionsByRegion,
+  drawnTexts,
+  elementLineBoxes,
+  type MeasureText,
+} from "../utils/textCollisions";
 import { ocrFragmentLabel, ocrFragmentsOf } from "../utils/ocrFragments";
 import { isGroupLayer, isLayerShown } from "../utils/layerTree";
 import type { LayerActions, LayerHistory } from "./LayerPanelMenus";
@@ -53,8 +54,6 @@ import {
 } from "../utils/regionIssues";
 import {
   DEFAULT_TEXT_BOX_GEOMETRY,
-  insetForBox,
-  textFitBox,
   type TextBoxGeometry,
 } from "../utils/textFitBox";
 import { usePersistedState } from "../hooks/usePersistedState";
@@ -3680,34 +3679,24 @@ export const Reader: React.FC<ReaderProps> = ({
         textCanvas.height = H;
         const textCtx = textCanvas.getContext("2d")!;
 
+        // #323: the same layout and paint as the render (page-scene ContentScene), so the layer
+        // PNG is the render's text. `elementFit` and `elementLineBoxes` are what the editor and
+        // the issues list use: the fitted box, the element's own size when auto-size is off, and
+        // lines clamped to the fitted box. Then, per element, a stroke pass in its background
+        // colour for every line before any fill, so no line's halo covers its neighbour.
+        const measure: MeasureText = (font, text) => {
+          textCtx.font = font;
+          return textCtx.measureText(text).width;
+        };
         lData.elements.forEach((el) => {
           if (!el.visible) return;
           const width = el.maxWidth || 100;
           const height = el.maxHeight || 100;
-          // G3: the text as the editor shows it; elliptical boxes are not uppercased.
-          const displayText = el.text || "";
-
-          // AUDIT-R1: one definition of the fitted rectangle, shared with render.py.
-          const rawBox = { x: el.x, y: el.y, width, height };
-          const fitBox = textFitBox(
-            rawBox,
-            insetForBox(rawBox, textBoxGeometry),
-          );
-          const fit = fitTextInBox(
-            displayText,
-            fitBox.width,
-            fitBox.height,
-            el.font || "Comic Neue",
-            el.size || 16,
-            el.boxShape === "elliptical" ? "elliptical" : "rectangular",
-            fitBox.x,
-            fitBox.y,
-            el.maskPolygon,
-            el.fontWeight || "normal",
-            el.fontStyle || "normal",
-          );
-          const fSize = fit.fontSize;
-          // AUDIT-R5: as above — the glyphs turn with the element, polygon or not.
+          const placed = elementFit(el, textBoxGeometry);
+          const fSize = placed.fontSize;
+          const lineBoxes = elementLineBoxes(el, placed, measure);
+          const lines = placed.fit.lines;
+          // AUDIT-R5: the glyphs turn with the element, polygon or not.
           textCtx.save();
           if (el.rotation) {
             const cx = el.x + width / 2;
@@ -3717,28 +3706,22 @@ export const Reader: React.FC<ReaderProps> = ({
             textCtx.translate(-cx, -cy);
           }
           textCtx.font = `${el.fontWeight || "normal"} ${el.fontStyle === "italic" ? "italic " : ""}${fSize}px "${el.font || "Comic Neue"}", sans-serif`;
-          textCtx.fillStyle = el.textColor || "#000000";
           textCtx.textAlign = "center";
           textCtx.textBaseline = "middle";
-          const lineH = fSize * 1.2;
-          const startY =
-            el.y + height / 2 - ((fit.lines.length - 1) * lineH) / 2;
-          fit.lines.forEach((line, j) => {
-            const lineCenterX =
-              fit.lineCenters && fit.lineCenters.at(j) !== undefined
-                ? (fit.lineCenters.at(j) ?? el.x + width / 2)
-                : el.x + width / 2;
-            textCtx.fillText(
-              line,
-              clampLineCenter(
-                lineCenterX,
-                textCtx.measureText(line).width,
-                el.x,
-                width,
-              ),
-              startY + j * lineH,
-            );
-          });
+          const at = (j: number) => {
+            const box = lineBoxes[j];
+            return [box.x + box.width / 2, box.y + box.height / 2] as const;
+          };
+          const outline = el.backgroundColor?.trim();
+          if (outline) {
+            textCtx.strokeStyle = outline;
+            textCtx.lineWidth = Math.max(1, fSize * STROKE_WIDTH_RATIO);
+            textCtx.lineJoin = "round";
+            textCtx.lineCap = "round";
+            lines.forEach((line, j) => textCtx.strokeText(line, ...at(j)));
+          }
+          textCtx.fillStyle = el.textColor || "#000000";
+          lines.forEach((line, j) => textCtx.fillText(line, ...at(j)));
           textCtx.restore();
         });
 

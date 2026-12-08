@@ -185,6 +185,7 @@ function stubCanvas() {
     translate: vi.fn(),
     rotate: vi.fn(),
     fillText: vi.fn(),
+    strokeText: vi.fn(),
   };
   HTMLCanvasElement.prototype.getContext = vi.fn(
     () => ctx,
@@ -495,6 +496,63 @@ describe("Reader project ZIP export", () => {
       expect(painted).not.toContain("GOING");
     } finally {
       element.boxShape = "rectangular";
+    }
+  });
+
+  it("outlines the text layer in the element's background colour, as the render does (#323)", async () => {
+    const element = layerPayload[0].elements[0] as Record<string, unknown>;
+    const before = element.backgroundColor;
+    element.backgroundColor = "#fafafa";
+    try {
+      render(
+        <Reader
+          user={mockUser}
+          selectedSeries={mockSeries}
+          selectedChapter={mockChapter}
+          chapters={[mockChapter]}
+          pages={[mockPage]}
+          theme="dark"
+        />,
+      );
+      const img = await screen.findByAltText(`Page ${mockPage.pageNumber}`);
+      Object.defineProperty(img, "naturalWidth", {
+        value: 1200,
+        configurable: true,
+      });
+      Object.defineProperty(img, "naturalHeight", {
+        value: 1600,
+        configurable: true,
+      });
+      fireEvent.load(img);
+      fireEvent.click(await screen.findByText("Export ZIP"));
+      await waitFor(() => {
+        expect(capturedZip).not.toBeNull();
+      });
+
+      const contexts = vi
+        .mocked(HTMLCanvasElement.prototype.getContext)
+        .mock.results.map((result) => result.value)
+        .filter((context) => context !== null);
+      const strokes = contexts.flatMap(
+        (context) => vi.mocked(context!.strokeText).mock,
+      );
+      const fills = contexts.flatMap(
+        (context) => vi.mocked(context!.fillText).mock,
+      );
+      const stroked = strokes.flatMap((m) => m.calls);
+      const filled = fills.flatMap((m) => m.calls);
+      expect(stroked.length).toBeGreaterThan(0);
+      // Every line gets its halo at the same spot as its fill, and all halos come first.
+      expect(stroked).toEqual(filled);
+      const lastStroke = Math.max(
+        ...strokes.flatMap((m) => m.invocationCallOrder),
+      );
+      const firstFill = Math.min(
+        ...fills.flatMap((m) => m.invocationCallOrder),
+      );
+      expect(lastStroke).toBeLessThan(firstFill);
+    } finally {
+      element.backgroundColor = before;
     }
   });
 
