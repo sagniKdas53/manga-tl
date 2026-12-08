@@ -185,6 +185,33 @@ test("a fallback font is loaded into every render without a scene naming it (#32
   }
 });
 
+test("a face declared at 400 alone is made bold for bold text, as the editor's @font-face is (#325)", async () => {
+  // The symbol font ships one regular face. The editor declares it `font-weight: 400`, so
+  // Chromium synthesizes bold; a face claiming `100 1000` would be taken as already bold and
+  // drawn regular. fonts.json declares it "400 400" so both draw a bold ♡ the same way.
+  const regular = await readFile(FONT_PATH);
+  const face = (weight) =>
+    new PageRenderer({
+      fonts: [{ fontId: "dejavu-sans", family: "DejaVu Sans", path: FONT_PATH, sha256: digest(regular), weight }],
+      maxContexts: 1,
+    });
+  const wide = face("100 1000");
+  const narrow = face("400 400");
+  try {
+    await Promise.all([wide.start(), narrow.start()]);
+    const wide400 = await wide.render(requestAtWeight(400));
+    const wide700 = await wide.render(requestAtWeight(700));
+    assert.equal(wide700.pngSha256, wide400.pngSha256, "a face claiming every weight is never synthesized");
+    const narrow400 = await narrow.render(requestAtWeight(400));
+    const narrow700 = await narrow.render(requestAtWeight(700));
+    assert.equal(narrow400.pngSha256, wide400.pngSha256);
+    assert.notEqual(narrow700.pngSha256, narrow400.pngSha256, "bold is synthesized");
+  } finally {
+    await wide.stop();
+    await narrow.stop();
+  }
+});
+
 test("every face of a font must match its SHA-256 and declare a weight range", async () => {
   const wrongHash = await twoFaceFont();
   wrongHash.faces[1].sha256 = "0".repeat(64);
