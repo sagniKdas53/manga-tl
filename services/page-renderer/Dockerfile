@@ -20,6 +20,8 @@ RUN npm ci --omit=dev
 COPY --from=build /repo/services/page-renderer/src ./src
 COPY --from=build /repo/services/page-renderer/dist ./dist
 COPY services/page-renderer/fonts.json services/page-renderer/entrypoint.sh ./
+# #325: the symbol font after Comic Neue, the same file the editor serves; fonts.json pins its hash.
+COPY frontend/src/assets/fonts/NotoSansSymbols2-Regular.ttf frontend/src/assets/fonts/OFL-NotoSansSymbols2.txt ./fonts/
 RUN chmod 0555 entrypoint.sh && useradd --uid 10001 --create-home renderer
 USER renderer
 ENV PORT=8090 \

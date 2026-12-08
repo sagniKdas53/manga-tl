@@ -166,6 +166,25 @@ test("a font with two faces draws each weight in its own face (#322)", async () 
   }
 });
 
+test("a fallback font is loaded into every render without a scene naming it (#325)", async () => {
+  const [regular, bold] = await Promise.all([readFile(FONT_PATH), readFile(BOLD_FONT_PATH)]);
+  const instance = new PageRenderer({
+    fonts: [
+      { fontId: "dejavu-sans", family: "DejaVu Sans", path: FONT_PATH, sha256: digest(regular) },
+      // Stands in for the symbol font: any second family will do to see it reach the page.
+      { fontId: "symbols", family: "Noto Sans Symbols 2", fallback: true, path: BOLD_FONT_PATH, sha256: digest(bold) },
+    ],
+    maxContexts: 1,
+  });
+  try {
+    await instance.start();
+    const result = await instance.render(request());
+    assert.deepEqual(result.fontSha256s, [digest(regular), digest(bold)]);
+  } finally {
+    await instance.stop();
+  }
+});
+
 test("every face of a font must match its SHA-256 and declare a weight range", async () => {
   const wrongHash = await twoFaceFont();
   wrongHash.faces[1].sha256 = "0".repeat(64);

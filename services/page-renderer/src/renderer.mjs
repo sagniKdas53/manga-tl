@@ -115,7 +115,10 @@ export class PageRenderer {
           base64: bytes.toString("base64"),
         });
       }
-      this.fonts.set(fontId, { fontId, family, faces });
+      // A fallback font (#325: the symbol font after Comic Neue) is loaded into every render, not
+      // only when a scene names it: the scene's font stack falls through to it for glyphs the
+      // named family lacks, so no scene asks for it by id.
+      this.fonts.set(fontId, { fontId, family, faces, fallback: config.fallback === true });
     }
     this.browser = await chromium.launch({ headless: true });
   }
@@ -238,23 +241,28 @@ export class PageRenderer {
       throw error;
     }
     try {
-      const fonts = [...requestedFonts].map((fontId) => this.fonts.get(fontId));
+      const fallbacks = [...this.fonts.values()].filter(
+        (font) => font.fallback && !requestedFonts.has(font.fontId),
+      );
+      const fonts = [...[...requestedFonts].map((fontId) => this.fonts.get(fontId)), ...fallbacks];
       await page.setContent(
         `<!doctype html><html><head><style>${fonts.map(cssFontFace).join("\n")}html,body{margin:0;padding:0;background:white}svg{display:block}</style></head><body></body></html>`,
       );
-      await page.evaluate(async (textObjects) => {
-        await Promise.all(
-          textObjects
-            .filter((object) => object.visible && object.text)
-            .map((object) =>
-              document.fonts.load(
-                `${object.style.weight} 16px "${object.style.fontFamily}"`,
-                object.text,
-              ),
+      await page.evaluate(
+        async ({ textObjects, fallbackFamilies }) => {
+          const drawn = textObjects.filter((object) => object.visible && object.text);
+          await Promise.all([
+            ...drawn.map((object) =>
+              document.fonts.load(`${object.style.weight} 16px "${object.style.fontFamily}"`, object.text),
             ),
-        );
-        await document.fonts.ready;
-      }, scene.textObjects);
+            ...fallbackFamilies.flatMap((family) =>
+              drawn.map((object) => document.fonts.load(`400 16px "${family}"`, object.text)),
+            ),
+          ]);
+          await document.fonts.ready;
+        },
+        { textObjects: scene.textObjects, fallbackFamilies: fallbacks.map((font) => font.family) },
+      );
       await page.addScriptTag({ path: STATIC_ENTRY_PATH });
       const diagnostics = await page.evaluate((input) => {
         return globalThis.PageSceneStatic.mountPageScene(input);

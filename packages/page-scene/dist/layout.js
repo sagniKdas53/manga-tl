@@ -1,3 +1,4 @@
+import { fontFamilyList } from "./fonts.js";
 export const DEFAULT_TEXT_BOX_INSET = {
     paddingPx: 4,
     safetyPercent: 100,
@@ -78,7 +79,7 @@ export function fitTextInBox({ text, maxWidth, maxHeight, fontFamily, defaultFon
             polygonPoints = null;
         }
     }
-    const fontFor = (fontSize) => `${fontWeight} ${fontStyle === "italic" ? "italic " : ""}${fontSize}px "${fontFamily}", sans-serif`;
+    const fontFor = (fontSize) => `${fontWeight} ${fontStyle === "italic" ? "italic " : ""}${fontSize}px ${fontFamilyList(fontFamily)}`;
     const measure = (fontSize, value) => measureText(fontFor(fontSize), value);
     const paragraphs = cleanText.split("\n");
     const wrapText = (fontSize) => {
