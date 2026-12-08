@@ -1563,12 +1563,25 @@ pub async fn reorder_pages(
         }
     };
 
-    let existing: Vec<Page> =
-        sqlx::query_as("SELECT * FROM pages WHERE chapter_id = $1 ORDER BY page_number ASC")
-            .bind(chapter_id)
-            .fetch_all(&state.pool)
-            .await
-            .unwrap_or_default();
+    // Lock first, then validate (#191, AUDIT-B22). Reading the page set outside the transaction
+    // let a delete land between the check and the renumber: the request returned 200 and left
+    // the chapter with a hole. Under the row locks a concurrent move or delete waits for this
+    // renumber, and one that committed first is seen here and fails the check.
+    const INSTANCE: &str = "/api/chapters/{chapterId}/pages/reorder";
+    let mut tx = match state.pool.begin().await {
+        Ok(tx) => tx,
+        Err(err) => {
+            tracing::error!("Could not open reorder transaction for chapter {chapter_id}: {err}");
+            return error::internal_error(INSTANCE);
+        }
+    };
+    let existing = match locked_page_order(&mut tx, chapter_id).await {
+        Ok(existing) => existing,
+        Err(err) => {
+            tracing::error!("Could not lock the pages of chapter {chapter_id}: {err}");
+            return error::internal_error(INSTANCE);
+        }
+    };
 
     // Count, membership *and* uniqueness. Checking only the first two let a caller send the same
     // id twice in place of another -- ["A", "A"] against [A, B] passes both -- and the renumber
@@ -1577,9 +1590,7 @@ pub async fn reorder_pages(
     let unique: std::collections::HashSet<&Uuid> = page_ids.iter().collect();
     let valid = page_ids.len() == existing.len()
         && unique.len() == page_ids.len()
-        && page_ids
-            .iter()
-            .all(|id| existing.iter().any(|p| &p.id == id));
+        && page_ids.iter().all(|id| existing.contains(id));
     if !valid {
         return (
             StatusCode::BAD_REQUEST,
@@ -1589,13 +1600,15 @@ pub async fn reorder_pages(
     }
 
     // The two-phase renumber avoids unique-constraint violations (same trick as Java). It runs in
-    // one transaction: the phases used to be independent statements, so a failure between them
-    // left the whole chapter parked outside its own numbering.
-    let mut tx = state.pool.begin().await.expect("reorder transaction");
-    renumber_pages(&mut tx, &page_ids)
-        .await
-        .expect("reorder renumber");
-    tx.commit().await.expect("reorder commit");
+    // the same transaction as the lock and the check.
+    if let Err(err) = renumber_pages(&mut tx, &page_ids).await {
+        tracing::error!("Could not renumber the pages of chapter {chapter_id}: {err}");
+        return error::internal_error(INSTANCE);
+    }
+    if let Err(err) = tx.commit().await {
+        tracing::error!("Could not commit the reorder of chapter {chapter_id}: {err}");
+        return error::internal_error(INSTANCE);
+    }
     recalculate_chapter_cover(&state.pool, chapter_id).await;
     StatusCode::OK.into_response()
 }
