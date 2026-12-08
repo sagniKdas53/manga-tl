@@ -3535,6 +3535,7 @@ async fn import_chapter_project(
 
 /// Imports one page project onto the chapter's next slot (or replaces the page already
 /// occupying it), returning the page's id.
+#[allow(clippy::result_large_err)]
 async fn import_page_project(
     state: &AppState,
     user_id: Uuid,
