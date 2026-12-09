@@ -268,6 +268,8 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
           }}
           getOptionLabel={(option) => option.label}
           isOptionEqualToValue={(a, b) => a.id === b.id}
+          // Locked while a move or its dry run is out: the request sent is the one on screen.
+          disabled={moving}
           renderInput={(params) => (
             <TextField
               {...params}
@@ -286,6 +288,7 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
               setNumber(parseFloat(e.target.value) || 0);
             }}
             error={clash}
+            disabled={moving}
             helperText={
               clash
                 ? `${target.title} already has chapter ${number}. Next free: ${nextFree(taken ?? [])}.`
@@ -324,6 +327,7 @@ export const MoveChapterDialog: React.FC<MoveChapterDialogProps> = ({
           control={
             <Checkbox
               checked={keepSettings}
+              disabled={moving}
               onChange={(e) => {
                 setKeepSettings(e.target.checked);
               }}
