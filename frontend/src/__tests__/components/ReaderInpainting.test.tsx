@@ -777,7 +777,8 @@ describe("Reader Inpainting layer (tracker R7)", () => {
     expect(strokes.length).toBe(fills.length);
     for (const stroke of strokes) {
       expect(stroke.getAttribute("style")).toMatch(
-        /-webkit-text-stroke: [\d.]+px #ffffff/,
+        // jsdom 31 serializes colours as rgb(); older versions kept the hex.
+        /-webkit-text-stroke: [\d.]+px (#ffffff|rgb\(255, 255, 255\))/,
       );
       expect(stroke.style.color).toBe("transparent");
       // Halos first: each lies before every fill in the box it belongs to.
@@ -1497,7 +1498,8 @@ describe("Mask editor (inpainting view)", () => {
     const wrapper = document.querySelector(
       ".manga-canvas-wrapper",
     ) as HTMLElement;
-    expect(wrapper.style.transform).toContain("translate(0px, 0px)");
+    // jsdom 31 drops a zero y from translate(); older versions kept it.
+    expect(wrapper.style.transform).toMatch(/translate\(0px(, 0px)?\)/);
 
     await act(async () => {
       fireEvent.mouseDown(area, { clientX: 100, clientY: 100, button: 0 });
@@ -1789,7 +1791,7 @@ describe("Mask editor (inpainting view)", () => {
     fireEvent.pointerUp(canvas, { clientX: 180, clientY: 300, pointerId: 1 });
     fireEvent.mouseUp(canvas, { clientX: 180, clientY: 300 });
     expect(transform()).not.toBe(before);
-    expect(transform()).toContain("translate(80px, 0px)");
+    expect(transform()).toMatch(/translate\(80px(, 0px)?\)/);
     expect(within(panel).getByRole("button", { name: "Apply" })).toBeDisabled();
   });
 });
