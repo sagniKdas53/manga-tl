@@ -10,7 +10,7 @@
 //! whole-page pass retires the previous layer while a one-region pass (a merge) leaves the rest of
 //! the page alone. Old layers are kept as history (R7-D2), like old Translation layers.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -19,7 +19,10 @@ use crate::models::OcrRegion;
 pub const LAYER_TYPE: &str = "inpainting";
 
 /// What an Inpainting element draws. Stored as `layer_elements.cleanup_ref`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// Not `Deserialize` on purpose: a ref arrives from clients and imported archives, so it is only
+/// ever read through [`CleanupRef::parse`], which checks every field.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanupRef {
     pub patch_sha256: String,
@@ -34,11 +37,67 @@ pub struct CleanupRef {
     pub order: i64,
 }
 
+/// The largest byte length a stored ref may claim for one patch or mask PNG (256 MiB).
+const MAX_ASSET_BYTES: i64 = 256 * 1024 * 1024;
+/// The largest |coordinate| or size, in page pixels, a ref's bounds may hold.
+const MAX_BOUNDS_EXTENT: f64 = 1_000_000.0;
+
 impl CleanupRef {
+    /// Reads a ref from untrusted JSON (a layer-ops request, an imported project, a stored row).
+    ///
+    /// Each field is read and checked on its own rather than handed to a deserializer: the three
+    /// hashes must be lowercase SHA-256 hex (they become storage paths), the byte lengths must be
+    /// in `0..=MAX_ASSET_BYTES`, `order` must be an integer, and `bounds` must hold finite
+    /// `x`/`y`/`width`/`height` within `MAX_BOUNDS_EXTENT`, with a positive size. Only those four
+    /// numbers are kept, so nothing else the caller sent is stored or drawn.
     pub fn parse(value: Option<&Value>) -> Option<Self> {
-        let parsed: Self = serde_json::from_value(value?.clone()).ok()?;
-        (is_sha256(&parsed.patch_sha256) && is_sha256(&parsed.mask_sha256)).then_some(parsed)
+        let object = value?.as_object()?;
+        let sha = |key: &str| {
+            object
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| is_sha256(s))
+                .map(str::to_owned)
+        };
+        let byte_length = |key: &str| {
+            object
+                .get(key)
+                .and_then(Value::as_i64)
+                .filter(|n| (0..=MAX_ASSET_BYTES).contains(n))
+        };
+        Some(Self {
+            patch_sha256: sha("patchSha256")?,
+            patch_byte_length: byte_length("patchByteLength")?,
+            mask_sha256: sha("maskSha256")?,
+            mask_byte_length: byte_length("maskByteLength")?,
+            generator_sha256: sha("generatorSha256")?,
+            bounds: checked_bounds(object.get("bounds")?)?,
+            order: object.get("order").and_then(Value::as_i64)?,
+        })
     }
+}
+
+/// A patch's bounds reduced to its four finite numbers, or `None` if any is missing, out of
+/// range, or the size is not positive.
+fn checked_bounds(bounds: &Value) -> Option<Value> {
+    let number = |key: &str| {
+        bounds
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && v.abs() <= MAX_BOUNDS_EXTENT)
+    };
+    number("x")?;
+    number("y")?;
+    let (width, height) = (number("width")?, number("height")?);
+    (width > 0.0 && height > 0.0).then(|| {
+        let keep = |key: &str| bounds[key].clone();
+        serde_json::json!({
+            "x": keep("x"),
+            "y": keep("y"),
+            "width": keep("width"),
+            "height": keep("height"),
+        })
+    })
 }
 
 pub fn is_sha256(value: &str) -> bool {
@@ -309,6 +368,93 @@ mod tests {
         stored["patchSha256"] = json!("../../other-page/x");
         assert_eq!(CleanupRef::parse(Some(&stored)), None);
         assert_eq!(CleanupRef::parse(None), None);
+    }
+
+    #[test]
+    fn every_hash_must_be_a_sha256() {
+        for key in ["patchSha256", "maskSha256", "generatorSha256"] {
+            for bad in [
+                json!("A".repeat(64)),
+                json!("a".repeat(63)),
+                json!(7),
+                Value::Null,
+            ] {
+                let mut stored = serde_json::to_value(reference()).unwrap();
+                stored[key] = bad.clone();
+                assert_eq!(CleanupRef::parse(Some(&stored)), None, "{key} = {bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn byte_lengths_must_be_whole_and_in_range() {
+        for key in ["patchByteLength", "maskByteLength"] {
+            for bad in [
+                json!(-1),
+                json!(1.5),
+                json!("10"),
+                json!(MAX_ASSET_BYTES + 1),
+            ] {
+                let mut stored = serde_json::to_value(reference()).unwrap();
+                stored[key] = bad.clone();
+                assert_eq!(CleanupRef::parse(Some(&stored)), None, "{key} = {bad}");
+            }
+        }
+        let mut stored = serde_json::to_value(reference()).unwrap();
+        stored["maskByteLength"] = json!(0);
+        assert!(CleanupRef::parse(Some(&stored)).is_some());
+    }
+
+    #[test]
+    fn a_missing_field_or_a_non_object_is_refused() {
+        for key in [
+            "patchSha256",
+            "patchByteLength",
+            "maskSha256",
+            "maskByteLength",
+            "generatorSha256",
+            "bounds",
+            "order",
+        ] {
+            let mut stored = serde_json::to_value(reference()).unwrap();
+            stored.as_object_mut().unwrap().remove(key);
+            assert_eq!(CleanupRef::parse(Some(&stored)), None, "without {key}");
+        }
+        for bad in [json!([]), json!("ref"), json!(1), Value::Null] {
+            assert_eq!(CleanupRef::parse(Some(&bad)), None);
+        }
+        let mut stored = serde_json::to_value(reference()).unwrap();
+        stored["order"] = json!(2.5);
+        assert_eq!(CleanupRef::parse(Some(&stored)), None);
+    }
+
+    #[test]
+    fn bounds_must_be_four_finite_numbers_with_a_positive_size() {
+        for bad in [
+            json!({"x": 0, "y": 0, "width": 0, "height": 3}),
+            json!({"x": 0, "y": 0, "width": 3, "height": -1}),
+            json!({"x": 0, "y": 0, "width": 3}),
+            json!({"x": "0", "y": 0, "width": 3, "height": 3}),
+            json!({"x": 1e300, "y": 0, "width": 3, "height": 3}),
+            json!({"x": 0, "y": 0, "width": MAX_BOUNDS_EXTENT * 2.0, "height": 3}),
+            json!([0, 0, 3, 3]),
+        ] {
+            let mut stored = serde_json::to_value(reference()).unwrap();
+            stored["bounds"] = bad.clone();
+            assert_eq!(CleanupRef::parse(Some(&stored)), None, "bounds = {bad}");
+        }
+    }
+
+    #[test]
+    fn only_the_known_fields_and_bound_numbers_are_kept() {
+        let mut stored = serde_json::to_value(reference()).unwrap();
+        stored["extra"] = json!({"deep": [1, 2, 3]});
+        stored["bounds"]["note"] = json!("x".repeat(1000));
+        let parsed = CleanupRef::parse(Some(&stored)).unwrap();
+        assert_eq!(parsed, reference());
+        let written = serde_json::to_value(&parsed).unwrap();
+        assert!(written.get("extra").is_none());
+        assert_eq!(written["bounds"], reference().bounds);
     }
 
     #[test]
