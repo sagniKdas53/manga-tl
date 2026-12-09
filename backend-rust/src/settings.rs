@@ -94,6 +94,9 @@ pub struct GlobalSettings {
     pub ocr_merge_threshold: f64,
     /// E2 (#180): set tilted text at its angle (`ocrTextAngle`, default on, owner D4 2026-10-10).
     pub ocr_text_angle: bool,
+    /// Cleanup erases the outline or glow round lettering on art (`cleanupHaloGrow`, default on,
+    /// as the worker's CLEANUP_HALO_GROW).
+    pub cleanup_halo_grow: bool,
     /// ProviderConfigCache.getDefaultModel("local","ocr") once Phase 3 lands; until then
     /// only the PADDLEOCR_REC_MODEL fallback path exists (documented deviation).
     pub local_ocr_model: String,
@@ -281,6 +284,7 @@ pub async fn load_global_settings(pool: &PgPool, defaults: &PipelineDefaults) ->
                 .unwrap_or(OCR_MERGE_THRESHOLD_DEFAULT),
         ),
         ocr_text_angle: setting_value(pool, "ocrTextAngle", "true").await.trim() != "false",
+        cleanup_halo_grow: setting_value(pool, "cleanupHaloGrow", "true").await.trim() != "false",
         local_ocr_model: defaults.paddle_rec_model.clone(),
     }
 }

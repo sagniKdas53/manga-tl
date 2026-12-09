@@ -67,6 +67,9 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
   const [ocrTextAngle, setOcrTextAngle] = useState<boolean | null>(
     series.ocrTextAngle ?? null,
   );
+  const [cleanupHaloGrow, setCleanupHaloGrow] = useState<boolean | null>(
+    series.cleanupHaloGrow ?? null,
+  );
   const [useFallbackModels, setUseFallbackModels] = useState<boolean | null>(
     series.useFallbackModels ?? null,
   );
@@ -85,6 +88,7 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
     cleanupMode,
     ocrMergeThreshold,
     ocrTextAngle,
+    cleanupHaloGrow,
     useFallbackModels,
   };
 
@@ -103,6 +107,7 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
     cleanupMode: setCleanupMode,
     ocrMergeThreshold: setOcrMergeThreshold,
     ocrTextAngle: setOcrTextAngle,
+    cleanupHaloGrow: setCleanupHaloGrow,
     useFallbackModels: setUseFallbackModels,
   };
 
@@ -152,6 +157,7 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
           cleanupMode: cleanupMode || null,
           ocrMergeThreshold,
           ocrTextAngle,
+          cleanupHaloGrow,
           useFallbackModels: useFallbackModels,
         }),
       });
@@ -269,6 +275,7 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
               cleanupMode: settings?.cleanupMode,
               ocrMergeThreshold: settings?.ocrMergeThreshold,
               ocrTextAngle: settings?.ocrTextAngle,
+              cleanupHaloGrow: settings?.cleanupHaloGrow,
               useFallbackModels: settings?.useFallbackModels,
             }}
             ocrModelLabel="OCR Model"

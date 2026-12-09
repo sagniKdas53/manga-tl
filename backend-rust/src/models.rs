@@ -69,6 +69,10 @@ pub struct Series {
     /// E2 (#180): set tilted text at its angle; NULL = use System Settings (`ocrTextAngle`).
     #[sqlx(default)]
     pub ocr_text_angle: Option<bool>,
+    /// Cleanup erases the outline or glow round lettering on art; NULL = use System Settings
+    /// (`cleanupHaloGrow`).
+    #[sqlx(default)]
+    pub cleanup_halo_grow: Option<bool>,
     pub use_fallback_models: Option<bool>,
     pub created_by: Option<Uuid>,
     /// #226: `series` or `oneshot` (a series holding exactly one chapter; the API keeps it at
@@ -108,6 +112,9 @@ pub struct Chapter {
     /// E2 (#180): NULL = the series' value, then System Settings.
     #[sqlx(default)]
     pub ocr_text_angle: Option<bool>,
+    /// NULL = the series' value, then System Settings (`cleanupHaloGrow`).
+    #[sqlx(default)]
+    pub cleanup_halo_grow: Option<bool>,
     pub series_id: Uuid,
 }
 

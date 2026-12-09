@@ -77,6 +77,10 @@ pub struct SystemSettingsDto {
     /// PUT leaves it as it is.
     #[serde(default)]
     pub ocrTextAngle: Option<bool>,
+    /// Cleanup erases the outline or glow round lettering on art; chapters and series may
+    /// override it. `None` on a PUT leaves it as it is.
+    #[serde(default)]
+    pub cleanupHaloGrow: Option<bool>,
     /// Model IDs typed in rather than picked from the catalog. Read-only here: a PUT of the whole
     /// settings object ignores it, and `PUT /api/settings/custom-models` replaces the list.
     #[serde(default)]
@@ -144,6 +148,7 @@ async fn build_dto(state: &AppState) -> SystemSettingsDto {
         cleanupMode: Some(global.cleanup_mode.clone()),
         ocrMergeThreshold: Some(global.ocr_merge_threshold),
         ocrTextAngle: Some(global.ocr_text_angle),
+        cleanupHaloGrow: Some(global.cleanup_halo_grow),
         customModels: Some(state.providers.custom_models()),
     }
 }
@@ -233,6 +238,15 @@ async fn save_dto_settings(
     // So does the text angle: it applies to OCR run from now on (redo OCR to turn a page's text).
     if let Some(enabled) = dto.ocrTextAngle {
         save_setting(pool, "ocrTextAngle", if enabled { "true" } else { "false" }).await?;
+    }
+    // Like the cleanup mode, the halo switch applies to cleanup jobs dispatched from now on.
+    if let Some(enabled) = dto.cleanupHaloGrow {
+        save_setting(
+            pool,
+            "cleanupHaloGrow",
+            if enabled { "true" } else { "false" },
+        )
+        .await?;
     }
     Ok(())
 }

@@ -290,6 +290,7 @@ describe("ChapterGallery Component", () => {
           cleanupMode: null,
           ocrMergeThreshold: null,
           ocrTextAngle: null,
+          cleanupHaloGrow: null,
           useFallbackModels: null,
         }),
       });

@@ -28,6 +28,7 @@ export interface Series {
   ocrMergeThreshold?: number | null;
   /** E2: set tilted text at its angle on OCR; null inherits. */
   ocrTextAngle?: boolean | null;
+  cleanupHaloGrow?: boolean | null;
   useFallbackModels?: boolean | null;
   resolvedUseFallbackModels?: boolean;
   createdAt?: string;
@@ -75,6 +76,7 @@ export interface Chapter {
   ocrMergeThreshold?: number | null;
   /** E2: set tilted text at its angle on OCR; null inherits. */
   ocrTextAngle?: boolean | null;
+  cleanupHaloGrow?: boolean | null;
   useFallbackModels?: boolean | null;
   resolvedUseFallbackModels?: boolean;
   useContextMemory?: boolean;
@@ -323,6 +325,8 @@ export interface SystemSettingsDto {
   ocrMergeThreshold?: number;
   /** E2: set tilted text at its angle on OCR (default on); redo OCR to apply to a page. */
   ocrTextAngle?: boolean;
+  /** Cleanup erases the outline or glow round lettering on art (default on). */
+  cleanupHaloGrow?: boolean;
   /** Model IDs typed in rather than picked; replaced via PUT /api/settings/custom-models. */
   customModels?: CustomModel[];
 }

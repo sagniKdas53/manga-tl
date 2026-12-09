@@ -45,6 +45,7 @@ const emptyValue: ModelOverridesValue = {
   cleanupMode: "",
   ocrMergeThreshold: null,
   ocrTextAngle: null,
+  cleanupHaloGrow: null,
   useFallbackModels: null,
 };
 
@@ -87,7 +88,7 @@ describe("ModelOverridesAccordion", () => {
   it("renders the summary with overridden/inherited counts", () => {
     render(<Harness inherited={{}} />);
     expect(screen.getByText("Model Overrides (Optional)")).toBeInTheDocument();
-    expect(screen.getByText("0 overridden, 13 inherited")).toBeInTheDocument();
+    expect(screen.getByText("0 overridden, 14 inherited")).toBeInTheDocument();
   });
 
   it("shows the inherited value for non-overridden selects", () => {
@@ -141,14 +142,14 @@ describe("ModelOverridesAccordion", () => {
 
     // Override applied: shows the overridden value, chip counts it, X appears
     expect(getFallbackSelect().textContent).toBe("Disabled");
-    expect(screen.getByText("1 overridden, 12 inherited")).toBeInTheDocument();
+    expect(screen.getByText("1 overridden, 13 inherited")).toBeInTheDocument();
     const clearBtns = document.querySelectorAll('[data-testid="CloseIcon"]');
     expect(clearBtns.length).toBe(1);
 
     // Clearing reverts to displaying the inherited value
     fireEvent.click(clearBtns[0]);
     expect(getFallbackSelect().textContent).toBe("Enabled");
-    expect(screen.getByText("0 overridden, 13 inherited")).toBeInTheDocument();
+    expect(screen.getByText("0 overridden, 14 inherited")).toBeInTheDocument();
     expect(document.querySelectorAll('[data-testid="CloseIcon"]').length).toBe(
       0,
     );
@@ -163,7 +164,7 @@ describe("ModelOverridesAccordion", () => {
     );
     expect(getFallbackSelect().textContent).toBe("Enabled");
     // Still counts as overridden because the value is explicitly set
-    expect(screen.getByText("1 overridden, 12 inherited")).toBeInTheDocument();
+    expect(screen.getByText("1 overridden, 13 inherited")).toBeInTheDocument();
     expect(document.querySelectorAll('[data-testid="CloseIcon"]').length).toBe(
       1,
     );
@@ -270,13 +271,86 @@ describe("ModelOverridesAccordion", () => {
 
     fireEvent.change(field, { target: { value: "0.9" } });
     expect(field).toHaveValue(0.9);
-    expect(screen.getByText("1 overridden, 12 inherited")).toBeInTheDocument();
+    expect(screen.getByText("1 overridden, 13 inherited")).toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", {
         name: "Clear OCR Grouping Threshold override",
       }),
     );
     expect(field).toHaveValue(0.5);
+  });
+
+  it("groups the fields into whole rows: OCR & Cleanup, then Translation & QA", () => {
+    render(<Harness inherited={{}} />);
+    const details = document.querySelector(".MuiAccordionDetails-root");
+    if (!details) throw new Error("no accordion details");
+    // Each grid cell is a heading or a field; a heading spans both columns.
+    const cells = Array.from(details.children).map(
+      (cell) =>
+        cell.querySelector("label")?.textContent ?? `# ${cell.textContent}`,
+    );
+    expect(cells).toEqual([
+      "# OCR & Cleanup",
+      "OCR Provider",
+      "OCR VLM Model",
+      "OCR Grouping Threshold",
+      "Angle Tilted Text",
+      "Cleanup Mode",
+      "Erase Text Outlines",
+      "# Translation & QA",
+      "TL Provider",
+      "TL LLM Model",
+      "QA Provider",
+      "QA Mode",
+      "QA LLM Model",
+      "QA VLM Model",
+      "Routing Strategy",
+      "Use Fallback Models",
+    ]);
+    // No hole: every group has an even number of fields.
+    const groups = cells
+      .join("|")
+      .split(/\|?# [^|]+\|?/)
+      .filter(Boolean);
+    for (const group of groups) {
+      expect(group.split("|").length % 2).toBe(0);
+    }
+  });
+
+  it("inherits Erase Text Outlines, overrides it, and clears it", async () => {
+    render(<Harness inherited={{ cleanupHaloGrow: false }} />);
+    expect(getSelectByLabel("Erase Text Outlines")).toHaveTextContent(
+      "Disabled",
+    );
+
+    fireEvent.mouseDown(getSelectByLabel("Erase Text Outlines"));
+    fireEvent.click(await screen.findByRole("option", { name: "Enabled" }));
+    expect(getSelectByLabel("Erase Text Outlines")).toHaveTextContent(
+      "Enabled",
+    );
+    expect(screen.getByText("1 overridden, 13 inherited")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Clear Erase Text Outlines override",
+      }),
+    );
+    expect(getSelectByLabel("Erase Text Outlines")).toHaveTextContent(
+      "Disabled",
+    );
+  });
+
+  it("disables Erase Text Outlines while cleanup is off", () => {
+    render(
+      <Harness
+        inherited={{ cleanupMode: "off" }}
+        initialValue={{}}
+      />,
+    );
+    expect(getSelectByLabel("Erase Text Outlines")).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
   });
 
   it("takes a custom model ID, registers it, and selects it", async () => {
