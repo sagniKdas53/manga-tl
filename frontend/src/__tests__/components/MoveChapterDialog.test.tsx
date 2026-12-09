@@ -184,7 +184,7 @@ describe("MoveChapterDialog", () => {
     });
   });
 
-  it("ignores a dry run that answers after the destination changed", async () => {
+  it("locks the choice while the dry run is out, so the move sent is the one on screen", async () => {
     let answerDryRun: (body: unknown) => void = () => {};
     mockSafeFetch.mockImplementation((url: string, init?: RequestInit) => {
       if (url.startsWith("/api/series?"))
@@ -221,14 +221,19 @@ describe("MoveChapterDialog", () => {
       ).toBe(true),
     );
 
-    // The user picks another series while the first dry run is still out.
-    await pick("Naruto");
+    // Nothing the request is made of can change while the dry run is out.
+    expect(screen.getByRole("combobox", { name: "Move to" })).toBeDisabled();
+    expect(screen.getByLabelText(/Chapter number/)).toBeDisabled();
+    expect(
+      screen.getByRole("checkbox", { name: /Keep this chapter's models/ }),
+    ).toBeDisabled();
+
     answerDryRun({ unkeptSettings: ["qaVlmModel"] });
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Move" })).toBeEnabled(),
-    );
-    expect(screen.queryByText(/can't be kept/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Move anyway" })).toBeNull();
+    expect(await screen.findByText(/can't be kept/)).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Move to" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Move anyway" }),
+    ).toBeInTheDocument();
   });
 
   it("does not offer the library to a chapter that is already a one-shot", async () => {
