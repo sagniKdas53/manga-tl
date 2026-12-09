@@ -157,6 +157,10 @@ pub struct ResolvedPipelineConfig {
     pub tl_model: String,
     pub qa_provider: String,
     pub qa_mode: String,
+    /// The cleanup recipe: a cleanup patch made under another mode or halo switch is not this
+    /// chapter's cleanup, so it is not reused.
+    pub cleanup_mode: String,
+    pub cleanup_halo_grow: bool,
 }
 
 pub async fn resolve_config_for_chapter(
@@ -247,6 +251,16 @@ pub async fn resolve_config_for_chapter(
         "qaLLM",
     );
     let resolved_qa_mode = resolve_model(chapter.qa_mode.as_deref(), s_qa_mode, &settings.qa_mode);
+    // Chapter, then series, then System Settings, as the coordinator sends them on cleanup jobs.
+    let resolved_cleanup_mode = crate::settings::cleanup_mode(&resolve_model(
+        chapter.cleanup_mode.as_deref(),
+        series.as_ref().and_then(|s| s.cleanup_mode.as_deref()),
+        &settings.cleanup_mode,
+    ));
+    let resolved_cleanup_halo_grow = chapter
+        .cleanup_halo_grow
+        .or(series.as_ref().and_then(|s| s.cleanup_halo_grow))
+        .unwrap_or(settings.cleanup_halo_grow);
 
     Some(ResolvedPipelineConfig {
         ocr_provider: resolved_ocr_provider,
@@ -255,11 +269,23 @@ pub async fn resolve_config_for_chapter(
         tl_model: resolved_tl_model,
         qa_provider: resolved_qa_provider,
         qa_mode: resolved_qa_mode,
+        cleanup_mode: resolved_cleanup_mode,
+        cleanup_halo_grow: resolved_cleanup_halo_grow,
     })
 }
 
 fn same(a: &str, b: &str) -> bool {
     a == b
+}
+
+/// Whether a duplicate page may take the source page's OCR. Its cleanup patches are copied along
+/// with the OCR, so they must have been made the way this chapter would make them (the same cleanup
+/// mode and halo switch); otherwise the page runs its own pipeline.
+fn reuses_ocr(source: &ResolvedPipelineConfig, target: &ResolvedPipelineConfig) -> bool {
+    same(&source.ocr_provider, &target.ocr_provider)
+        && same(&source.ocr_model, &target.ocr_model)
+        && same(&source.cleanup_mode, &target.cleanup_mode)
+        && source.cleanup_halo_grow == target.cleanup_halo_grow
 }
 
 /// PageController.handleDuplicateImageCloning: reuse the best-matching source page's
@@ -354,9 +380,7 @@ pub async fn handle_duplicate_image_cloning(
         return;
     };
 
-    let ocr_matches = same(&source_config.ocr_provider, &target_config.ocr_provider)
-        && same(&source_config.ocr_model, &target_config.ocr_model);
-    if !ocr_matches {
+    if !reuses_ocr(&source_config, &target_config) {
         crate::jobs::coordinator::start_pipeline(
             state,
             image_id,
@@ -742,4 +766,49 @@ async fn clone_layer_element(
     .bind(mapped_region)
     .execute(pool)
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> ResolvedPipelineConfig {
+        ResolvedPipelineConfig {
+            ocr_provider: "local".into(),
+            ocr_model: "pp-ocrv6".into(),
+            tl_provider: "openrouter".into(),
+            tl_model: "tl".into(),
+            qa_provider: "openrouter".into(),
+            qa_mode: "auto".into(),
+            cleanup_mode: "auto".into(),
+            cleanup_halo_grow: true,
+        }
+    }
+
+    #[test]
+    fn a_duplicate_takes_the_source_ocr_only_when_its_cleanup_would_match() {
+        assert!(reuses_ocr(&config(), &config()));
+        // Translation settings do not decide OCR reuse; the translation step checks them.
+        let other_tl = ResolvedPipelineConfig {
+            tl_model: "other".into(),
+            ..config()
+        };
+        assert!(reuses_ocr(&config(), &other_tl));
+
+        let no_halo = ResolvedPipelineConfig {
+            cleanup_halo_grow: false,
+            ..config()
+        };
+        assert!(!reuses_ocr(&config(), &no_halo));
+        let telea = ResolvedPipelineConfig {
+            cleanup_mode: "telea".into(),
+            ..config()
+        };
+        assert!(!reuses_ocr(&config(), &telea));
+        let other_ocr = ResolvedPipelineConfig {
+            ocr_model: "pp-ocrv5".into(),
+            ..config()
+        };
+        assert!(!reuses_ocr(&config(), &other_ocr));
+    }
 }
