@@ -1305,6 +1305,8 @@ export interface components {
             ocrMergeThreshold?: number;
             /** @description Set tilted text at its angle on OCR (E2); null inherits. */
             ocrTextAngle?: boolean;
+            /** @description Cleanup erases the outline or glow round lettering on art; null inherits. */
+            cleanupHaloGrow?: boolean;
         };
         CleanupCallbackDto: {
             /** @description Echo of the digest of the dispatched region list. */
@@ -1733,6 +1735,8 @@ export interface components {
             ocrMergeThreshold?: number;
             /** @description Set tilted text at its angle on OCR (E2); null inherits. */
             ocrTextAngle?: boolean;
+            /** @description Cleanup erases the outline or glow round lettering on art; null inherits. */
+            cleanupHaloGrow?: boolean;
             /**
              * @description series or oneshot (a series holding exactly one chapter, #226).
              * @enum {string}
@@ -1795,6 +1799,8 @@ export interface components {
             ocrMergeThreshold?: number;
             /** @description Set tilted text at its angle on OCR (E2); default true. Redo OCR to apply to a page. */
             ocrTextAngle?: boolean;
+            /** @description Cleanup erases the outline or glow round lettering on art; default true. Applies to pages cleaned from now on (Redo OCR). */
+            cleanupHaloGrow?: boolean;
             /**
              * Format: int32
              * @description Padding is never less than this many px (0 = no floor; at most a quarter of the box).
@@ -1856,6 +1862,7 @@ export interface components {
             /** Format: double */
             ocrMergeThreshold?: number;
             ocrTextAngle?: boolean;
+            cleanupHaloGrow?: boolean;
             useFallbackModels?: boolean;
             useContextMemory?: boolean;
         };
@@ -4184,6 +4191,7 @@ export interface operations {
                     /** Format: double */
                     ocrMergeThreshold?: number;
                     ocrTextAngle?: boolean;
+                    cleanupHaloGrow?: boolean;
                     useFallbackModels?: boolean;
                     /** Format: binary */
                     file: string;
@@ -4339,6 +4347,7 @@ export interface operations {
                 useFallbackModels?: boolean;
                 ocrMergeThreshold?: number;
                 ocrTextAngle?: boolean;
+                cleanupHaloGrow?: boolean;
             };
             header?: never;
             path: {

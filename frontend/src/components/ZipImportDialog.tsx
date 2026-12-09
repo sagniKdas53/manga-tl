@@ -74,6 +74,7 @@ const EMPTY_OVERRIDES: ModelOverridesValue = {
   cleanupMode: "",
   ocrMergeThreshold: null,
   ocrTextAngle: null,
+  cleanupHaloGrow: null,
   useFallbackModels: null,
 };
 
@@ -437,6 +438,8 @@ export const ZipImportDialog: React.FC<ZipImportDialogProps> = ({
         formData.append("ocrMergeThreshold", String(o.ocrMergeThreshold));
       if (o.ocrTextAngle !== null)
         formData.append("ocrTextAngle", String(o.ocrTextAngle));
+      if (o.cleanupHaloGrow !== null)
+        formData.append("cleanupHaloGrow", String(o.cleanupHaloGrow));
       // Only a value set on this chapter is sent. The backend reads any value other than "true"
       // as false, so sending "null" (or the series' value) would pin the chapter instead of
       // letting it inherit.
@@ -505,6 +508,7 @@ export const ZipImportDialog: React.FC<ZipImportDialogProps> = ({
     ocrMergeThreshold:
       targetSeries?.ocrMergeThreshold ?? settings?.ocrMergeThreshold,
     ocrTextAngle: targetSeries?.ocrTextAngle ?? settings?.ocrTextAngle,
+    cleanupHaloGrow: targetSeries?.cleanupHaloGrow ?? settings?.cleanupHaloGrow,
     useFallbackModels:
       targetSeries?.useFallbackModels ?? settings?.useFallbackModels,
   };

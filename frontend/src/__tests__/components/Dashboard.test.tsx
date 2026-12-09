@@ -387,6 +387,7 @@ describe("Dashboard Component", () => {
             cleanupMode: null,
             ocrMergeThreshold: null,
             ocrTextAngle: null,
+            cleanupHaloGrow: null,
             useFallbackModels: null,
           }),
         });
@@ -458,6 +459,7 @@ describe("Dashboard Component", () => {
           cleanupMode: null,
           ocrMergeThreshold: null,
           ocrTextAngle: null,
+          cleanupHaloGrow: null,
           useFallbackModels: null,
         }),
       });
@@ -885,6 +887,7 @@ describe("Dashboard Component", () => {
             cleanupMode: null,
             ocrMergeThreshold: null,
             ocrTextAngle: null,
+            cleanupHaloGrow: null,
             useFallbackModels: null,
           }),
         });

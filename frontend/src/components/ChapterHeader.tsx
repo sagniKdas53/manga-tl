@@ -145,6 +145,53 @@ const ChapterHeader: React.FC<ChapterHeaderProps> = ({
             >
               <EditIcon fontSize="small" />
             </IconButton>
+            {/* The chapter's less common actions sit with its name rather than on their own line
+                under the action buttons, where the wrap left the menu alone. */}
+            <IconButton
+              onClick={(e) => setOverflowAnchorEl(e.currentTarget)}
+              aria-label="more actions"
+              title="More actions"
+              aria-controls={openOverflow ? "chapter-overflow-menu" : undefined}
+              aria-haspopup="true"
+              aria-expanded={openOverflow ? "true" : undefined}
+              size="small"
+              sx={{ color: "text.secondary" }}
+            >
+              <MoreVertIcon fontSize="small" />
+            </IconButton>
+            <Menu
+              id="chapter-overflow-menu"
+              anchorEl={overflowAnchorEl}
+              open={openOverflow}
+              onClose={() => setOverflowAnchorEl(null)}
+            >
+              {onMoveClick && (
+                <MenuItem
+                  onClick={() => {
+                    onMoveClick();
+                    setOverflowAnchorEl(null);
+                  }}
+                >
+                  Move…
+                </MenuItem>
+              )}
+              <MenuItem
+                onClick={() => {
+                  onReexportClick();
+                  setOverflowAnchorEl(null);
+                }}
+              >
+                Build a new export
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  onClearExportsClick();
+                  setOverflowAnchorEl(null);
+                }}
+              >
+                Delete saved exports
+              </MenuItem>
+            </Menu>
           </Box>
           {selectedChapter.title && (
             <Typography
@@ -294,48 +341,6 @@ const ChapterHeader: React.FC<ChapterHeaderProps> = ({
           >
             Delete chapter
           </Button>
-          <IconButton
-            onClick={(e) => setOverflowAnchorEl(e.currentTarget)}
-            aria-label="more actions"
-            aria-controls={openOverflow ? "chapter-overflow-menu" : undefined}
-            aria-haspopup="true"
-            aria-expanded={openOverflow ? "true" : undefined}
-          >
-            <MoreVertIcon />
-          </IconButton>
-          <Menu
-            id="chapter-overflow-menu"
-            anchorEl={overflowAnchorEl}
-            open={openOverflow}
-            onClose={() => setOverflowAnchorEl(null)}
-          >
-            {onMoveClick && (
-              <MenuItem
-                onClick={() => {
-                  onMoveClick();
-                  setOverflowAnchorEl(null);
-                }}
-              >
-                Move…
-              </MenuItem>
-            )}
-            <MenuItem
-              onClick={() => {
-                onReexportClick();
-                setOverflowAnchorEl(null);
-              }}
-            >
-              Build a new export
-            </MenuItem>
-            <MenuItem
-              onClick={() => {
-                onClearExportsClick();
-                setOverflowAnchorEl(null);
-              }}
-            >
-              Delete saved exports
-            </MenuItem>
-          </Menu>
         </Stack>
       </HeaderShell>
     </Box>

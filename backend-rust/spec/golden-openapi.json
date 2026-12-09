@@ -107,6 +107,10 @@
           "ocrTextAngle": {
             "description": "Set tilted text at its angle on OCR (E2); null inherits.",
             "type": "boolean"
+          },
+          "cleanupHaloGrow": {
+            "description": "Cleanup erases the outline or glow round lettering on art; null inherits.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -1133,6 +1137,10 @@
             "description": "Set tilted text at its angle on OCR (E2); null inherits.",
             "type": "boolean"
           },
+          "cleanupHaloGrow": {
+            "description": "Cleanup erases the outline or glow round lettering on art; null inherits.",
+            "type": "boolean"
+          },
           "kind": {
             "description": "series or oneshot (a series holding exactly one chapter, #226).",
             "enum": [
@@ -1275,6 +1283,10 @@
           },
           "ocrTextAngle": {
             "description": "Set tilted text at its angle on OCR (E2); default true. Redo OCR to apply to a page.",
+            "type": "boolean"
+          },
+          "cleanupHaloGrow": {
+            "description": "Cleanup erases the outline or glow round lettering on art; default true. Applies to pages cleaned from now on (Redo OCR).",
             "type": "boolean"
           },
           "textBoxPaddingMinPx": {
@@ -1452,6 +1464,9 @@
             "type": "number"
           },
           "ocrTextAngle": {
+            "type": "boolean"
+          },
+          "cleanupHaloGrow": {
             "type": "boolean"
           },
           "useFallbackModels": {
@@ -5068,6 +5083,9 @@
                   "ocrTextAngle": {
                     "type": "boolean"
                   },
+                  "cleanupHaloGrow": {
+                    "type": "boolean"
+                  },
                   "useFallbackModels": {
                     "type": "boolean"
                   },
@@ -5411,6 +5429,14 @@
           {
             "in": "query",
             "name": "ocrTextAngle",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cleanupHaloGrow",
             "required": false,
             "schema": {
               "type": "boolean"

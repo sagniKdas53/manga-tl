@@ -77,6 +77,9 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
   const [ocrTextAngle, setOcrTextAngle] = useState<boolean | null>(
     editingChapter?.ocrTextAngle ?? null,
   );
+  const [cleanupHaloGrow, setCleanupHaloGrow] = useState<boolean | null>(
+    editingChapter?.cleanupHaloGrow ?? null,
+  );
   const [useFallbackModels, setUseFallbackModels] = useState<boolean | null>(
     editingChapter?.useFallbackModels ?? null,
   );
@@ -113,6 +116,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
       setCleanupMode(editingChapter.cleanupMode || "");
       setOcrMergeThreshold(editingChapter.ocrMergeThreshold ?? null);
       setOcrTextAngle(editingChapter.ocrTextAngle ?? null);
+      setCleanupHaloGrow(editingChapter.cleanupHaloGrow ?? null);
       setUseFallbackModels(editingChapter.useFallbackModels ?? null);
     } else {
       setNumber(defaultNum);
@@ -130,6 +134,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
       setCleanupMode("");
       setOcrMergeThreshold(null);
       setOcrTextAngle(null);
+      setCleanupHaloGrow(null);
       setUseFallbackModels(null);
     }
   } else if (!open && prevOpen) {
@@ -200,6 +205,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
     cleanupMode,
     ocrMergeThreshold,
     ocrTextAngle,
+    cleanupHaloGrow,
     useFallbackModels,
   };
 
@@ -218,6 +224,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
     cleanupMode: setCleanupMode,
     ocrMergeThreshold: setOcrMergeThreshold,
     ocrTextAngle: setOcrTextAngle,
+    cleanupHaloGrow: setCleanupHaloGrow,
     useFallbackModels: setUseFallbackModels,
   };
 
@@ -257,6 +264,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
           cleanupMode: cleanupMode || null,
           ocrMergeThreshold,
           ocrTextAngle,
+          cleanupHaloGrow,
           useFallbackModels: useFallbackModels,
         }),
       });
@@ -345,6 +353,8 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
               selectedSeries?.ocrMergeThreshold ?? settings?.ocrMergeThreshold,
             ocrTextAngle:
               selectedSeries?.ocrTextAngle ?? settings?.ocrTextAngle,
+            cleanupHaloGrow:
+              selectedSeries?.cleanupHaloGrow ?? settings?.cleanupHaloGrow,
             useFallbackModels:
               selectedSeries?.useFallbackModels ?? settings?.useFallbackModels,
           }}

@@ -47,6 +47,8 @@ export interface ModelOverridesValue {
   ocrMergeThreshold: number | null;
   /** E2: set tilted text at its angle on OCR; null inherits. */
   ocrTextAngle: boolean | null;
+  /** Cleanup erases the outline or glow round lettering on art; null inherits. */
+  cleanupHaloGrow: boolean | null;
 }
 
 /**
@@ -68,6 +70,8 @@ export interface InheritedModelSettings {
   ocrMergeThreshold?: number | null;
   /** Resolved inherited text-angle switch (series override ?? global setting). */
   ocrTextAngle?: boolean;
+  /** Resolved inherited halo switch (series override ?? global setting). */
+  cleanupHaloGrow?: boolean;
   /** Resolved inherited fallback toggle (series override ?? global setting). */
   useFallbackModels?: boolean;
 }
@@ -113,6 +117,14 @@ const fieldBoxSx = {
   alignItems: "flex-start",
   gap: 0.5,
   minWidth: 0,
+} as const;
+
+/** A group heading across both columns, styled like System Settings' section labels. */
+const groupHeadingSx = {
+  gridColumn: "1 / -1",
+  color: "text.disabled",
+  display: "block",
+  lineHeight: 1.5,
 } as const;
 
 /**
@@ -241,6 +253,7 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
     cleanupMode,
     ocrMergeThreshold,
     ocrTextAngle,
+    cleanupHaloGrow,
   } = value;
 
   const providers = settings?.activeProviders || [];
@@ -264,8 +277,9 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
     overrideFields.filter((v) => v !== "").length +
     (useFallbackModels !== null ? 1 : 0) +
     (ocrMergeThreshold !== null ? 1 : 0) +
-    (ocrTextAngle !== null ? 1 : 0);
-  const inheritedCount = overrideFields.length + 3 - overriddenCount;
+    (ocrTextAngle !== null ? 1 : 0) +
+    (cleanupHaloGrow !== null ? 1 : 0);
+  const inheritedCount = overrideFields.length + 4 - overriddenCount;
   const effectiveMergeThreshold =
     ocrMergeThreshold ??
     inherited.ocrMergeThreshold ??
@@ -328,6 +342,13 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
     useFallbackModels ?? inherited.useFallbackModels !== false;
   const effectiveTextAngle =
     ocrTextAngle ?? inherited.ocrTextAngle ?? settings?.ocrTextAngle ?? true;
+  const effectiveHaloGrow =
+    cleanupHaloGrow ??
+    inherited.cleanupHaloGrow ??
+    settings?.cleanupHaloGrow ??
+    true;
+  const effectiveCleanupMode =
+    cleanupMode || inherited.cleanupMode || settings?.cleanupMode || "auto";
 
   return (
     <Accordion
@@ -351,9 +372,18 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
           sx={{ ml: 1 }}
         />
       </AccordionSummary>
+      {/* Two groups of whole rows: what OCR and cleanup do to the page, then which models
+          translate and check it. Each group has an even number of fields, so neither leaves a
+          hole in the two-column grid; a new field needs a partner in its group. */}
       <AccordionDetails
         sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.5 }}
       >
+        <Typography
+          variant="overline"
+          sx={groupHeadingSx}
+        >
+          OCR &amp; Cleanup
+        </Typography>
         <Box sx={fieldBoxSx}>
           <FormControl fullWidth>
             <InputLabel>OCR Provider</InputLabel>
@@ -503,12 +533,7 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
             <InputLabel>Cleanup Mode</InputLabel>
             <Select
               size="small"
-              value={
-                cleanupMode ||
-                inherited.cleanupMode ||
-                settings?.cleanupMode ||
-                "auto"
-              }
+              value={effectiveCleanupMode}
               label="Cleanup Mode"
               onChange={(e) => onChange("cleanupMode", e.target.value)}
             >
@@ -533,6 +558,49 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
             </IconButton>
           )}
         </Box>
+        {/* Cleanup's partner: whether the erase mask also takes the outline or glow drawn round
+            lettering on art. Moot when cleanup is off, so it is disabled then. */}
+        <Box sx={fieldBoxSx}>
+          <FormControl
+            fullWidth
+            size="small"
+            disabled={effectiveCleanupMode === "off"}
+          >
+            <InputLabel>Erase Text Outlines</InputLabel>
+            <Select
+              size="small"
+              value={effectiveHaloGrow ? "true" : "false"}
+              label="Erase Text Outlines"
+              onChange={(e) =>
+                onChange("cleanupHaloGrow", e.target.value === "true")
+              }
+            >
+              <MenuItem value="true">Enabled</MenuItem>
+              <MenuItem value="false">Disabled</MenuItem>
+            </Select>
+          </FormControl>
+          {cleanupHaloGrow !== null && (
+            <IconButton
+              aria-label="Clear Erase Text Outlines override"
+              size="small"
+              sx={{ mt: 0.5 }}
+              onClick={() => onChange("cleanupHaloGrow", null)}
+            >
+              <CloseIcon fontSize="small" />
+            </IconButton>
+          )}
+        </Box>
+        <Typography
+          variant="overline"
+          sx={{
+            ...groupHeadingSx,
+            borderTop: 1,
+            borderColor: "divider",
+            pt: 1,
+          }}
+        >
+          Translation &amp; QA
+        </Typography>
         <Box sx={fieldBoxSx}>
           <FormControl fullWidth>
             <InputLabel>TL Provider</InputLabel>

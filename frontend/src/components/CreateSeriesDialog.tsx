@@ -83,6 +83,9 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
   const [ocrTextAngle, setOcrTextAngle] = useState<boolean | null>(
     editingSeries?.ocrTextAngle ?? null,
   );
+  const [cleanupHaloGrow, setCleanupHaloGrow] = useState<boolean | null>(
+    editingSeries?.cleanupHaloGrow ?? null,
+  );
   const [useFallbackModels, setUseFallbackModels] = useState<boolean | null>(
     editingSeries?.useFallbackModels ?? null,
   );
@@ -116,6 +119,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
       setCleanupMode(editingSeries.cleanupMode || "");
       setOcrMergeThreshold(editingSeries.ocrMergeThreshold ?? null);
       setOcrTextAngle(editingSeries.ocrTextAngle ?? null);
+      setCleanupHaloGrow(editingSeries.cleanupHaloGrow ?? null);
       setUseFallbackModels(editingSeries.useFallbackModels ?? null);
     } else {
       setTitle("");
@@ -134,6 +138,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
       setCleanupMode("");
       setOcrMergeThreshold(null);
       setOcrTextAngle(null);
+      setCleanupHaloGrow(null);
       setUseFallbackModels(null);
     }
   } else if (!open && prevOpen) {
@@ -166,6 +171,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
     cleanupMode,
     ocrMergeThreshold,
     ocrTextAngle,
+    cleanupHaloGrow,
     useFallbackModels,
   };
 
@@ -184,6 +190,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
     cleanupMode: setCleanupMode,
     ocrMergeThreshold: setOcrMergeThreshold,
     ocrTextAngle: setOcrTextAngle,
+    cleanupHaloGrow: setCleanupHaloGrow,
     useFallbackModels: setUseFallbackModels,
   };
 
@@ -226,6 +233,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
           cleanupMode: cleanupMode || null,
           ocrMergeThreshold,
           ocrTextAngle,
+          cleanupHaloGrow,
           useFallbackModels: useFallbackModels,
         }),
       });
@@ -352,6 +360,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
               cleanupMode: settings?.cleanupMode,
               ocrMergeThreshold: settings?.ocrMergeThreshold,
               ocrTextAngle: settings?.ocrTextAngle,
+              cleanupHaloGrow: settings?.cleanupHaloGrow,
               useFallbackModels: settings?.useFallbackModels,
             }}
           />

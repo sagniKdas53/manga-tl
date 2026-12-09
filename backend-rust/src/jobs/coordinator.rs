@@ -969,6 +969,18 @@ pub async fn enqueue_job_with_ledger(
                             .unwrap_or(settings.ocr_text_angle)
                     ),
                 );
+
+                // Chapter, then series, then System Settings; the cleanup handler grows the erase
+                // mask over the outline or glow round lettering when this is true.
+                job.insert(
+                    "cleanupHaloGrow".into(),
+                    json!(
+                        chapter
+                            .cleanup_halo_grow
+                            .or(series.cleanup_halo_grow)
+                            .unwrap_or(settings.cleanup_halo_grow)
+                    ),
+                );
             }
         }
     }
