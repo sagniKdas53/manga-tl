@@ -4092,7 +4092,15 @@ pub async fn handle_qa_re_ocr_callback(
         else {
             continue;
         };
-        let text = r.get("text").and_then(|v| v.as_str());
+        // Blank is not a reading. COALESCE below guards NULL only, so "" replaced the source
+        // text with nothing and stamped the region re_ocr_completed over it -- a re-OCR that
+        // found no glyphs, or a model that declined and answered with an empty string, erased
+        // what the first pass had read.
+        let text = r
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
         let confidence = r.get("confidence").and_then(|v| v.as_f64());
         let language = r.get("detectedLanguage").and_then(|v| v.as_str());
         let _ = sqlx::query(
@@ -4319,6 +4327,23 @@ async fn apply_direct_fix(
     corrected_text: Option<String>,
     font_size: Option<f64>,
 ) -> bool {
+    // A correction that is empty or only whitespace is not a correction. COALESCE guards NULL
+    // only, so " " used to be written straight through -- to the element *and* to
+    // ocr_regions.translated_text, erasing a good translation in both places. The mask has
+    // already taken the artwork out from under it, so the page then renders an empty bubble.
+    //
+    // This is the shape a model produces when it declines a region but still fills the schema it
+    // was given: the verdict arrives complete, with nothing in it. The worker screens refusal
+    // prose out of correctedText before sending, but a blank is not prose and "the worker checked"
+    // is not a guarantee the backend should rest on -- a verdict is an instruction from outside.
+    let corrected_text = corrected_text.filter(|text| !text.trim().is_empty());
+    if corrected_text.is_none() && font_size.is_none() {
+        tracing::warn!(
+            "QA direct_fix for region {region_id} carried neither usable text nor a font size; \
+             keeping what the page already had"
+        );
+        return false;
+    }
     let Some(layer_id) = qa_may_edit(state, region_id, latest_translation).await else {
         tracing::warn!(
             "QA direct_fix for region {region_id} matched no translation element — \
@@ -5277,16 +5302,30 @@ pub async fn handle_qa_callback(
                     final_status = "manual_review".into();
                 } else if flag("needsReOcr") {
                     regions_to_re_ocr.push(region_id.to_string());
-                } else if flag("ocrBad") && escalation.get("correctedSourceText").is_some() {
-                    let _ = sqlx::query("UPDATE ocr_regions SET text=$2 WHERE id=$1")
-                        .bind(region_id)
-                        .bind(
-                            escalation
-                                .get("correctedSourceText")
-                                .and_then(Value::as_str),
-                        )
-                        .execute(&state.pool)
-                        .await;
+                } else if flag("ocrBad") {
+                    // `is_some()` was true for a JSON null and for "", and the UPDATE had no
+                    // COALESCE, so either wiped the region's source text -- the text every later
+                    // retranslation reads. Losing it is worse than losing a translation: the
+                    // region cannot be translated again at all. A model that declines a region
+                    // while still filling the schema it was handed sends exactly this.
+                    let corrected = escalation
+                        .get("correctedSourceText")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty());
+                    match corrected {
+                        Some(text) => {
+                            let _ = sqlx::query("UPDATE ocr_regions SET text=$2 WHERE id=$1")
+                                .bind(region_id)
+                                .bind(text)
+                                .execute(&state.pool)
+                                .await;
+                        }
+                        None => tracing::warn!(
+                            "QA called region {region_id}'s OCR bad but sent no replacement \
+                             source text; keeping what was already read"
+                        ),
+                    }
                 }
                 if flag("orderBad") && escalation.get("suggestedReadingOrderIndex").is_some() {
                     let order = escalation
