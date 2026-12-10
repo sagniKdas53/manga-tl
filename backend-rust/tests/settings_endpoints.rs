@@ -6,6 +6,8 @@
 //! The system_settings table is GLOBAL state on a shared database: every key this suite
 //! writes is snapshotted first and restored afterwards.
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -14,7 +16,6 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use manga_backend::config::{DatabaseConfig, MinioConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::state::AppState;
@@ -65,7 +66,7 @@ async fn app() -> Option<(
     manga_backend::redis_service::RedisService,
     AppState,
 )> {
-    let pool = db::connect(&db_config_from_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_env()?).await.ok()?;
     let redis_addr = std::env::var("REDIS_TEST_ADDR").ok()?;
     let (r_host, r_port) = redis_addr.split_once(':')?;
     let redis = manga_backend::redis_service::RedisService::connect(

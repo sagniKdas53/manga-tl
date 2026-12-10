@@ -12,11 +12,12 @@
 //! which sends the worker into an RQ retry. Hence the explicit `redoType`, and hence this test
 //! asserting the status as well as the data.
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use manga_backend::config::{DatabaseConfig, MinioConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::state::AppState;
@@ -43,7 +44,7 @@ fn db_config_from_env() -> Option<DatabaseConfig> {
 }
 
 async fn app() -> Option<(Router, sqlx::PgPool)> {
-    let pool = db::connect(&db_config_from_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_env()?).await.ok()?;
     let minio = MinioConfig {
         endpoint: "http://localhost:9000".into(),
         external_url: None,

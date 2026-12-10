@@ -10,8 +10,9 @@
 //! Skipped automatically (prints "skipping") when SPRING_DATASOURCE_URL is unset, so
 //! plain `cargo test` with no database still passes.
 
+mod common;
+
 use manga_backend::config::DatabaseConfig;
-use manga_backend::db;
 use manga_backend::models::{ModelRate, Page, SystemSetting, User};
 
 /// Builds a DatabaseConfig from the standard env vars; None when not configured.
@@ -34,7 +35,7 @@ fn db_config_from_env() -> Option<DatabaseConfig> {
 
 async fn test_pool() -> Option<sqlx::PgPool> {
     let config = db_config_from_env()?;
-    match db::connect(&config).await {
+    match common::connect(&config).await {
         Ok(pool) => Some(pool),
         Err(err) => {
             eprintln!("skipping: cannot reach database: {err}");

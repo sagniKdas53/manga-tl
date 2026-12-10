@@ -819,7 +819,7 @@ pub async fn enqueue_job_with_ledger(
                 job.insert("seriesTitle".into(), json!(series.title));
 
                 let defaults = crate::settings::PipelineDefaults::from_env();
-                let settings = load_global_settings(&state.pool, &defaults).await;
+                let settings = load_global_settings(&state.pool, &defaults, &state.providers).await;
 
                 let ch_ocr_provider = chapter.ocr_provider.as_deref();
                 let s_ocr_provider = series.ocr_provider.as_deref();

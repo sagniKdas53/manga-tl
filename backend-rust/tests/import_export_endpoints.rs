@@ -4,6 +4,8 @@
 //!
 //! Requires a REAL Postgres + Valkey + MinIO test container.
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -11,7 +13,6 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 use manga_backend::config::{DatabaseConfig, MinioConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::state::AppState;
@@ -44,7 +45,7 @@ async fn app_with_storage(minio_endpoint: String) -> Option<(Router, sqlx::PgPoo
     if std::env::var("MINIO_TEST_ENDPOINT").is_err() || std::env::var("REDIS_TEST_ADDR").is_err() {
         return None;
     }
-    let pool = db::connect(&db_config_from_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_env()?).await.ok()?;
     let minio = MinioConfig {
         endpoint: minio_endpoint,
         external_url: None,

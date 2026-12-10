@@ -198,7 +198,7 @@ pub async fn resolve_config_for_chapter(
         };
 
     let defaults = PipelineDefaults::from_env();
-    let settings = load_global_settings(&state.pool, &defaults).await;
+    let settings = load_global_settings(&state.pool, &defaults, &state.providers).await;
     let empty: Option<&str> = None;
 
     let resolved_ocr_provider = resolve_model(

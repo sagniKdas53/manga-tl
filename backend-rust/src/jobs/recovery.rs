@@ -596,6 +596,24 @@ fn snapshot_backoff_record(page_id: Uuid) {
         .insert(page_id, std::time::Instant::now());
 }
 
+/// Whether the page's original image is known to be gone from storage. Only a definite "not found"
+/// counts: when storage cannot be asked (down, timing out, refusing the credentials) the answer is
+/// no, and the render goes ahead and is retried as it always was.
+async fn original_is_missing(state: &AppState, image_id: Uuid) -> bool {
+    let path: Option<String> = sqlx::query_scalar("SELECT storage_path FROM images WHERE id = $1")
+        .bind(image_id)
+        .fetch_optional(&state.pool)
+        .await
+        .unwrap_or(None);
+    let Some(path) = path else {
+        return false;
+    };
+    matches!(
+        state.storage.stat(&path).await,
+        Err(aws_sdk_s3::error::SdkError::ServiceError(ref err)) if err.err().is_not_found()
+    )
+}
+
 /// How long a page must sit unedited before its debounced render (`RENDER_DEBOUNCE_SECONDS`,
 /// default 30). A burst of edits renders once, after the last of them.
 pub fn render_debounce_seconds() -> i64 {
@@ -694,6 +712,18 @@ pub async fn process_pending_renders(state: &AppState) {
                 .map(|at| at > chrono::Utc::now() - chrono::Duration::minutes(5))
                 .unwrap_or(false)
         {
+            continue;
+        }
+        // A page whose original is gone can never render. Without this it failed its three
+        // attempts, sat out the five minutes above and was queued again, for ever, and clearing the
+        // queue only brought it back sooner. Asked again after the back-off, so putting the file
+        // back is enough to resume.
+        if original_is_missing(state, page.image_id).await {
+            tracing::warn!(
+                "Page {} has no original image in storage; not rendering it (checked again in five minutes)",
+                page.id
+            );
+            snapshot_backoff_record(page.id);
             continue;
         }
 

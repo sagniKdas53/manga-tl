@@ -89,7 +89,7 @@ pub struct SystemSettingsDto {
 
 async fn build_dto(state: &AppState) -> SystemSettingsDto {
     let defaults = PipelineDefaults::from_env();
-    let global = load_global_settings(&state.pool, &defaults).await;
+    let global = load_global_settings(&state.pool, &defaults, &state.providers).await;
     let geometry = crate::settings::text_box_geometry(&state.pool).await;
     let disable_local_ocr = std::env::var("DISABLE_LOCAL_OCR")
         .map(|v| v == "true")

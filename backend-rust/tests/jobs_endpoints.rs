@@ -6,6 +6,8 @@
 //! shared but safe here: queue keys it touches belong to the scratch DB's jobs, and
 //! system:queue:paused is restored to its pre-test value.
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -14,7 +16,6 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 use manga_backend::config::{DatabaseConfig, MinioConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::redis_service::RedisService;
@@ -78,7 +79,7 @@ async fn app() -> Option<(Router, sqlx::PgPool, Arc<RedisService>, AppState)> {
     }
     let database = db_config_from_jobs_env()
         .expect("JOBS_E2E_DATABASE_URL must be jdbc:postgresql://host:port/database");
-    let pool = db::connect(&database)
+    let pool = common::connect(&database)
         .await
         .expect("dedicated jobs test database must be reachable");
     let addr = std::env::var("REDIS_TEST_ADDR").ok()?;
@@ -707,6 +708,11 @@ async fn recovery_reset_stale_and_debounced_render() {
     .await
     .expect("immutable scene snapshot");
 
+    state
+        .storage
+        .upload_bytes("originals/r.png", b"png".to_vec(), "image/png")
+        .await
+        .expect("upload original");
     // Edited 30s ago, never rendered → qualifies.
     sqlx::query("UPDATE pages SET last_edited_at = now() - interval '30 seconds' WHERE id = $1")
         .bind(page_id)

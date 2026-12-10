@@ -35,6 +35,9 @@ apply_schema() {
     -e 's/OWNER TO [a-zA-Z_]*;/OWNER TO postgres;/' \
     "${SCRIPT_DIR}/../../database/init.sql" \
     | $COMPOSE exec -T db psql -U postgres -d "$target_db" -v ON_ERROR_STOP=1 -f - >/dev/null
+  # tests/common refuses any database without this mark. Only throwaway ones may carry it.
+  $COMPOSE exec -T db psql -U postgres -d "$target_db" -v ON_ERROR_STOP=1 \
+    -c "COMMENT ON DATABASE $target_db IS 'disposable-test-database';" >/dev/null
 }
 
 cmd_up() {
@@ -63,6 +66,8 @@ cmd_run() {
   export REDIS_TEST_ADDR="127.0.0.1:${REDIS_PORT}"
   export MINIO_TEST_ENDPOINT="http://127.0.0.1:${MINIO_PORT}"
   export JOBS_E2E_DATABASE_URL="jdbc:postgresql://127.0.0.1:${DB_PORT}/manga_library_jobs_e2e"
+  # The same promise for the suites with no database (Valkey, object storage).
+  export TEST_SERVICES_DISPOSABLE=1
   cd "${SCRIPT_DIR}/.."
   if [ "$#" -eq 0 ]; then
     exec bash -c 'cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test'

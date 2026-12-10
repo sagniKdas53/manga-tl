@@ -5,6 +5,8 @@
 //! Requires a REAL Postgres (SPRING_DATASOURCE_*) and Valkey (REDIS_TEST_ADDR);
 //! skipped otherwise, like the other integration suites.
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +17,6 @@ use futures_util::StreamExt;
 use tower::ServiceExt;
 
 use manga_backend::config::{DatabaseConfig, MinioConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::redis_service::RedisService;
@@ -60,7 +61,7 @@ struct Ctx {
 }
 
 async fn setup(test_suffix: &str) -> Option<Ctx> {
-    let pool = db::connect(&db_config_from_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_env()?).await.ok()?;
     let redis = redis_from_env().await?;
 
     // Unique probe user per test: parallel suites must not fight over rows.

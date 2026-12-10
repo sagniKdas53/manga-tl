@@ -4,6 +4,8 @@
 //!
 //! Requires a REAL Postgres + Valkey (env-gated like every integration suite).
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -14,7 +16,6 @@ use tower::ServiceExt;
 
 use manga_backend::config::Config;
 use manga_backend::config::{DatabaseConfig, MinioConfig, RedisConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::redis_service::RedisService;
@@ -47,7 +48,7 @@ async fn app() -> Option<(
     manga_backend::state::AppState,
 )> {
     let database = db_config_from_env()?;
-    let pool = match db::connect(&database).await {
+    let pool = match common::connect(&database).await {
         Ok(pool) => pool,
         Err(err) => {
             eprintln!("skipping internal endpoint tests: database connection failed: {err}");

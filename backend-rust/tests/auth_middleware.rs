@@ -2,6 +2,8 @@
 //! as db_entities.rs): mint a JWT with JwtUtils, insert a user in a rolled-back
 //! transaction, and drive the AuthUser extractor through a probe route.
 
+mod common;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
@@ -11,7 +13,6 @@ use tower::ServiceExt;
 
 use manga_backend::auth::AuthUser;
 use manga_backend::config::DatabaseConfig;
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::state::AppState;
 
@@ -35,7 +36,7 @@ fn db_config_from_env() -> Option<DatabaseConfig> {
 }
 
 async fn test_state() -> Option<AppState> {
-    let pool = db::connect(&db_config_from_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_env()?).await.ok()?;
     Some(AppState::new(
         test_config(),
         pool,

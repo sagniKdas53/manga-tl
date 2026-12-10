@@ -15,6 +15,8 @@
 //! Seeds through SQL rather than the upload endpoint on purpose: uploads need MinIO, and nothing
 //! here is about image storage.
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -23,7 +25,6 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use manga_backend::config::{DatabaseConfig, MinioConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::state::AppState;
@@ -61,7 +62,7 @@ fn minio_config() -> MinioConfig {
 
 async fn app() -> Option<(Router, sqlx::PgPool, JwtUtils)> {
     let database = db_config_from_env()?;
-    let pool = db::connect(&database).await.ok()?;
+    let pool = common::connect(&database).await.ok()?;
     let config = manga_backend::config::Config {
         context_path: "/tlhub".into(),
         port: 0,

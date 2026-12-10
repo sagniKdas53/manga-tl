@@ -596,7 +596,7 @@ pub async fn create_series(
 
     // resolvedUseFallbackModels falls back to the global setting when unset on the entity.
     let defaults = PipelineDefaults::from_env();
-    let global = load_global_settings(&state.pool, &defaults).await;
+    let global = load_global_settings(&state.pool, &defaults, &state.providers).await;
     let resolved = series
         .use_fallback_models
         .unwrap_or(global.use_fallback_models);
@@ -651,7 +651,7 @@ pub async fn list_series(
     .unwrap_or_default();
 
     let defaults = PipelineDefaults::from_env();
-    let global = load_global_settings(&state.pool, &defaults).await;
+    let global = load_global_settings(&state.pool, &defaults, &state.providers).await;
     let content: Vec<SeriesDto> = rows
         .iter()
         .map(|row| {
@@ -676,7 +676,7 @@ pub async fn get_series(State(state): State<AppState>, Path(id): Path<Uuid>) -> 
     match find_series_row(&state.pool, id).await {
         Some(row) => {
             let defaults = PipelineDefaults::from_env();
-            let global = load_global_settings(&state.pool, &defaults).await;
+            let global = load_global_settings(&state.pool, &defaults, &state.providers).await;
             let resolved = row
                 .series
                 .use_fallback_models
@@ -747,7 +747,7 @@ pub async fn update_series(
     match updated {
         Some(series) => {
             let defaults = PipelineDefaults::from_env();
-            let global = load_global_settings(&state.pool, &defaults).await;
+            let global = load_global_settings(&state.pool, &defaults, &state.providers).await;
             let resolved = series
                 .use_fallback_models
                 .unwrap_or(global.use_fallback_models);
@@ -1497,7 +1497,7 @@ pub async fn move_chapter(
         return error::bad_request("chapterNumber must not be negative.", INSTANCE);
     }
     let defaults = PipelineDefaults::from_env();
-    let global = load_global_settings(&state.pool, &defaults).await;
+    let global = load_global_settings(&state.pool, &defaults, &state.providers).await;
 
     let moved = async {
         let mut tx = state.pool.begin().await?;
@@ -1725,7 +1725,7 @@ pub async fn move_chapter(
 async fn build_chapter_dto(state: &AppState, chapter: &Chapter) -> ChapterDto {
     let series = find_series(&state.pool, chapter.series_id).await;
     let defaults = PipelineDefaults::from_env();
-    let global = load_global_settings(&state.pool, &defaults).await;
+    let global = load_global_settings(&state.pool, &defaults, &state.providers).await;
     to_chapter_dto(state, chapter, series.as_ref(), &global).await
 }
 
@@ -2201,7 +2201,7 @@ async fn insert_oneshot_series(
 
 async fn oneshot_response(state: &AppState, series: Series, chapter: Chapter) -> Response {
     let defaults = PipelineDefaults::from_env();
-    let global = load_global_settings(&state.pool, &defaults).await;
+    let global = load_global_settings(&state.pool, &defaults, &state.providers).await;
     let resolved = series
         .use_fallback_models
         .unwrap_or(global.use_fallback_models);
