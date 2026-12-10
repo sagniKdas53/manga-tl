@@ -1191,4 +1191,186 @@ describe("ReaderRightSidebar", () => {
       });
     });
   });
+
+  // The three retry variants under "More retry options".
+  //
+  // "Redo TL" sends the page's context on the pinned model; these are the other corners of the
+  // same two choices. They exist to be measured: clicking "No context" on a region a model
+  // declined is the cheapest test of whether the breadth of the prompt is what it objected to.
+  describe("more retry options", () => {
+    const region = {
+      id: "r1",
+      text: "\u3042\u3044\u3046",
+      translatedText: "",
+    } as unknown as import("../../types").OcrRegion;
+
+    const selected = {
+      id: "e1",
+      isLayerElement: true,
+      text: "",
+      x: 10,
+      y: 10,
+      maxWidth: 100,
+      maxHeight: 100,
+      regionId: "r1",
+      layerType: "translation",
+    };
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const renderWithRegion = (over: Record<string, any> = {}) => {
+      const handleRedoRegion = vi.fn();
+      render(
+        <ReaderRightSidebar
+          {...({
+            selectedItem: selected,
+            setSelectedItem: vi.fn(),
+            activeLayerId: "l1",
+            setActiveLayerId: vi.fn(),
+            sortedLayers: [],
+            layers: [],
+            manuallyShownOcrLayers: new Set<string>(),
+            cleanScanlationView: false,
+            handleMoveLayer: vi.fn(),
+            handleCreateTranslationLayer: vi.fn(),
+            handleCreateSfxLayer: vi.fn(),
+            handleToggleLayerVisibility: vi.fn(),
+            handleCloneLayer: vi.fn(),
+            handleDeleteLayer: vi.fn(),
+            handleAddNewElement: vi.fn(),
+            handleLaunchEyeDropper: vi.fn(),
+            handleRedoPageOcr: vi.fn(),
+            isRedoingPageOcr: false,
+            handleRedoPageTranslation: vi.fn(),
+            isRedoingPageTranslation: false,
+            handleExportPng: vi.fn(),
+            handleExportZip: vi.fn(),
+            interactionMode: "none",
+            setInteractionMode: vi.fn(),
+            undoStack: [],
+            handleUndo: vi.fn(),
+            handleEnterReshapeMode: vi.fn(),
+            freeShapeCorners: false,
+            setFreeShapeCorners: vi.fn(),
+            handleResetOutlineToBox: vi.fn(),
+            handleUpdateSelectedElement: vi.fn(),
+            dirtyElements: new Set<string>(),
+            handleSaveElementChanges: vi.fn(),
+            handleSetElementVisibility: vi.fn(),
+            handleDeleteElement: vi.fn(),
+            ocrRegions: [region],
+            isRedoingRegionOcr: false,
+            handleRedoRegion,
+            isRedoingRegionTl: false,
+            issues: [],
+            onSelectIssue: vi.fn(),
+            onStepIssue: vi.fn(),
+            handleRegionAction: vi.fn(),
+            handleSaveIssueTranslation: vi.fn(),
+            handleSaveSourceText: vi.fn(),
+            isReviewingRegion: false,
+            mergeMode: false,
+            mergeSelection: [],
+            mergePreview: null,
+            onToggleMergeMode: vi.fn(),
+            onToggleMergeRegion: vi.fn(),
+            onConfirmMerge: vi.fn(),
+            isMerging: false,
+            ...over,
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          } as any)}
+        />,
+      );
+      return handleRedoRegion;
+    };
+
+    const expand = () => {
+      fireEvent.click(screen.getByLabelText("Expand more retry options"));
+    };
+
+    it("stays collapsed, so the common case is still two buttons", () => {
+      renderWithRegion();
+      expect(screen.queryByText("No context")).not.toBeInTheDocument();
+      expect(
+        screen.getByLabelText("Expand more retry options"),
+      ).toBeInTheDocument();
+    });
+
+    it("sends each variant's own pair of flags", () => {
+      const handleRedoRegion = renderWithRegion();
+      expand();
+
+      fireEvent.click(screen.getByText("No context"));
+      expect(handleRedoRegion).toHaveBeenLastCalledWith(region, "translation", {
+        bareContext: true,
+      });
+
+      fireEvent.click(screen.getByText("Fallback model"));
+      expect(handleRedoRegion).toHaveBeenLastCalledWith(region, "translation", {
+        startAtFallback: true,
+      });
+
+      fireEvent.click(screen.getByText("No context + fallback"));
+      expect(handleRedoRegion).toHaveBeenLastCalledWith(region, "translation", {
+        bareContext: true,
+        startAtFallback: true,
+      });
+    });
+
+    it("passes the region from ocrRegions, not the selected element", () => {
+      // The element carries the rendered text; the worker needs the region's source text. Sending
+      // the element would ask the model to translate its own last answer.
+      const handleRedoRegion = renderWithRegion();
+      expand();
+      fireEvent.click(screen.getByText("No context"));
+      const [sent] = handleRedoRegion.mock.calls[0];
+      expect(sent).toBe(region);
+      expect(sent.id).toBe("r1");
+    });
+
+    it("disables the two fallback variants when the chapter has fallbacks off", () => {
+      // The switch is the user's; a retry button must not quietly override it.
+      renderWithRegion({ useFallbackModels: false });
+      expand();
+      expect(
+        screen.getByText("No context").closest("button"),
+      ).not.toBeDisabled();
+      expect(
+        screen.getByText("Fallback model").closest("button"),
+      ).toBeDisabled();
+      expect(
+        screen.getByText("No context + fallback").closest("button"),
+      ).toBeDisabled();
+    });
+
+    it("says why a fallback variant is disabled", () => {
+      renderWithRegion({ useFallbackModels: false });
+      expand();
+      const wrapper = screen
+        .getByText("Fallback model")
+        .closest("span[title]") as HTMLElement;
+      expect(wrapper).toHaveAttribute(
+        "title",
+        "This chapter has Use Fallback Models switched off",
+      );
+    });
+
+    it("disables every variant while a region retry is already running", () => {
+      renderWithRegion({ isRedoingRegionTl: true });
+      expand();
+      for (const label of [
+        "No context",
+        "Fallback model",
+        "No context + fallback",
+      ]) {
+        expect(screen.getByText(label).closest("button")).toBeDisabled();
+      }
+    });
+
+    it("offers nothing for a selection that is not a region", () => {
+      renderWithRegion({ selectedItem: { ...selected, regionId: undefined } });
+      expect(
+        screen.queryByLabelText("Expand more retry options"),
+      ).not.toBeInTheDocument();
+    });
+  });
 });

@@ -3351,6 +3351,8 @@ export interface operations {
         parameters: {
             query: {
                 type: string;
+                bareContext?: boolean;
+                startAtFallback?: boolean;
             };
             header?: never;
             path: {
