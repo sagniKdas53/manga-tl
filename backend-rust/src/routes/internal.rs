@@ -863,6 +863,10 @@ pub async fn translation_callback(
         return internal_error_text("imageId missing or unparsable");
     };
 
+    let page_uuid = payload
+        .get("pageId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
     // Inject the echoed pageId into the first translation entry so the coordinator can
     // resolve the right page (an image may back pages in several chapters).
     let raw_page_id = payload
@@ -898,7 +902,12 @@ pub async fn translation_callback(
         )
         .await
     {
-        Ok(()) => StatusCode::OK.into_response(),
+        Ok(()) => {
+            if let Some(record) = payload.get("refusalAb") {
+                record_refusal_run(&state, &identity, image_id, page_uuid, record).await;
+            }
+            StatusCode::OK.into_response()
+        }
         Err(err) => {
             tracing::error!("Error processing translation callback: {err}");
             coordinator::mark_claimed_callback_failed(&state, &identity.job_id, &err).await;
@@ -1723,6 +1732,84 @@ async fn emit_qa_notification(
         .sse
         .emit_notification_for_image(image_id, kind, title, &message, Some(ctx))
         .await;
+}
+
+/// One row per translation run for the refusal-channel A/B (`translation_refusal_runs`).
+///
+/// Written only for the attempt whose result was applied. The translation handler answers `Ok`
+/// for a stale attempt and for a repeated delivery too, applying nothing, so `Ok` alone does not
+/// say this run counted; the job row does. The first applied record stands -- a repeat of the same
+/// attempt carries the same record anyway.
+///
+/// Never fails the callback: the translations are already applied, and losing a measurement must
+/// not make the worker retry a page.
+async fn record_refusal_run(
+    state: &AppState,
+    identity: &coordinator::CallbackIdentity,
+    image_id: Uuid,
+    page_id: Option<Uuid>,
+    record: &Value,
+) {
+    let Some(fields) = record.as_object() else {
+        return;
+    };
+    let text = |key: &str| {
+        fields
+            .get(key)
+            .and_then(Value::as_str)
+            .map(|value| value.chars().take(255).collect::<String>())
+    };
+    let outcome = |key: &str| {
+        fields
+            .get("outcomes")
+            .and_then(|outcomes| outcomes.get(key))
+            .and_then(Value::as_i64)
+            .and_then(|count| i32::try_from(count).ok())
+            .unwrap_or(0)
+    };
+    let regions = fields
+        .get("regions")
+        .and_then(Value::as_i64)
+        .and_then(|count| i32::try_from(count).ok())
+        .unwrap_or(0);
+    let refusals = fields
+        .get("refusals")
+        .filter(|list| list.is_array())
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+    let job_id = identity.job_id.as_str();
+    let result = sqlx::query(
+        "INSERT INTO translation_refusal_runs (job_id, image_id, page_id, channel, tl_provider, \
+           tl_model, use_fallback_models, response_format, regions, translated, refused, \
+           unreadable, unavailable, rejected, refusals) \
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15 \
+         WHERE EXISTS (SELECT 1 FROM jobs WHERE id = $1 AND callback_applied_at IS NOT NULL \
+                         AND attempt = $16 AND input_generation = $17 AND lease_token = $18) \
+         ON CONFLICT (job_id) DO NOTHING",
+    )
+    .bind(job_id)
+    .bind(image_id)
+    .bind(page_id)
+    .bind(text("channel").unwrap_or_else(|| "off".into()))
+    .bind(text("tlProvider"))
+    .bind(text("tlModel"))
+    .bind(fields.get("useFallbackModels").and_then(Value::as_bool))
+    .bind(text("responseFormat"))
+    .bind(regions)
+    .bind(outcome("translated"))
+    .bind(outcome("refused"))
+    .bind(outcome("unreadable"))
+    .bind(outcome("unavailable"))
+    .bind(outcome("rejected"))
+    .bind(refusals)
+    .bind(identity.attempt)
+    .bind(identity.input_generation)
+    .bind(&identity.lease_token)
+    .execute(&state.pool)
+    .await;
+    if let Err(err) = result {
+        tracing::warn!("Could not record the refusal A/B run for job {job_id}: {err}");
+    }
 }
 
 /// POST /api/internal/ocr-regions/{id}/callback — single-region redo result.
