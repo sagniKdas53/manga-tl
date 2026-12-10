@@ -4258,11 +4258,9 @@ export const Reader: React.FC<ReaderProps> = ({
           };
           if (!data.type || !redoJobTypes.includes(data.type)) return;
           if (data.imageId && data.imageId !== selectedPage?.imageId) return;
-          if (
-            data.status === "COMPLETED" ||
-            data.status === "FAILED" ||
-            data.status === "CANCELLED"
-          ) {
+          // The job table's only terminal states. A redo abandoned some other way (queue
+          // paused, lease never reclaimed) reports nothing, which is what the poll is for.
+          if (data.status === "COMPLETED" || data.status === "FAILED") {
             void finish("done");
           }
         } catch (parseErr) {
