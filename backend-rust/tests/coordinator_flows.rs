@@ -2403,3 +2403,227 @@ async fn a_page_where_every_region_was_refused_still_reports_a_reason_for_each()
         );
     }
 }
+
+/// With region crops on and `qaSkipUncroppable` set, a region the worker could not crop is left
+/// out of vision QA instead of the whole page being sent. The callback says so (`qaSkipped`), the
+/// rest of the page is judged as usual, and the skipped region is flagged for a person -- never
+/// silently passed.
+#[tokio::test]
+async fn a_region_vision_qa_skipped_is_flagged_for_review_and_the_rest_is_judged() {
+    let Some((pool, _redis, state)) = app().await else {
+        panic!("coordinator_flows requires SPRING_DATASOURCE_URL and REDIS_TEST_ADDR");
+    };
+    let (_series_id, _chapter_id, page_id, image_id) =
+        seed_pipeline(&pool, Some("ja"), Some("en")).await;
+    let layer_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO layers (id, type, target_language, visible, z_order, metadata_json, page_id, created_at) \
+         VALUES ($1,'translation','en',TRUE,0,$2,$3,now())",
+    )
+    .bind(layer_id)
+    .bind(serde_json::json!({"layer_name": "Translation"}))
+    .bind(page_id)
+    .execute(&pool)
+    .await
+    .expect("translation layer");
+    let mut regions = Vec::new();
+    for (i, text) in [(0, "judged"), (1, "not cropped")] {
+        let region: Uuid = sqlx::query_scalar(
+            "INSERT INTO ocr_regions (id, text, translated_text, detected_language, bbox_x, bbox_y, bbox_w, bbox_h, page_id) \
+             VALUES (uuid_generate_v4(),'src',$2,'ja',10,20,100,50,$1) RETURNING id",
+        )
+        .bind(page_id)
+        .bind(text)
+        .fetch_one(&pool)
+        .await
+        .expect("region");
+        sqlx::query(
+            "INSERT INTO layer_elements (id, text, x, y, max_width, max_height, visible, layer_id, region_id) \
+             VALUES (uuid_generate_v4(),$1,10,$2,100,50,TRUE,$3,$4)",
+        )
+        .bind(text)
+        .bind(20 + i * 60)
+        .bind(layer_id)
+        .bind(region)
+        .execute(&pool)
+        .await
+        .expect("element");
+        regions.push(region);
+    }
+    let (judged, skipped) = (regions[0], regions[1]);
+    let results = vec![serde_json::json!({
+        "regionId": judged.to_string(), "qaStatus": "passed", "qaScore": 0.9,
+    })];
+
+    let (job, identity) = seed_stage_job(&pool, "qa", image_id, Some(page_id)).await;
+    let mut accounting = bind_qa(&pool, &job, image_id, page_id, &[judged]).await;
+    accounting["qaSkipped"] = serde_json::json!([
+        {"regionId": skipped.to_string(), "reason": "its box lies outside the page"}
+    ]);
+    let outcome = manga_backend::jobs::coordinator::CALLBACK_IDENTITY
+        .scope(
+            identity,
+            manga_backend::jobs::coordinator::handle_qa_callback(
+                &state,
+                Some(&job),
+                image_id,
+                Some(page_id),
+                &results,
+                None,
+                &accounting,
+            ),
+        )
+        .await
+        .expect("qa callback");
+    assert_ne!(
+        outcome, "QA_INCOMPLETE",
+        "a reported skip is accounted for, not a gap"
+    );
+
+    let status_of = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (Option<String>, Option<String>)>(
+                "SELECT qa_status, qa_feedback FROM ocr_regions WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .expect("region row")
+        }
+    };
+    let (status, _) = status_of(judged).await;
+    assert_eq!(
+        status.as_deref(),
+        Some("passed"),
+        "the rest of the page is judged"
+    );
+    let (status, feedback) = status_of(skipped).await;
+    assert_eq!(
+        status.as_deref(),
+        Some("manual_review"),
+        "skipped means a person looks"
+    );
+    assert!(
+        feedback
+            .as_deref()
+            .unwrap_or_default()
+            .contains("outside the page"),
+        "the review says why: {feedback:?}"
+    );
+}
+
+/// A skip report may only name regions on the page being judged.
+#[tokio::test]
+async fn a_skip_report_naming_another_page_is_rejected() {
+    let Some((pool, _redis, state)) = app().await else {
+        panic!("coordinator_flows requires SPRING_DATASOURCE_URL and REDIS_TEST_ADDR");
+    };
+    let (_series_id, _chapter_id, page_id, image_id) =
+        seed_pipeline(&pool, Some("ja"), Some("en")).await;
+    let (_other_series, _other_chapter, other_page, _other_image) =
+        seed_pipeline(&pool, Some("ja"), Some("en")).await;
+    let elsewhere = insert_region(&pool, other_page, 1, None).await;
+
+    let (job, identity) = seed_stage_job(&pool, "qa", image_id, Some(page_id)).await;
+    let mut accounting = bind_qa(&pool, &job, image_id, page_id, &[]).await;
+    accounting["qaSkipped"] =
+        serde_json::json!([{"regionId": elsewhere.to_string(), "reason": "no box"}]);
+    let outcome = manga_backend::jobs::coordinator::CALLBACK_IDENTITY
+        .scope(
+            identity,
+            manga_backend::jobs::coordinator::handle_qa_callback(
+                &state,
+                Some(&job),
+                image_id,
+                Some(page_id),
+                &[],
+                None,
+                &accounting,
+            ),
+        )
+        .await
+        .expect("qa callback");
+    assert_eq!(outcome, "QA_INCOMPLETE");
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT qa_status FROM ocr_regions WHERE id = $1")
+            .bind(elsewhere)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_ne!(
+        status.as_deref(),
+        Some("manual_review"),
+        "a region on another page is left alone"
+    );
+}
+
+/// The model's stated reason outlives an attempt that states none -- the refusal fields switched
+/// off between attempts, say -- and is cleared only when the region is translated.
+#[tokio::test]
+async fn a_stated_refusal_reason_survives_a_later_attempt_without_one() {
+    let Some((pool, _redis, state)) = app().await else {
+        return;
+    };
+    let (_series_id, _, page_id, image_id) = seed_pipeline(&pool, Some("ja"), Some("en")).await;
+    let region = insert_region(&pool, page_id, 1, None).await;
+    let run = |translation: serde_json::Value| {
+        let (pool, state) = (pool.clone(), state.clone());
+        async move {
+            let (job, identity) =
+                seed_stage_job(&pool, "translation", image_id, Some(page_id)).await;
+            manga_backend::jobs::coordinator::CALLBACK_IDENTITY
+                .scope(
+                    identity,
+                    manga_backend::jobs::coordinator::handle_translation_callback(
+                        &state,
+                        Some(&job),
+                        image_id,
+                        &[translation],
+                        None,
+                    ),
+                )
+                .await
+                .expect("translation callback");
+            sqlx::query_as::<_, (Option<String>, Option<String>)>(
+                "SELECT translation_failure_reason, translation_refusal_detail \
+                 FROM ocr_regions WHERE id = $1",
+            )
+            .bind(region)
+            .fetch_one(&pool)
+            .await
+            .expect("region row")
+        }
+    };
+
+    let stated = run(serde_json::json!({
+        "regionId": region, "pageId": page_id, "translatedText": null, "translationFailed": true,
+        "failureReason": "refused", "refusalDetail": "the model's own words",
+    }))
+    .await;
+    assert_eq!(
+        stated,
+        (Some("refused".into()), Some("the model's own words".into()))
+    );
+
+    let unstated = run(serde_json::json!({
+        "regionId": region, "pageId": page_id, "translatedText": null, "translationFailed": true,
+        "failureReason": "refused",
+    }))
+    .await;
+    assert_eq!(
+        unstated.1.as_deref(),
+        Some("the model's own words"),
+        "an attempt that states no reason keeps the last one stated"
+    );
+
+    let translated = run(serde_json::json!({
+        "regionId": region, "pageId": page_id, "translatedText": "Hello",
+    }))
+    .await;
+    assert_eq!(
+        translated,
+        (None, None),
+        "translated: nothing left to explain"
+    );
+}

@@ -11,9 +11,11 @@
 -- without complaint. These two columns are the one exception, and only because a person needs to
 -- be told what happened:
 --
---   * They describe the LAST attempt and nothing more. Nothing may read them to decide routing,
---     to skip a region, or to choose a model.
---   * They are cleared the moment an attempt produces text, so a successful redo cannot leave a
+--   * Nothing may read them to decide routing, to skip a region, or to choose a model.
+--   * `translation_failure_reason` describes the last attempt. `translation_refusal_detail` keeps
+--     the model's last stated reason: a later attempt that fails without stating one leaves it in
+--     place (amended 2026-12-10, so a reason survives the refusal fields being switched off).
+--   * Both are cleared the moment an attempt produces text, so a successful redo cannot leave a
 --     stale "the model refused" behind it.
 --   * `translation_failure_reason` is the machine word: refused, unreadable, unavailable,
 --     rejected. `translation_refusal_detail` is the model's own reason when it gave one, capped,

@@ -158,8 +158,8 @@ describe("SettingsModal", () => {
     });
 
     expect(screen.getByText("System Settings")).toBeInTheDocument();
-    // 13 comboboxes: Global OCR Provider, Global OCR Model, Angle Tilted Text, Global TL Provider, Global TL Model, Global QA Provider, QA Mode, Global QA LLM Model, Global QA VLM Model, Cleanup Mode, Erase Text Outlines, OpenRouter Routing Strategy, Use Fallback Models
-    expect(screen.getAllByRole("combobox")).toHaveLength(13);
+    // 16 comboboxes: Global OCR Provider, Global OCR Model, Angle Tilted Text, Global TL Provider, Global TL Model, Ask Models to Flag Refusals, Global QA Provider, QA Mode, Global QA LLM Model, Global QA VLM Model, Vision QA Shows, Region That Can't Be Cropped, Cleanup Mode, Erase Text Outlines, OpenRouter Routing Strategy, Use Fallback Models
+    expect(screen.getAllByRole("combobox")).toHaveLength(16);
   });
 
   it(
@@ -239,7 +239,9 @@ describe("SettingsModal", () => {
 
     const selects = screen.getAllByRole("combobox");
     // 0=OCR Provider, 1=OCR Model, 2=Angle Tilted Text, 3=TL Provider, 4=TL Model,
-    // 5=QA Provider, 6=QA Mode, 7=QA LLM Model, 8=QA VLM Model, 9=Routing Strategy, 10=Use Fallback Models
+    // 5=Ask Models to Flag Refusals, 6=QA Provider, 7=QA Mode, 8=QA LLM Model, 9=QA VLM Model,
+    // 10=Vision QA Shows, 11=Region That Can't Be Cropped, then Cleanup, Erase Text Outlines,
+    // Routing Strategy and Use Fallback Models
     const change = (idx: number, option: string) => {
       fireEvent.mouseDown(selects[idx]);
       fireEvent.click(
@@ -255,9 +257,9 @@ describe("SettingsModal", () => {
     // OCR Model is disabled when provider is local — skip and change TL/QA instead
     change(3, "openai");
     change(4, "meta-llama/llama-3-8b-instruct:free");
-    change(5, "gemini");
-    change(7, "deepseek/deepseek-v4-flash");
-    change(8, "qwen/qwen3-vl-8b-instruct");
+    change(6, "gemini");
+    change(8, "deepseek/deepseek-v4-flash");
+    change(9, "qwen/qwen3-vl-8b-instruct");
 
     const saveButton = screen.getByRole("button", { name: /save settings/i });
     fireEvent.click(saveButton);
@@ -418,4 +420,81 @@ describe("SettingsModal", () => {
       expect(body.textBoxPaddingMinPx).toBe(3);
     },
   );
+
+  it("offers the refusal and crop switches, off unless the backend says otherwise", async () => {
+    (safeFetch as Mock).mockResolvedValue({
+      ok: true,
+      json: async () => mockSettings,
+    });
+    render(
+      <SettingsModal
+        isOpen={true}
+        onClose={mockOnClose}
+        token="mock-token"
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("Loading settings...")).toBeNull();
+    });
+
+    // A backend that predates these switches sends none of them: they read as off.
+    expect(
+      screen.getByRole("combobox", { name: "Ask Models to Flag Refusals" }),
+    ).toHaveTextContent("Disabled");
+    expect(
+      screen.getByRole("combobox", { name: "Vision QA Shows" }),
+    ).toHaveTextContent("The Whole Page");
+    // Skipping only means something with crops on.
+    expect(
+      screen.getByRole("combobox", { name: "Region That Can't Be Cropped" }),
+    ).toHaveAttribute("aria-disabled", "true");
+
+    // Global only: they sit with the other global settings, under Translation and QA.
+    const order = Array.from(
+      document.querySelectorAll("label, .MuiTypography-overline"),
+    ).map((el) => el.textContent);
+    const at = (text: string) => order.indexOf(text);
+    expect(at("Ask Models to Flag Refusals")).toBeGreaterThan(
+      at("Translation"),
+    );
+    expect(at("Ask Models to Flag Refusals")).toBeLessThan(
+      at("Quality Assurance"),
+    );
+    expect(at("Vision QA Shows")).toBeGreaterThan(at("Quality Assurance"));
+  });
+
+  it("saves the switches it shows", async () => {
+    (safeFetch as Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        ...mockSettings,
+        refusalFields: true,
+        qaVisionCrops: true,
+        qaSkipUncroppable: false,
+      }),
+    });
+    render(
+      <SettingsModal
+        isOpen={true}
+        onClose={mockOnClose}
+        token="mock-token"
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("Loading settings...")).toBeNull();
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Region That Can't Be Cropped" }),
+    ).not.toHaveAttribute("aria-disabled", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
+    await waitFor(() => expect(mockOnClose).toHaveBeenCalled());
+    const put = (safeFetch as Mock).mock.calls.find(
+      ([url, init]) => url === "/api/settings" && init?.method === "PUT",
+    );
+    const body = JSON.parse(put![1].body);
+    expect(body.refusalFields).toBe(true);
+    expect(body.qaVisionCrops).toBe(true);
+    expect(body.qaSkipUncroppable).toBe(false);
+  });
 });

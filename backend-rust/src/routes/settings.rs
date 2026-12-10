@@ -81,6 +81,18 @@ pub struct SystemSettingsDto {
     /// override it. `None` on a PUT leaves it as it is.
     #[serde(default)]
     pub cleanupHaloGrow: Option<bool>,
+    /// Translation asks the model for `refused` + `refusalReason` on every region. Global only,
+    /// off by default. `None` on a PUT leaves it as it is.
+    #[serde(default)]
+    pub refusalFields: Option<bool>,
+    /// Vision QA judges a sheet of region crops instead of the whole page. Global only, off by
+    /// default.
+    #[serde(default)]
+    pub qaVisionCrops: Option<bool>,
+    /// With crops on, leave a region that cannot be cropped out of vision QA (flagged for review)
+    /// instead of sending the whole page. Global only, off by default.
+    #[serde(default)]
+    pub qaSkipUncroppable: Option<bool>,
     /// Model IDs typed in rather than picked from the catalog. Read-only here: a PUT of the whole
     /// settings object ignores it, and `PUT /api/settings/custom-models` replaces the list.
     #[serde(default)]
@@ -149,6 +161,9 @@ async fn build_dto(state: &AppState) -> SystemSettingsDto {
         ocrMergeThreshold: Some(global.ocr_merge_threshold),
         ocrTextAngle: Some(global.ocr_text_angle),
         cleanupHaloGrow: Some(global.cleanup_halo_grow),
+        refusalFields: Some(global.refusal_fields),
+        qaVisionCrops: Some(global.qa_vision_crops),
+        qaSkipUncroppable: Some(global.qa_skip_uncroppable),
         customModels: Some(state.providers.custom_models()),
     }
 }
@@ -247,6 +262,16 @@ async fn save_dto_settings(
             if enabled { "true" } else { "false" },
         )
         .await?;
+    }
+    // These three apply to jobs queued from now on: each job carries the value it was queued with.
+    for (key, value) in [
+        ("refusalFields", dto.refusalFields),
+        ("qaVisionCrops", dto.qaVisionCrops),
+        ("qaSkipUncroppable", dto.qaSkipUncroppable),
+    ] {
+        if let Some(enabled) = value {
+            save_setting(pool, key, if enabled { "true" } else { "false" }).await?;
+        }
     }
     Ok(())
 }

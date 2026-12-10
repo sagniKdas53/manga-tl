@@ -249,11 +249,13 @@ pub struct OcrRegion {
     pub translation_failed: Option<bool>,
     /// Why the last translation attempt produced nothing: refused, unreadable, unavailable or
     /// rejected. The Reader needs it to say the *model* declined rather than letting the user
-    /// suspect the app or the provider. Describes the last attempt only, is cleared as soon as an
+    /// suspect the app or the provider. Describes the last attempt, is cleared as soon as an
     /// attempt produces text, and is never read to decide routing.
     pub translation_failure_reason: Option<String>,
-    /// The model's own reason when it gave one. Shown as the model's claim, not as a finding
-    /// about the artwork -- a refusal is often the model overstepping, not the page.
+    /// The model's last stated reason for declining. Kept across later attempts that fail without
+    /// stating one (the refusal fields switched off, say), cleared when an attempt produces text.
+    /// Shown as the model's claim, not as a finding about the artwork -- a refusal is often the
+    /// model overstepping, not the page.
     pub translation_refusal_detail: Option<String>,
     pub translation_score: Option<f64>,
     pub page_id: Uuid,

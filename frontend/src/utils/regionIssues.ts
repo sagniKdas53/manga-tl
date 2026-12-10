@@ -127,7 +127,7 @@ export function regionIssue(
           "the model's own decision, not a fault in the app or the provider — and not a verdict " +
           "on the artwork: another model often translates the same page without comment. Retry " +
           "on a fallback model, or translate it yourself." +
-          (claim ? ` The model's stated reason: “${claim}”` : ""),
+          (claim ? ` The model's last stated reason: “${claim}”` : ""),
         actions: NO_TEXT_ACTIONS,
       };
     }

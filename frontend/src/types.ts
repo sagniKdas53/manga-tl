@@ -164,11 +164,15 @@ export interface OcrRegion {
    * not make out the source, so the fix is re-OCR. "unavailable" means a timeout or a provider
    * error, so the fix is to try again.
    *
-   * Describes the last attempt only, and the backend clears it as soon as an attempt produces
-   * text. Never use it to decide whether to offer a retry.
+   * Describes the last attempt, and the backend clears it as soon as an attempt produces text.
+   * Never use it to decide whether to offer a retry.
    */
-  translationFailureReason?: "refused" | "unreadable" | "unavailable" | "rejected" | null;
-  /** The model's own stated reason, when it gave one. Show it as the model's claim. */
+  translationFailureReason?:
+    "refused" | "unreadable" | "unavailable" | "rejected" | null;
+  /**
+   * The model's last stated reason for declining. It can come from an earlier attempt than the
+   * last one -- it is kept until the region is translated -- so show it as the model's claim.
+   */
   translationRefusalDetail?: string | null;
   regionType?: string | null;
   qaScore?: number | null;
@@ -340,6 +344,12 @@ export interface SystemSettingsDto {
   ocrTextAngle?: boolean;
   /** Cleanup erases the outline or glow round lettering on art (default on). */
   cleanupHaloGrow?: boolean;
+  /** Translation asks the model for `refused` + `refusalReason` on every line. Global, off by default. */
+  refusalFields?: boolean;
+  /** Vision QA judges a sheet of region crops instead of the whole page. Global, off by default. */
+  qaVisionCrops?: boolean;
+  /** With crops on, a region that can't be cropped is skipped and flagged for review. */
+  qaSkipUncroppable?: boolean;
   /** Model IDs typed in rather than picked; replaced via PUT /api/settings/custom-models. */
   customModels?: CustomModel[];
 }

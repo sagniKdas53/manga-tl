@@ -351,18 +351,10 @@ services:
       - QA_LLM_MODEL_LIST=${QA_LLM_MODEL_LIST:-}
       - QA_VLM_MODEL_LIST=${QA_VLM_MODEL_LIST:-}
       - QA_VLM_FALLBACK_MODELS=${QA_VLM_FALLBACK_MODELS:-}
-      # Send vision QA a sheet of per-region crop pairs instead of the whole page beside the
-      # whole render. The page composite is the only transmission in the pipeline that carries a
-      # complete plate, so it is the one most likely to be declined. Off until the two refusal
-      # rates have been measured against each other.
-      - QA_VLM_TILED=${QA_VLM_TILED:-false}
+      # Vision-QA region crops and the refusal fields are switched in Settings (global), not
+      # here: each job carries the values it was queued with. This is only the context, in
+      # pixels, kept around each region when crops are on.
       - QA_VLM_TILE_MARGIN=${QA_VLM_TILE_MARGIN:-24}
-      # Let a model declare a refusal in a field instead of writing one into the translation,
-      # where it is typeset onto the page. An experiment: offering the channel could invite its
-      # use, so structured and prose refusals are counted apart to answer that from data.
-      # off | optional | required ("true" means optional). Each translation run is recorded in
-      # translation_refusal_runs with the arm in force; compare off with required.
-      - TL_STRUCTURED_REFUSAL=${TL_STRUCTURED_REFUSAL:-off}
       - TL_FALLBACK_MODEL=${TL_FALLBACK_MODEL:-}
       # OpenRouter hosts to skip (2026-10-06: fp4 builds, Relace, OpenInference and Wafer ignored the
       # reasoning budget or crawled). Unset keeps these; set one empty to turn that filter off.

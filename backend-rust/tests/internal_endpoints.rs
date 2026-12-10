@@ -1045,6 +1045,10 @@ async fn full_pipeline_walks_every_stage() {
         .expect("qa queued");
     let qa_payload: serde_json::Value = serde_json::from_str(&qa_raw).unwrap();
     assert_eq!(qa_payload["qaPass"], 1);
+    // The QA a render queues -- the path real pages take -- carries the global crop switches, so
+    // the worker never has to guess them. Off until switched on.
+    assert_eq!(qa_payload["qaVisionCrops"], false, "{qa_payload}");
+    assert_eq!(qa_payload["qaSkipUncroppable"], false, "{qa_payload}");
     // QA is bound to the ledger's immutable copy of exactly these bytes, not the staging key.
     assert_eq!(qa_payload["renderArtifact"]["sha256"], rendered_sha);
     assert_eq!(qa_payload["renderArtifact"]["byteLength"], rendered.len());

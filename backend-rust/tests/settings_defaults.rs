@@ -15,7 +15,7 @@ use manga_backend::state::AppState;
 use uuid::Uuid;
 
 const CATALOG_KEY: &str = "system:providers:config";
-const KEYS: [&str; 8] = [
+const KEYS: [&str; 9] = [
     "ocrProvider",
     "ocrModel",
     "tlProvider",
@@ -24,6 +24,7 @@ const KEYS: [&str; 8] = [
     "qaLlmModel",
     "qaVlmModel",
     "qaMode",
+    "refusalFields",
 ];
 /// The default is deliberately not the first model listed.
 const CATALOG: &str = r#"{"version":1,"providers":{
@@ -244,6 +245,33 @@ async fn an_unset_model_takes_the_catalog_default_and_reaches_the_queued_job() {
     assert_eq!(
         job["qaMode"], "vlm",
         "auto QA runs instead of being skipped: {job}"
+    );
+    assert_eq!(job["refusalFields"], false, "off by default: {job}");
+
+    // Switched on in Settings, the next job queued carries it.
+    save(&pool, "refusalFields", "true").await;
+    manga_backend::jobs::coordinator::enqueue_job_with_ledger(
+        &state,
+        "translation",
+        image_id,
+        Some(page_id),
+        Some(chapter_id),
+        "normal",
+        |_| {},
+        None,
+    )
+    .await;
+    let flags: Vec<String> = sqlx::query_scalar(
+        "SELECT payload::jsonb ->> 'refusalFields' FROM jobs WHERE image_id = $1 ORDER BY created_at",
+    )
+    .bind(image_id)
+    .fetch_all(&pool)
+    .await
+    .expect("queued jobs");
+    assert_eq!(
+        flags,
+        ["false", "true"],
+        "each job keeps the value it was queued with"
     );
 
     sqlx::query("DELETE FROM jobs WHERE image_id = $1")

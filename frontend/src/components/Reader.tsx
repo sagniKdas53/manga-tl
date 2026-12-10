@@ -4250,7 +4250,9 @@ export const Reader: React.FC<ReaderProps> = ({
                     "model's own decision — not a fault in the app or the provider, and not a " +
                     "verdict on the page: another model often translates it without comment. " +
                     "Try a different model, or translate it yourself." +
-                    (claim ? ` The model's stated reason: “${claim}”` : ""),
+                    (claim
+                      ? ` The model's last stated reason: “${claim}”`
+                      : ""),
                   "warning",
                 );
               } else if (why === "unreadable") {

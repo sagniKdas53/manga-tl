@@ -152,6 +152,27 @@ pub enum QaRejection {
     Incomplete(Vec<String>),
 }
 
+/// Regions the worker deliberately left out of vision QA (`qaSkipped`: `[{regionId, reason}]`),
+/// because crops were on, the region could not be cropped, and `qaSkipUncroppable` said to leave
+/// it out rather than send the whole page. Entries without a region id are dropped here and
+/// reported by [`qa_coverage_problems`].
+pub fn qa_skipped(accounting: &Value) -> Vec<(String, String)> {
+    accounting
+        .get("qaSkipped")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry.get("regionId").and_then(Value::as_str)?;
+            let reason = entry
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("could not be cropped");
+            Some((id.to_owned(), reason.chars().take(200).collect()))
+        })
+        .collect()
+}
+
 /// Checks the verdict set against the stated targets and the worker's raw-response integrity
 /// report. Pure, so every rejection rule is unit-tested without a database.
 pub fn qa_coverage_problems(
@@ -181,10 +202,33 @@ pub fn qa_coverage_problems(
         ),
         None => problems.push("QA callback carries no response-integrity report".into()),
     }
+    // A skipped region was accounted for, not forgotten: it is flagged for review instead of
+    // judged. It may not also be a target -- then it would be judged and skipped at once.
+    let skipped_entries = accounting
+        .get("qaSkipped")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let skipped: std::collections::BTreeSet<String> = qa_skipped(accounting)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    if skipped.len() != skipped_entries {
+        problems.push("malformed or duplicate skipped region".into());
+    }
+    for id in &skipped {
+        if Uuid::parse_str(id).is_err() {
+            problems.push(format!("malformed skipped region {id}"));
+        }
+        if targets.contains(id) {
+            problems.push(format!("region {id} is both judged and skipped"));
+        }
+    }
     for missing in displayed_region_ids.difference(&targets) {
-        problems.push(format!(
-            "displayed region {missing} was not submitted to QA"
-        ));
+        if !skipped.contains(missing) {
+            problems.push(format!(
+                "displayed region {missing} was not submitted to QA"
+            ));
+        }
     }
     let mut judged = std::collections::BTreeSet::new();
     for result in results {
@@ -318,7 +362,27 @@ pub async fn check_qa_callback(
         return Ok(Some(QaRejection::Stale(reason)));
     }
     let displayed = displayed_translation_regions(state, page.id).await?;
-    let problems = qa_coverage_problems(results, accounting, &displayed);
+    let mut problems = qa_coverage_problems(results, accounting, &displayed);
+    // A skipped region must be one of this page's own: a worker bug must not be able to flag
+    // regions elsewhere for review.
+    let skipped = qa_skipped(accounting);
+    if !skipped.is_empty() {
+        let on_page: std::collections::BTreeSet<String> =
+            sqlx::query_scalar::<_, String>("SELECT id::text FROM ocr_regions WHERE page_id = $1")
+                .bind(page.id)
+                .fetch_all(&state.pool)
+                .await
+                .map_err(|err| err.to_string())?
+                .into_iter()
+                .collect();
+        for (id, _) in &skipped {
+            if !on_page.contains(id) {
+                problems.push(format!("skipped region {id} is not on this page"));
+            }
+        }
+        problems.sort();
+        problems.dedup();
+    }
     Ok((!problems.is_empty()).then_some(QaRejection::Incomplete(problems)))
 }
 
@@ -897,6 +961,14 @@ pub async fn enqueue_job_with_ledger(
                     "qaVLM",
                 );
                 job.insert("qaVlmModel".into(), json!(resolved_qa_vlm.clone()));
+                // Global only, read at queue time: a job keeps the value it was queued with, so
+                // flipping a switch never changes a job already in flight.
+                job.insert("refusalFields".into(), json!(settings.refusal_fields));
+                job.insert("qaVisionCrops".into(), json!(settings.qa_vision_crops));
+                job.insert(
+                    "qaSkipUncroppable".into(),
+                    json!(settings.qa_skip_uncroppable),
+                );
 
                 let mut resolved_qa_mode = resolve_model(
                     chapter.qa_mode.as_deref(),
@@ -3167,7 +3239,9 @@ pub async fn handle_translation_callback(
     // for any of it. That is precisely the ambiguity these columns exist to remove, so the
     // all-refused page was the one case that still could not say what happened.
     //
-    // Describes the last attempt only, and is cleared the moment an attempt produces text.
+    // The reason word describes the last attempt. The model's stated reason is kept until an
+    // attempt produces text: a later attempt that fails without stating one -- with the refusal
+    // fields switched off, say -- leaves the last stated reason in place rather than erasing it.
     for t in translations {
         let Some(region_id) = t
             .get("regionId")
@@ -3196,7 +3270,8 @@ pub async fn handle_translation_callback(
         if let Err(err) = sqlx::query(
             "UPDATE ocr_regions SET \
                translation_failure_reason = CASE WHEN $2 THEN NULL ELSE $3 END, \
-               translation_refusal_detail = CASE WHEN $2 THEN NULL ELSE $4 END \
+               translation_refusal_detail = CASE WHEN $2 THEN NULL \
+                                            ELSE COALESCE($4, translation_refusal_detail) END \
              WHERE id = $1",
         )
         .bind(region_id)
@@ -5494,6 +5569,44 @@ pub async fn handle_qa_callback(
         }
     }
 
+    // Regions vision QA was not shown: crops were on, the region could not be cropped, and the
+    // owner chose to leave such regions out rather than send the whole page. Each is flagged for
+    // review with the reason, so the page reads "needs review" rather than "passed". Unlike the
+    // uncertain regions below this does not halt the pipeline: the rest of the page was judged,
+    // and a failed region there should still be re-translated. An uncertain region keeps its
+    // status -- that decides whether it is shown -- and only gets the note.
+    let skipped_regions = qa_skipped(accounting);
+    if let Some(page) = &qa_page {
+        for (region_id, reason) in &skipped_regions {
+            let Ok(region_uuid) = Uuid::parse_str(region_id) else {
+                continue;
+            };
+            let feedback = format!("Not checked by vision QA: {reason}");
+            let flagged: Option<String> = sqlx::query_scalar(
+                "UPDATE ocr_regions SET \
+                   qa_status = CASE WHEN COALESCE(qa_status, '') IN ('cleanup_review', 'rejected') \
+                                    THEN qa_status ELSE 'manual_review' END, \
+                   qa_feedback = $3 \
+                 WHERE id = $1 AND page_id = $2 RETURNING qa_status",
+            )
+            .bind(region_uuid)
+            .bind(page.id)
+            .bind(&feedback)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            if flagged.as_deref() == Some("manual_review") {
+                stats[0] += 1;
+                stats[4] += 1;
+                failed_regions_list.push(json!({
+                    "regionId": region_id,
+                    "qaStatus": "manual_review",
+                    "qaFeedback": feedback,
+                }));
+            }
+        }
+    }
+
     // These regions were intentionally omitted from translation and therefore are absent from
     // the QA request's expected visible-element set.  Count them here so QA cannot call the
     // surviving subset a pass.  The marker is reset only by a later successful/excluded cleanup
@@ -6446,6 +6559,66 @@ mod qa_coverage_tests {
     }
     fn verdict(region: &str, status: &str) -> Value {
         json!({"regionId": region, "qaStatus": status})
+    }
+
+    fn skipping(targets: &[&String], skipped: &[&String]) -> Value {
+        let mut acc = accounting(targets, true);
+        acc["qaSkipped"] = json!(
+            skipped
+                .iter()
+                .map(|id| json!({"regionId": id, "reason": "the region has no box"}))
+                .collect::<Vec<_>>()
+        );
+        acc
+    }
+
+    #[test]
+    fn a_skipped_region_counts_as_accounted_for() {
+        let (a, b) = (id(), id());
+        let shown: BTreeSet<String> = [a.clone(), b.clone()].into();
+        let results = [verdict(&a, "passed")];
+        assert!(qa_coverage_problems(&results, &skipping(&[&a], &[&b]), &shown).is_empty());
+        // Without the skip report the same callback is a gap, as before.
+        let problems = qa_coverage_problems(&results, &accounting(&[&a], true), &shown);
+        assert_eq!(
+            problems,
+            vec![format!("displayed region {b} was not submitted to QA")]
+        );
+    }
+
+    #[test]
+    fn a_skipped_region_cannot_also_be_judged() {
+        let a = id();
+        let shown: BTreeSet<String> = [a.clone()].into();
+        let problems =
+            qa_coverage_problems(&[verdict(&a, "passed")], &skipping(&[&a], &[&a]), &shown);
+        assert!(
+            problems.contains(&format!("region {a} is both judged and skipped")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_verdict_for_a_skipped_region_is_foreign() {
+        let (a, b) = (id(), id());
+        let shown: BTreeSet<String> = [a.clone(), b.clone()].into();
+        let results = [verdict(&a, "passed"), verdict(&b, "failed")];
+        let problems = qa_coverage_problems(&results, &skipping(&[&a], &[&b]), &shown);
+        assert!(
+            problems.contains(&format!("verdict for foreign region {b}")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_malformed_skip_report_is_rejected() {
+        let a = id();
+        let shown: BTreeSet<String> = [a.clone()].into();
+        let mut acc = accounting(&[&a], true);
+        acc["qaSkipped"] = json!([{"reason": "no id"}]);
+        assert!(!qa_coverage_problems(&[verdict(&a, "passed")], &acc, &shown).is_empty());
+        acc["qaSkipped"] = json!([{"regionId": "not-a-uuid"}]);
+        assert!(!qa_coverage_problems(&[verdict(&a, "passed")], &acc, &shown).is_empty());
     }
 
     #[test]

@@ -439,3 +439,48 @@ async fn a_refused_region_redo_records_why_and_a_later_success_clears_it() {
 
     cleanup(&pool, seeded.series_id).await;
 }
+
+/// A redo that fails without stating a reason keeps the reason an earlier redo stated.
+#[tokio::test]
+async fn a_redo_without_a_stated_reason_keeps_the_last_one() {
+    let Some((app, pool)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL not set");
+        return;
+    };
+    let seeded = seed(&pool, None).await;
+    let first = post_callback(
+        app.clone(),
+        &seeded,
+        serde_json::json!({
+            "jobId": seeded.job_id, "redoType": "translation", "translationFailed": true,
+            "failureReason": "refused", "refusalDetail": "the model's own words",
+        }),
+    )
+    .await;
+    assert_eq!(first, StatusCode::OK);
+
+    let second_job = Seeded {
+        job_id: Uuid::new_v4().to_string(),
+        ..seeded
+    };
+    reseed_job(&pool, &second_job).await;
+    let second = post_callback(
+        app,
+        &second_job,
+        serde_json::json!({
+            "jobId": second_job.job_id, "redoType": "translation", "translationFailed": true,
+            "failureReason": "refused",
+        }),
+    )
+    .await;
+    assert_eq!(second, StatusCode::OK);
+
+    let detail: Option<String> =
+        sqlx::query_scalar("SELECT translation_refusal_detail FROM ocr_regions WHERE id = $1")
+            .bind(seeded.region_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(detail.as_deref(), Some("the model's own words"));
+    cleanup(&pool, seeded.series_id).await;
+}

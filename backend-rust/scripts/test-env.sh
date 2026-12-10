@@ -51,6 +51,11 @@ cmd_up() {
   fi
   apply_schema manga_library
   apply_schema manga_library_jobs_e2e
+  # The schema is rebuilt on every run, so the queues must start empty too: a job id left in a
+  # queue by an earlier run names a row that no longer exists, and a test that pops it fails for
+  # a reason that has nothing to do with the code under test. This is the throwaway valkey
+  # (manga-test-redis, :56390), never the serving one.
+  $COMPOSE exec -T redis valkey-cli FLUSHALL >/dev/null
   echo "mangatest ready: db :${DB_PORT} · valkey :${REDIS_PORT} · s3 :${MINIO_PORT}"
 }
 

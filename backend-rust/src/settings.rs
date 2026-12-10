@@ -99,6 +99,15 @@ pub struct GlobalSettings {
     /// Cleanup erases the outline or glow round lettering on art (`cleanupHaloGrow`, default on,
     /// as the worker's CLEANUP_HALO_GROW).
     pub cleanup_halo_grow: bool,
+    /// Translation asks the model to declare a refusal in `refused` + `refusalReason` on every
+    /// region (`refusalFields`, default off). Global only; the worker reads it from each job.
+    pub refusal_fields: bool,
+    /// Vision QA sees a sheet of region crops instead of the whole page (`qaVisionCrops`, default
+    /// off). Global only.
+    pub qa_vision_crops: bool,
+    /// With crops on, a region that cannot be cropped is left out of vision QA and flagged for
+    /// review, instead of the whole page being sent (`qaSkipUncroppable`, default off).
+    pub qa_skip_uncroppable: bool,
     /// ProviderConfigCache.getDefaultModel("local","ocr") once Phase 3 lands; until then
     /// only the PADDLEOCR_REC_MODEL fallback path exists (documented deviation).
     pub local_ocr_model: String,
@@ -337,6 +346,12 @@ pub async fn load_global_settings(
         ),
         ocr_text_angle: setting_value(pool, "ocrTextAngle", "true").await.trim() != "false",
         cleanup_halo_grow: setting_value(pool, "cleanupHaloGrow", "true").await.trim() != "false",
+        refusal_fields: setting_value(pool, "refusalFields", "false").await.trim() == "true",
+        qa_vision_crops: setting_value(pool, "qaVisionCrops", "false").await.trim() == "true",
+        qa_skip_uncroppable: setting_value(pool, "qaSkipUncroppable", "false")
+            .await
+            .trim()
+            == "true",
         local_ocr_model: defaults.paddle_rec_model.clone(),
     }
 }

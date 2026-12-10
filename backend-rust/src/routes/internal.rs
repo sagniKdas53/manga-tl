@@ -1943,7 +1943,8 @@ pub async fn region_callback(
     // page-translation path in `coordinator.rs` is a different statement -- so the reason has to
     // be written here too, or a refused redo reports nothing and looks exactly like a redo that
     // quietly did nothing. Written only on a translation redo (`$6`), because an OCR redo says
-    // nothing about translation, and cleared whenever the redo produced text (`$4`).
+    // nothing about translation, and cleared whenever the redo produced text (`$4`). A redo that
+    // fails without stating a reason keeps the last one stated.
     let failure_reason = fields
         .get("failureReason")
         .and_then(Value::as_str)
@@ -1975,7 +1976,7 @@ pub async fn region_callback(
                                             WHEN $6 THEN $8 \
                                             ELSE translation_failure_reason END, \
            translation_refusal_detail = CASE WHEN $4 THEN NULL \
-                                            WHEN $6 THEN $9 \
+                                            WHEN $6 THEN COALESCE($9, translation_refusal_detail) \
                                             ELSE translation_refusal_detail END \
          WHERE id = $1",
     )
