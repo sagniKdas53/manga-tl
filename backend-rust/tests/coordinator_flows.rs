@@ -2337,3 +2337,68 @@ async fn a_refusal_is_recorded_as_a_reason_and_cleared_by_a_later_success() {
     let (_, text, _) = translation_element(&pool, refused).await;
     assert_eq!(text.as_deref(), Some("Hello at last"));
 }
+
+/// A page where *every* region was refused.
+///
+/// This is the shape the operator actually hits when a model objects to a plate: not a mix, but
+/// all of it. The worker warns and posts the callback anyway rather than raising, because none of
+/// these is worth another attempt. The backend answers an all-failed translation callback by
+/// completing the job ("no translatable text"), and that early exit must not skip the per-region
+/// writes -- a page that reports no reason for any region is the exact ambiguity this change
+/// exists to remove.
+#[tokio::test]
+async fn a_page_where_every_region_was_refused_still_reports_a_reason_for_each() {
+    let Some((pool, _redis, state)) = app().await else {
+        return;
+    };
+    let (_series_id, _, page_id, image_id) = seed_pipeline(&pool, Some("ja"), Some("en")).await;
+    let a = insert_region(&pool, page_id, 1, None).await;
+    let b = insert_region(&pool, page_id, 2, None).await;
+
+    let translations = vec![
+        serde_json::json!({
+            "regionId": a, "pageId": page_id, "translatedText": null,
+            "translationFailed": true, "failureReason": "refused",
+            "refusalDetail": "the model said it would rather not",
+        }),
+        serde_json::json!({
+            "regionId": b, "pageId": page_id, "translatedText": null,
+            "translationFailed": true, "failureReason": "refused",
+        }),
+    ];
+    let (job, identity) = seed_stage_job(&pool, "translation", image_id, Some(page_id)).await;
+    manga_backend::jobs::coordinator::CALLBACK_IDENTITY
+        .scope(
+            identity,
+            manga_backend::jobs::coordinator::handle_translation_callback(
+                &state,
+                Some(&job),
+                image_id,
+                &translations,
+                None,
+            ),
+        )
+        .await
+        .expect("an all-refused callback is a delivered result, not an error");
+
+    for (region, expect_detail) in [(a, true), (b, false)] {
+        let (reason, detail): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT translation_failure_reason, translation_refusal_detail \
+             FROM ocr_regions WHERE id = $1",
+        )
+        .bind(region)
+        .fetch_one(&pool)
+        .await
+        .expect("region row");
+        assert_eq!(
+            reason.as_deref(),
+            Some("refused"),
+            "every refused region must carry its reason, even when the whole page was refused"
+        );
+        assert_eq!(
+            detail.is_some(),
+            expect_detail,
+            "a detail is stored only when the model actually gave one"
+        );
+    }
+}

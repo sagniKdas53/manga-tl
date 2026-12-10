@@ -184,6 +184,29 @@ async fn cleanup(pool: &sqlx::PgPool, series_id: Uuid) {
         .await;
 }
 
+/// A second `region-redo-tl` job on the same region, so a follow-up callback is the current
+/// attempt rather than a stale one. The claim fences on job id, attempt and input generation, so
+/// re-posting under the first job's id would be rejected before any write.
+async fn reseed_job(pool: &sqlx::PgPool, seeded: &Seeded) {
+    let image_id: Uuid = sqlx::query_scalar("SELECT image_id FROM pages WHERE id = $1")
+        .bind(seeded.page_id)
+        .fetch_one(pool)
+        .await
+        .expect("page image");
+    sqlx::query(
+        "INSERT INTO jobs (id, type, status, image_id, page_id, attempt, max_attempts, \
+           input_generation, lease_token, started_at, created_at, updated_at) \
+         VALUES ($1,'region-redo-tl','PROCESSING',$2,$3,1,3,$4,$1,now(),now(),now())",
+    )
+    .bind(&seeded.job_id)
+    .bind(image_id)
+    .bind(seeded.page_id)
+    .bind(seeded.input_generation)
+    .execute(pool)
+    .await
+    .expect("second job");
+}
+
 async fn post_callback(app: Router, seeded: &Seeded, body: serde_json::Value) -> StatusCode {
     let request = Request::builder()
         .method("POST")
@@ -327,6 +350,90 @@ async fn a_failed_redo_on_a_region_with_no_translation_records_the_failure() {
         failed,
         Some(true),
         "with nothing to preserve, the failure is all there is to record"
+    );
+
+    cleanup(&pool, seeded.series_id).await;
+}
+
+/// A refused redo has to say it was refused.
+///
+/// This route writes its own UPDATE -- the page-translation path in `coordinator.rs` is a
+/// different statement -- so the reason has to be written here too. Without it a refused redo and
+/// a timed-out redo are the same event to the user: the previous text stays, the spinner stops,
+/// and nothing says whether to pick another model or just try again.
+#[tokio::test]
+async fn a_refused_region_redo_records_why_and_a_later_success_clears_it() {
+    let Some((app, pool)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL not set");
+        return;
+    };
+    let seeded = seed(&pool, Some("a good translation")).await;
+
+    let status = post_callback(
+        app.clone(),
+        &seeded,
+        serde_json::json!({
+            "jobId": seeded.job_id,
+            "redoType": "translation",
+            "translationFailed": true,
+            "failureReason": "refused",
+            "refusalDetail": "the model said it would rather not",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (reason, detail, text): (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT translation_failure_reason, translation_refusal_detail, translated_text \
+         FROM ocr_regions WHERE id = $1",
+    )
+    .bind(seeded.region_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        reason.as_deref(),
+        Some("refused"),
+        "the redo route must store the reason, or the Reader cannot tell the user a model declined"
+    );
+    assert_eq!(
+        detail.as_deref(),
+        Some("the model said it would rather not")
+    );
+    assert_eq!(
+        text.as_deref(),
+        Some("a good translation"),
+        "and recording a refusal must not disturb the text the page already had"
+    );
+
+    // A later redo that succeeds must clear it, or the region reports a refusal forever.
+    let seeded2 = Seeded {
+        job_id: Uuid::new_v4().to_string(),
+        ..seeded
+    };
+    reseed_job(&pool, &seeded2).await;
+    let status = post_callback(
+        app,
+        &seeded2,
+        serde_json::json!({
+            "jobId": seeded2.job_id,
+            "redoType": "translation",
+            "translatedText": "Hello at last",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (reason, detail): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT translation_failure_reason, translation_refusal_detail FROM ocr_regions WHERE id = $1",
+    )
+    .bind(seeded.region_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        reason.is_none() && detail.is_none(),
+        "a successful redo must clear the refusal it replaces"
     );
 
     cleanup(&pool, seeded.series_id).await;

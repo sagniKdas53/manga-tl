@@ -3159,6 +3159,59 @@ pub async fn handle_translation_callback(
     .await
     .map_err(|e| e.to_string())?;
 
+    // Why each region produced nothing, recorded before the all-failed exit below.
+    //
+    // This has to run here, not in the per-region loop further down, because that loop sits after
+    // `if success_count == 0 { ... return }` -- so a page where *every* region was refused, which
+    // is the shape an operator actually meets when a model objects to a plate, stored no reason
+    // for any of it. That is precisely the ambiguity these columns exist to remove, so the
+    // all-refused page was the one case that still could not say what happened.
+    //
+    // Describes the last attempt only, and is cleared the moment an attempt produces text.
+    for t in translations {
+        let Some(region_id) = t
+            .get("regionId")
+            .and_then(|v| v.as_str())
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            continue;
+        };
+        let failed = t.get("translationFailed").map(falsy).unwrap_or(false);
+        let produced = !failed
+            && t.get("translatedText")
+                .and_then(|v| v.as_str())
+                .is_some_and(|text| !text.trim().is_empty());
+        let reason = t
+            .get("failureReason")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .map(|reason| reason.chars().take(32).collect::<String>());
+        let detail = t
+            .get("refusalDetail")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|detail| !detail.is_empty())
+            .map(|detail| detail.chars().take(500).collect::<String>());
+        if let Err(err) = sqlx::query(
+            "UPDATE ocr_regions SET \
+               translation_failure_reason = CASE WHEN $2 THEN NULL ELSE $3 END, \
+               translation_refusal_detail = CASE WHEN $2 THEN NULL ELSE $4 END \
+             WHERE id = $1",
+        )
+        .bind(region_id)
+        .bind(produced)
+        .bind(&reason)
+        .bind(&detail)
+        .execute(&state.pool)
+        .await
+        {
+            tracing::warn!(
+                "Could not record the translation failure reason for {region_id}: {err}"
+            );
+        }
+    }
+
     // AUDIT-B13: a page with nothing translatable on it is a warning, not a failure.
     //
     // This used to mark the job FAILED, which put a red row in the queue that the user had to
@@ -3397,22 +3450,6 @@ pub async fn handle_translation_callback(
             .map(str::to_string);
         let failed = t.get("translationFailed").map(falsy).unwrap_or(false);
         let score = t.get("translationScore").and_then(|v| v.as_f64());
-        // Why this attempt said nothing, for the Reader to show. Cleared below the moment an
-        // attempt produces text, so a successful redo cannot leave a stale "the model refused"
-        // behind it, and never read to decide routing -- a refusal is a fact about one model's
-        // willingness, not a property of the region.
-        let failure_reason = t
-            .get("failureReason")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|reason| !reason.is_empty())
-            .map(|reason| reason.chars().take(32).collect::<String>());
-        let refusal_detail = t
-            .get("refusalDetail")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|detail| !detail.is_empty())
-            .map(|detail| detail.chars().take(500).collect::<String>());
         // Did this attempt actually produce a translation? Anything else -- a refusal, a
         // transient provider failure, an empty string -- is an attempt that said nothing.
         let produced = !failed
@@ -3439,17 +3476,13 @@ pub async fn handle_translation_callback(
                translation_failed = CASE WHEN $3 THEN FALSE \
                                         WHEN translated_text IS NULL OR translated_text = '' THEN TRUE \
                                         ELSE translation_failed END, \
-               translation_score = CASE WHEN $3 THEN $4 ELSE translation_score END, \
-               translation_failure_reason = CASE WHEN $3 THEN NULL ELSE $5 END, \
-               translation_refusal_detail = CASE WHEN $3 THEN NULL ELSE $6 END \
+               translation_score = CASE WHEN $3 THEN $4 ELSE translation_score END \
              WHERE id=$1",
         )
         .bind(region_id)
         .bind(&translated_text)
         .bind(produced)
         .bind(score)
-        .bind(&failure_reason)
-        .bind(&refusal_detail)
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;

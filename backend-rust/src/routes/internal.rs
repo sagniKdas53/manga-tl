@@ -1852,6 +1852,24 @@ pub async fn region_callback(
 
     // A redo that produced nothing leaves the previous translation exactly as it was.
     //
+    // Why a redo produced nothing, for the Reader to show. This route has its own UPDATE -- the
+    // page-translation path in `coordinator.rs` is a different statement -- so the reason has to
+    // be written here too, or a refused redo reports nothing and looks exactly like a redo that
+    // quietly did nothing. Written only on a translation redo (`$6`), because an OCR redo says
+    // nothing about translation, and cleared whenever the redo produced text (`$4`).
+    let failure_reason = fields
+        .get("failureReason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(|reason| reason.chars().take(32).collect::<String>());
+    let refusal_detail = fields
+        .get("refusalDetail")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|detail| !detail.is_empty())
+        .map(|detail| detail.chars().take(500).collect::<String>());
+
     // This used to write `translated_text = $5` whenever the key was present and, in the same
     // breath, `translation_failed = FALSE` -- so a failed redo nulled a good translation *and*
     // cleared the flag that marks it unusable. One click on "Redo TL" against a model that
@@ -1865,7 +1883,13 @@ pub async fn region_callback(
            translation_failed = CASE WHEN $4 THEN FALSE \
                                      WHEN $6 AND (translated_text IS NULL OR translated_text = '') THEN TRUE \
                                      ELSE translation_failed END, \
-           confidence = COALESCE($7, confidence) \
+           confidence = COALESCE($7, confidence), \
+           translation_failure_reason = CASE WHEN $4 THEN NULL \
+                                            WHEN $6 THEN $8 \
+                                            ELSE translation_failure_reason END, \
+           translation_refusal_detail = CASE WHEN $4 THEN NULL \
+                                            WHEN $6 THEN $9 \
+                                            ELSE translation_refusal_detail END \
          WHERE id = $1",
     )
     .bind(region_id)
@@ -1875,6 +1899,8 @@ pub async fn region_callback(
     .bind(fields.get("translatedText").and_then(Value::as_str))
     .bind(translated)
     .bind(fields.get("confidence").and_then(Value::as_f64))
+    .bind(&failure_reason)
+    .bind(&refusal_detail)
     .execute(&mut *tx)
     .await
     {
