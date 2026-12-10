@@ -2013,30 +2013,34 @@ pub async fn region_callback(
     // would cover the reading it was meant to replace with a blank, which is the same data loss
     // the UPDATE above now avoids, arriving by a different route. There is also nothing to record:
     // an overlay exists to let someone compare two readings, and a refusal is not a reading.
-    if new_text.is_none_or(|text| text.trim().is_empty()) {
+    //
+    // Only the overlay is skipped. The attempt was still paid for, and its cost is saved below in
+    // the same transaction as the claim: returning here, as this once did, committed the claim and
+    // dropped the cost, and a redelivery could not repair it because the callback was applied.
+    let has_text = new_text.is_some_and(|text| !text.trim().is_empty());
+    if !has_text {
         tracing::info!(
             "Region {region_id} {layer_type} redo produced no text; keeping the previous reading \
              and writing no overlay"
         );
-        if let Err(err) = tx.commit().await {
-            tracing::error!("Region {region_id} callback could not commit: {err}");
-            return internal_error_text(err);
-        }
-        return StatusCode::OK.into_response();
     }
 
     // Ok(None) means there was nothing to supersede, which is fine. An Err means the history layer
     // genuinely failed to write, and acknowledging that would leave the canonical text changed with
     // no record of what it replaced and no retry able to repair it.
-    match coordinator::create_region_redo_overlay(
-        &mut tx,
-        region_id,
-        new_text,
-        layer_type,
-        claim_job_id,
-    )
-    .await
-    {
+    let overlay = if has_text {
+        coordinator::create_region_redo_overlay(
+            &mut tx,
+            region_id,
+            new_text,
+            layer_type,
+            claim_job_id,
+        )
+        .await
+    } else {
+        Ok(None)
+    };
+    match overlay {
         // A new overlay changes what the page draws, so the page advances with it; otherwise the
         // render and export kept showing the reading this redo replaced.
         Ok(Some(_)) => {
@@ -2107,7 +2111,9 @@ pub async fn region_callback(
     // Enqueued after the commit, so it cannot be rolled back once queued. The cost of that
     // ordering is that a failure here leaves a re-read page with its old translation and no
     // retry to fix it — logged loudly, and recoverable by redoing the translation by hand.
-    if !translated
+    // Only after a re-read that produced text: an empty one changed nothing to re-translate.
+    if has_text
+        && !translated
         && let Err(err) = coordinator::trigger_redo(
             &state,
             region_id,

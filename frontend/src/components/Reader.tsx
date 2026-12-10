@@ -52,6 +52,7 @@ import {
   type IssueAction,
   type RegionIssue,
 } from "../utils/regionIssues";
+import { redoOutcomeNotice } from "../utils/redoOutcome";
 import {
   DEFAULT_TEXT_BOX_GEOMETRY,
   type TextBoxGeometry,
@@ -4212,6 +4213,8 @@ export const Reader: React.FC<ReaderProps> = ({
       const running: {
         interval?: ReturnType<typeof setInterval>;
         unsubscribe?: () => void;
+        /** The job's final status, when a job_update said it. */
+        status?: string;
       } = {};
       const finish = async (outcome: "done" | "timeout") => {
         if (settled) return;
@@ -4240,37 +4243,8 @@ export const Reader: React.FC<ReaderProps> = ({
             // Only after a translation redo. An OCR redo does not touch these columns, so a
             // reason left by an earlier translation attempt would otherwise pop up here
             // unrelated to what just ran.
-            if (type !== "ocr" && freshRegion?.translationFailed) {
-              const why = freshRegion.translationFailureReason;
-              const claim = (freshRegion.translationRefusalDetail || "").trim();
-              if (why === "refused") {
-                showInfo(
-                  "The model declined this region",
-                  "Every model offered for this redo refused to translate it. That is the " +
-                    "model's own decision — not a fault in the app or the provider, and not a " +
-                    "verdict on the page: another model often translates it without comment. " +
-                    "Try a different model, or translate it yourself." +
-                    (claim
-                      ? ` The model's last stated reason: “${claim}”`
-                      : ""),
-                  "warning",
-                );
-              } else if (why === "unreadable") {
-                showInfo(
-                  "The model could not read the source",
-                  "The model reported it could not make out the characters. Another model will " +
-                    "usually say the same — Redo OCR, or fix the source text by hand.",
-                  "warning",
-                );
-              } else if (why === "unavailable") {
-                showInfo(
-                  "No answer from the provider",
-                  "Nothing came back — a timeout, a rate limit or a provider error. This " +
-                    "usually clears on its own; try again.",
-                  "warning",
-                );
-              }
-            }
+            const notice = redoOutcomeNotice(freshRegion, type, running.status);
+            if (notice) showInfo(notice.title, notice.message, "warning");
           }
         } catch (refreshErr) {
           console.error("Error refreshing after redo:", refreshErr);
@@ -4300,6 +4274,7 @@ export const Reader: React.FC<ReaderProps> = ({
           // The job table's only terminal states. A redo abandoned some other way (queue
           // paused, lease never reclaimed) reports nothing, which is what the poll is for.
           if (data.status === "COMPLETED" || data.status === "FAILED") {
+            running.status = data.status;
             void finish("done");
           }
         } catch (parseErr) {

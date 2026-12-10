@@ -484,3 +484,51 @@ async fn a_redo_without_a_stated_reason_keeps_the_last_one() {
     assert_eq!(detail.as_deref(), Some("the model's own words"));
     cleanup(&pool, seeded.series_id).await;
 }
+
+/// A redo that produced nothing was still paid for. Its cost is saved with the claim: the early
+/// return that skips the overlay used to commit first and drop the cost, and a redelivery could
+/// not put it back because the callback was already applied.
+#[tokio::test]
+async fn a_redo_that_produced_nothing_still_records_its_cost() {
+    let Some((app, pool)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL not set");
+        return;
+    };
+    let seeded = seed(&pool, Some("a good translation")).await;
+    let status = post_callback(
+        app,
+        &seeded,
+        serde_json::json!({
+            "jobId": seeded.job_id, "redoType": "translation", "translationFailed": true,
+            "failureReason": "refused",
+            "cost": {"estimated_cost": 0.0042, "provider": "openrouter", "model": "m/one",
+                     "prompt_tokens": 900, "completion_tokens": 40},
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let image_id: Uuid = sqlx::query_scalar("SELECT image_id FROM pages WHERE id = $1")
+        .bind(seeded.page_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let costs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM job_costs WHERE image_id = $1")
+        .bind(image_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(costs, 1, "the refused attempt's spend is recorded");
+    let text: Option<String> =
+        sqlx::query_scalar("SELECT translated_text FROM ocr_regions WHERE id = $1")
+            .bind(seeded.region_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        text.as_deref(),
+        Some("a good translation"),
+        "and nothing else changed"
+    );
+    cleanup(&pool, seeded.series_id).await;
+}
