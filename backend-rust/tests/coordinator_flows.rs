@@ -1715,9 +1715,148 @@ async fn a_failed_translation_keeps_the_text_the_page_already_had() {
     assert_eq!(
         element_text.as_deref(),
         Some("a good translation"),
-        "the drawn element keeps its text too, or the bubble renders empty"
+        "the old element keeps its text too"
     );
-    assert_eq!(visible, Some(true), "and stays on the page");
+    assert_eq!(visible, Some(true), "and its own visibility");
+
+    // And it is what the page shows. A callback where no region produced anything makes no new
+    // layer (it stops at "No translatable text"), so the old one stays on screen; the mixed case,
+    // where a new layer is drawn, is
+    // `a_refused_region_keeps_its_hand_edited_line_when_the_rest_of_the_page_retranslates`.
+    let (shown_text, shown_visible) = shown_element(&pool, region_id).await;
+    assert_eq!(
+        shown_text.as_deref(),
+        Some("a good translation"),
+        "the layer on screen carries the kept translation"
+    );
+    assert_eq!(shown_visible, Some(true), "and draws it");
+
+    cleanup_series(&pool, series_id).await;
+}
+
+/// The element the page shows for a region: the one on the newest visible translation layer.
+async fn shown_element(pool: &sqlx::PgPool, region_id: Uuid) -> (Option<String>, Option<bool>) {
+    sqlx::query_as(
+        "SELECT le.text, le.visible FROM layer_elements le JOIN layers l ON l.id = le.layer_id \
+         WHERE le.region_id = $1 AND l.type = 'translation' AND l.visible \
+         ORDER BY l.z_order DESC LIMIT 1",
+    )
+    .bind(region_id)
+    .fetch_one(pool)
+    .await
+    .expect("an element on a visible translation layer")
+}
+
+/// A re-translation where one region translates and another is refused keeps the refused one
+/// exactly as it was drawn: a hand edit included, which lives only on the element.
+#[tokio::test]
+async fn a_refused_region_keeps_its_hand_edited_line_when_the_rest_of_the_page_retranslates() {
+    let Some((pool, _redis, state)) = app().await else {
+        panic!("coordinator_flows requires SPRING_DATASOURCE_URL and REDIS_TEST_ADDR");
+    };
+    let (series_id, _chapter_id, page_id, image_id) =
+        seed_pipeline(&pool, Some("ja"), Some("en")).await;
+    let mut regions = Vec::new();
+    for (y, text) in [(20, "first model line"), (200, "second model line")] {
+        let region: Uuid = sqlx::query_scalar(
+            "INSERT INTO ocr_regions (id, text, translated_text, detected_language, bbox_x, bbox_y, bbox_w, bbox_h, page_id) \
+             VALUES (uuid_generate_v4(),'src',$2,'ja',10,$3,100,50,$1) RETURNING id",
+        )
+        .bind(page_id)
+        .bind(text)
+        .bind(y)
+        .fetch_one(&pool)
+        .await
+        .expect("region");
+        regions.push(region);
+    }
+    let (layer, _first_element) = insert_translation_version(
+        &pool,
+        page_id,
+        regions[0],
+        0,
+        "first model line",
+        true,
+        None,
+    )
+    .await;
+    // The second line was corrected by hand in the editor: new text and font, on the element only.
+    sqlx::query(
+        "INSERT INTO layer_elements (id, text, font, x, y, max_width, max_height, visible, \
+         is_manually_edited, layer_id, region_id) \
+         VALUES (uuid_generate_v4(),'second line, hand-edited','Hand Font',10,200,100,50,TRUE,TRUE,$1,$2)",
+    )
+    .bind(layer)
+    .bind(regions[1])
+    .execute(&pool)
+    .await
+    .expect("hand-edited element");
+
+    let (tl_job, tl_identity) = seed_stage_job(&pool, "translation", image_id, Some(page_id)).await;
+    manga_backend::jobs::coordinator::CALLBACK_IDENTITY
+        .scope(
+            tl_identity,
+            manga_backend::jobs::coordinator::handle_translation_callback(
+                &state,
+                Some(&tl_job),
+                image_id,
+                &[
+                    serde_json::json!({
+                        "regionId": regions[0].to_string(),
+                        "pageId": page_id.to_string(),
+                        "translatedText": "first line, retranslated",
+                    }),
+                    serde_json::json!({
+                        "regionId": regions[1].to_string(),
+                        "pageId": page_id.to_string(),
+                        "translatedText": serde_json::Value::Null,
+                        "translationFailed": true,
+                    }),
+                ],
+                None,
+            ),
+        )
+        .await
+        .expect("translation callback");
+
+    let old_visible: Option<bool> = sqlx::query_scalar("SELECT visible FROM layers WHERE id = $1")
+        .bind(layer)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(old_visible, Some(false), "the old layer is stood down");
+
+    let (first_text, first_visible) = shown_element(&pool, regions[0]).await;
+    assert_eq!(first_text.as_deref(), Some("first line, retranslated"));
+    assert_eq!(first_visible, Some(true));
+
+    let (second_text, second_font, second_edited, second_visible): (
+        Option<String>,
+        Option<String>,
+        Option<bool>,
+        Option<bool>,
+    ) = sqlx::query_as(
+        "SELECT le.text, le.font, le.is_manually_edited, le.visible FROM layer_elements le \
+         JOIN layers l ON l.id = le.layer_id \
+         WHERE le.region_id = $1 AND l.type = 'translation' AND l.visible \
+         ORDER BY l.z_order DESC LIMIT 1",
+    )
+    .bind(regions[1])
+    .fetch_one(&pool)
+    .await
+    .expect("refused region's element on the new layer");
+    assert_eq!(
+        second_text.as_deref(),
+        Some("second line, hand-edited"),
+        "the hand edit is what was on screen, not the region's model text"
+    );
+    assert_eq!(
+        second_font.as_deref(),
+        Some("Hand Font"),
+        "with its styling"
+    );
+    assert_eq!(second_edited, Some(true), "and still marked as a hand edit");
+    assert_eq!(second_visible, Some(true), "and still drawn");
 
     cleanup_series(&pool, series_id).await;
 }

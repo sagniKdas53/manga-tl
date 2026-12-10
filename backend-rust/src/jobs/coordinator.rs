@@ -3510,6 +3510,13 @@ pub async fn handle_translation_callback(
         None => None,
     };
     let neighbour_boxes = page_text_boxes(&page_regions, bounds);
+    // The translation layers on screen before this callback hid them. Read from the list loaded
+    // above, which predates the hide: by now the transaction has already turned them off.
+    let shown_layer_ids: Vec<Uuid> = existing_translation_layers
+        .iter()
+        .filter(|layer| layer.visible.unwrap_or(true))
+        .map(|layer| layer.id)
+        .collect();
 
     for t in translations {
         let Some(region_id) = t
@@ -3641,13 +3648,56 @@ pub async fn handle_translation_callback(
                 }
             }
             (_, Some(region)) => {
+                let uncertain = awaits_uncertain_check(region);
+                // An attempt that said nothing keeps what was on screen. The region kept its
+                // canonical text above, so the scene builder still draws its cleanup patch; an
+                // element left empty here erased the balloon and drew nothing back. The element
+                // is copied rather than rebuilt from `translated_text` because a hand edit lives
+                // only on the element (the editor never writes it back to the region), and the
+                // newest one wins, so a region redo overlay beats the layer under it.
+                let carried: Option<Uuid> = if produced || shown_layer_ids.is_empty() {
+                    None
+                } else {
+                    sqlx::query_scalar(
+                        "SELECT le.id FROM layer_elements le JOIN layers l ON l.id = le.layer_id \
+                         WHERE le.region_id = $1 AND le.layer_id = ANY($2) \
+                         ORDER BY l.z_order DESC LIMIT 1",
+                    )
+                    .bind(region_id)
+                    .bind(&shown_layer_ids)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?
+                };
+                if let Some(previous) = carried {
+                    // A cleanup_review region still waits for vision QA, as in the arms above.
+                    sqlx::query(
+                        "INSERT INTO layer_elements (id, layer_id, region_id, auto_size, background_color, \
+                         box_shape, edited_at, font, font_style, font_weight, is_manually_edited, mask_polygon, \
+                         max_height, max_width, overflow, rotation, size, text, text_color, visible, word_wrap, \
+                         x, y, cleanup_ref, opacity, hidden_with_text) \
+                         SELECT $1, $2, region_id, auto_size, background_color, box_shape, edited_at, font, \
+                         font_style, font_weight, is_manually_edited, \
+                         CASE WHEN $4 THEN NULL ELSE mask_polygon END, max_height, max_width, overflow, \
+                         rotation, size, text, text_color, COALESCE(visible, FALSE) AND NOT $4, word_wrap, \
+                         x, y, cleanup_ref, opacity, hidden_with_text \
+                         FROM layer_elements WHERE id = $3",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(layer_id)
+                    .bind(previous)
+                    .bind(uncertain)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    continue;
+                }
                 let box_geom = grow_into_safe_text(
                     text_box_for(&state.pool, region).await,
                     region,
                     &page_regions,
                     &neighbour_boxes,
                 );
-                let uncertain = awaits_uncertain_check(region);
                 // visible = !failed. The worker reports a region it could not translate as
                 // translationFailed:true with a null translatedText, having already tried the
                 // batch, a retry pass and a per-region fallback. Creating that element visible

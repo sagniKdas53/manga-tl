@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OcrRegion } from "../../types";
-import { redoOutcomeNotice } from "../../utils/redoOutcome";
+import { redoJobSettled, redoOutcomeNotice } from "../../utils/redoOutcome";
 
 const region = (over: Partial<OcrRegion> = {}): OcrRegion =>
   ({
@@ -88,5 +88,71 @@ describe("the notice after a translation redo", () => {
         "FAILED",
       ),
     ).toBeNull();
+  });
+});
+
+describe("redoJobSettled", () => {
+  // A job_update carries the backend's Job row; a region redo's payload names its region.
+  const update = (over: Record<string, unknown> = {}) => ({
+    type: "region-redo-tl",
+    status: "COMPLETED",
+    imageId: "img1",
+    payload: JSON.stringify({ regionId: "r1", redoType: "translation" }),
+    ...over,
+  });
+
+  it("settles on this region's redo of this kind", () => {
+    expect(redoJobSettled(update(), "r1", "translation", "img1")).toBe(
+      "COMPLETED",
+    );
+    expect(
+      redoJobSettled(update({ status: "FAILED" }), "r1", "translation", "img1"),
+    ).toBe("FAILED");
+  });
+
+  it("waits while the job is still running", () => {
+    expect(
+      redoJobSettled(
+        update({ status: "PROCESSING" }),
+        "r1",
+        "translation",
+        "img1",
+      ),
+    ).toBeNull();
+  });
+
+  it("ignores the other kind of redo on the same region", () => {
+    // The overlap the sidebar allows: an OCR redo finishing must not end the translation redo's
+    // wait, or its spinner stops and its listener goes before its own result arrives.
+    const ocrDone = update({
+      type: "region-redo-ocr",
+      payload: JSON.stringify({ regionId: "r1", redoType: "ocr" }),
+    });
+    expect(redoJobSettled(ocrDone, "r1", "translation", "img1")).toBeNull();
+    expect(redoJobSettled(update(), "r1", "ocr", "img1")).toBe(null);
+  });
+
+  it("ignores a redo of another region on the same page", () => {
+    const other = update({ payload: JSON.stringify({ regionId: "r2" }) });
+    expect(redoJobSettled(other, "r1", "translation", "img1")).toBeNull();
+  });
+
+  it("ignores another image, a page job, and a payload it cannot read", () => {
+    expect(
+      redoJobSettled(update({ imageId: "img2" }), "r1", "translation", "img1"),
+    ).toBeNull();
+    expect(
+      redoJobSettled(
+        update({ type: "translation" }),
+        "r1",
+        "translation",
+        "img1",
+      ),
+    ).toBeNull();
+    for (const payload of [undefined, null, "", "{not json"]) {
+      expect(
+        redoJobSettled(update({ payload }), "r1", "translation", "img1"),
+      ).toBeNull();
+    }
   });
 });

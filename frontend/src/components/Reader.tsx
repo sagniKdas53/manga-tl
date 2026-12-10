@@ -52,7 +52,11 @@ import {
   type IssueAction,
   type RegionIssue,
 } from "../utils/regionIssues";
-import { redoOutcomeNotice } from "../utils/redoOutcome";
+import {
+  redoJobSettled,
+  redoOutcomeNotice,
+  type RedoJobUpdate,
+} from "../utils/redoOutcome";
 import {
   DEFAULT_TEXT_BOX_GEOMETRY,
   type TextBoxGeometry,
@@ -4204,7 +4208,6 @@ export const Reader: React.FC<ReaderProps> = ({
       // returns the same wording, and a redo that fails and keeps the previous translation, both
       // look exactly like "not finished yet". The job's own completion event is the only honest
       // signal, so that is what this waits for, with polling as the fallback for a dropped event.
-      const redoJobTypes = ["region-redo-tl", "region-redo-ocr"];
       let settled = false;
       // One holder, declared before `finish`, so `finish` cannot read a binding in its temporal
       // dead zone. `subscribe` only registers the callback today, but a replay of buffered events
@@ -4264,17 +4267,16 @@ export const Reader: React.FC<ReaderProps> = ({
       running.unsubscribe = subscribe((event) => {
         if (event.type !== "job_update") return;
         try {
-          const data = JSON.parse(event.data) as {
-            status?: string;
-            type?: string;
-            imageId?: string;
-          };
-          if (!data.type || !redoJobTypes.includes(data.type)) return;
-          if (data.imageId && data.imageId !== selectedPage?.imageId) return;
-          // The job table's only terminal states. A redo abandoned some other way (queue
-          // paused, lease never reclaimed) reports nothing, which is what the poll is for.
-          if (data.status === "COMPLETED" || data.status === "FAILED") {
-            running.status = data.status;
+          const data = JSON.parse(event.data) as RedoJobUpdate;
+          // Only this redo's job: same kind, same region. See redoJobSettled.
+          const status = redoJobSettled(
+            data,
+            r.id,
+            type,
+            selectedPage?.imageId,
+          );
+          if (status) {
+            running.status = status;
             void finish("done");
           }
         } catch (parseErr) {
