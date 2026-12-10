@@ -1285,10 +1285,29 @@ fn has_usable_model(state: &AppState, provider: &str, model: &str, task: &str) -
 // ---------------------------------------------------------------------------
 
 /// POST /api/ocr-regions/{id}/redo backend: enqueue region-redo-{ocr|tl} with high priority.
+/// How a region translation redo should be asked, beyond "do it again".
+///
+/// Carried as payload keys on the existing `region-redo-tl` job rather than as a new job type: a
+/// new type would have to be added to roughly nine registries across both repos, and
+/// `region_callback` infers the job kind from the payload anyway. These cost none of that.
+///
+/// Both default to false, which is the behaviour every existing caller had.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RedoOptions {
+    /// Send the instruction and the region's own source text, and nothing else -- no page
+    /// manifest, no series metadata, no sibling lines. The cheapest test of whether the breadth
+    /// of the prompt is what a model is objecting to.
+    pub bare_context: bool,
+    /// Start one rung down the ladder, on the same provider. For a region the pinned model has
+    /// already refused, asking it again is the one thing guaranteed not to help.
+    pub start_at_fallback: bool,
+}
+
 pub async fn trigger_redo(
     state: &AppState,
     region_id: Uuid,
     redo_type: &str,
+    options: RedoOptions,
 ) -> Result<(), String> {
     let region: OcrRegion = sqlx::query_as("SELECT * FROM ocr_regions WHERE id = $1")
         .bind(region_id)
@@ -1328,6 +1347,10 @@ pub async fn trigger_redo(
         move |job| {
             job.insert("regionId".into(), json!(region_str));
             job.insert("redoType".into(), json!(redo));
+            // Always written, so the worker reads an explicit value rather than inferring a
+            // default from a missing key.
+            job.insert("bareContext".into(), json!(options.bare_context));
+            job.insert("startAtFallback".into(), json!(options.start_at_fallback));
         },
     )
     .await;
@@ -3374,14 +3397,38 @@ pub async fn handle_translation_callback(
             .map(str::to_string);
         let failed = t.get("translationFailed").map(falsy).unwrap_or(false);
         let score = t.get("translationScore").and_then(|v| v.as_f64());
+        // Did this attempt actually produce a translation? Anything else -- a refusal, a
+        // transient provider failure, an empty string -- is an attempt that said nothing.
+        let produced = !failed
+            && translated_text
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty());
 
-        // Backward-compatible OcrRegion fields.
+        // An attempt that said nothing must not erase what the page already has.
+        //
+        // This used to be an unconditional `SET translated_text=$2`, and the worker sends null
+        // for a region it could not translate, so one refused re-translation blanked a good
+        // translation. That is reachable without anyone asking for a re-translation: a QA
+        // verdict of `failed` sets needs_retry, which re-runs page translation, so a QA model
+        // that overstepped on a correct line could wipe it. A refusal is a property of the
+        // attempt, not of the region.
+        //
+        // `translation_failed` is only *raised* when there is nothing to fall back on. A region
+        // that already carries a good translation stays usable, because that translation is
+        // still the best answer anyone has; marking it failed would hide it and push the scene
+        // to `review` over a model's mood.
         sqlx::query(
-            "UPDATE ocr_regions SET translated_text=$2, translation_failed=$3, translation_score=$4 WHERE id=$1",
+            "UPDATE ocr_regions SET \
+               translated_text = CASE WHEN $3 THEN $2 ELSE translated_text END, \
+               translation_failed = CASE WHEN $3 THEN FALSE \
+                                        WHEN translated_text IS NULL OR translated_text = '' THEN TRUE \
+                                        ELSE translation_failed END, \
+               translation_score = CASE WHEN $3 THEN $4 ELSE translation_score END \
+             WHERE id=$1",
         )
         .bind(region_id)
         .bind(&translated_text)
-        .bind(failed)
+        .bind(produced)
         .bind(score)
         .execute(&mut *tx)
         .await
@@ -3408,13 +3455,18 @@ pub async fn handle_translation_callback(
             (Some(element), Some(region)) => {
                 let manually_edited = element.is_manually_edited.unwrap_or(false);
                 if manually_edited {
-                    // Never touch a hand-tuned layout — text only.
-                    sqlx::query("UPDATE layer_elements SET text=$2 WHERE id=$1")
-                        .bind(element.id)
-                        .bind(&translated_text)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                    // Never touch a hand-tuned layout — text only, and only when this attempt
+                    // actually produced some (see the ocr_regions write above).
+                    sqlx::query(
+                        "UPDATE layer_elements SET text = CASE WHEN $3 THEN $2 ELSE text END \
+                         WHERE id=$1",
+                    )
+                    .bind(element.id)
+                    .bind(&translated_text)
+                    .bind(produced)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 } else {
                     let box_geom = grow_into_safe_text(
                         text_box_for(&state.pool, region).await,
@@ -3423,9 +3475,19 @@ pub async fn handle_translation_callback(
                         &neighbour_boxes,
                     );
                     let uncertain = awaits_uncertain_check(region);
+                    // Geometry always refreshes; the text and its visibility only move when
+                    // this attempt produced a translation. An element that already carries one
+                    // keeps it, and keeps being drawn — a refusal must not blank the page.
                     sqlx::query(
-                        "UPDATE layer_elements SET text=$2, x=$3, y=$4, max_width=$5, max_height=$6, mask_polygon=$7, visible=$8, \
-                         rotation=$9 WHERE id=$1",
+                        "UPDATE layer_elements SET \
+                           text = CASE WHEN $10 THEN $2 ELSE text END, \
+                           x=$3, y=$4, max_width=$5, max_height=$6, mask_polygon=$7, \
+                           visible = CASE WHEN $10 THEN $8 \
+                                          WHEN $11 THEN FALSE \
+                                          WHEN text IS NOT NULL AND text <> '' THEN visible \
+                                          ELSE FALSE END, \
+                           rotation=$9 \
+                         WHERE id=$1",
                     )
                     .bind(element.id)
                     .bind(&translated_text)
@@ -3433,9 +3495,18 @@ pub async fn handle_translation_callback(
                     .bind(box_geom.y)
                     .bind(box_geom.w)
                     .bind(box_geom.h)
-                    .bind(if uncertain { None } else { region.mask_polygon.clone() })
+                    .bind(if uncertain {
+                        None
+                    } else {
+                        region.mask_polygon.clone()
+                    })
                     .bind(!failed && !uncertain)
                     .bind(element_rotation(region))
+                    .bind(produced)
+                    // A cleanup_review region stays hidden until vision QA says what is really
+                    // there, whatever text it is carrying, so the preserve clause above must not
+                    // reveal it.
+                    .bind(uncertain)
                     .execute(&mut *tx)
                     .await
                     .map_err(|e| e.to_string())?;
@@ -3488,13 +3559,21 @@ pub async fn handle_translation_callback(
                 .map_err(|e| e.to_string())?;
             }
             (Some(element), None) => {
-                sqlx::query("UPDATE layer_elements SET text=$2, visible=$3 WHERE id=$1")
-                    .bind(element.id)
-                    .bind(&translated_text)
-                    .bind(!failed)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                sqlx::query(
+                    "UPDATE layer_elements SET \
+                       text = CASE WHEN $4 THEN $2 ELSE text END, \
+                       visible = CASE WHEN $4 THEN $3 \
+                                      WHEN text IS NOT NULL AND text <> '' THEN visible \
+                                      ELSE FALSE END \
+                     WHERE id=$1",
+                )
+                .bind(element.id)
+                .bind(&translated_text)
+                .bind(!failed)
+                .bind(produced)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
             }
             (None, None) => {}
         }

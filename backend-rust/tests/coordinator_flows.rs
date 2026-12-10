@@ -1626,3 +1626,196 @@ async fn a_glued_balloon_box_is_cut_down_to_the_regions_own_balloon() {
 
     cleanup_series(&pool, series_id).await;
 }
+
+/// A model that will not translate a page must not be able to erase it.
+///
+/// The page-translation callback wrote `SET translated_text=$2` unconditionally, and the worker
+/// sends null for a region it could not translate, so one refused re-translation blanked a good
+/// translation. Nothing had to ask for that re-translation either: a QA verdict of `failed` sets
+/// needs_retry, which re-runs page translation, so a QA model that overstepped on a correct line
+/// was enough to lose it. A refusal is a property of the attempt, not of the region.
+#[tokio::test]
+async fn a_failed_translation_keeps_the_text_the_page_already_had() {
+    let Some((pool, _redis, state)) = app().await else {
+        panic!("coordinator_flows requires SPRING_DATASOURCE_URL and REDIS_TEST_ADDR");
+    };
+    let (series_id, _chapter_id, page_id, image_id) =
+        seed_pipeline(&pool, Some("ja"), Some("en")).await;
+    let region_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO ocr_regions (id, text, translated_text, translation_score, detected_language, \
+         bbox_x, bbox_y, bbox_w, bbox_h, page_id) \
+         VALUES (uuid_generate_v4(),'src','a good translation',0.9,'ja',10,20,100,50,$1) RETURNING id",
+    )
+    .bind(page_id)
+    .fetch_one(&pool)
+    .await
+    .expect("region");
+    let (_layer, element_id) = insert_translation_version(
+        &pool,
+        page_id,
+        region_id,
+        0,
+        "a good translation",
+        true,
+        None,
+    )
+    .await;
+
+    let (tl_job, tl_identity) = seed_stage_job(&pool, "translation", image_id, Some(page_id)).await;
+    manga_backend::jobs::coordinator::CALLBACK_IDENTITY
+        .scope(
+            tl_identity,
+            manga_backend::jobs::coordinator::handle_translation_callback(
+                &state,
+                Some(&tl_job),
+                image_id,
+                &[serde_json::json!({
+                    "regionId": region_id.to_string(),
+                    "pageId": page_id.to_string(),
+                    "translatedText": serde_json::Value::Null,
+                    "translationFailed": true,
+                })],
+                None,
+            ),
+        )
+        .await
+        .expect("translation callback");
+
+    let (text, failed, score): (Option<String>, Option<bool>, Option<f64>) = sqlx::query_as(
+        "SELECT translated_text, translation_failed, translation_score FROM ocr_regions WHERE id = $1",
+    )
+    .bind(region_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        text.as_deref(),
+        Some("a good translation"),
+        "a refused attempt must not null the translation the page already had"
+    );
+    assert_eq!(
+        score,
+        Some(0.9),
+        "nor replace its score with the failed attempt's"
+    );
+    assert_ne!(
+        failed,
+        Some(true),
+        "and it must not mark a region that still carries a good translation as failed — that \
+         hides it and sends the scene to review over a model's mood"
+    );
+
+    let (element_text, visible): (Option<String>, Option<bool>) =
+        sqlx::query_as("SELECT text, visible FROM layer_elements WHERE id = $1")
+            .bind(element_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        element_text.as_deref(),
+        Some("a good translation"),
+        "the drawn element keeps its text too, or the bubble renders empty"
+    );
+    assert_eq!(visible, Some(true), "and stays on the page");
+
+    cleanup_series(&pool, series_id).await;
+}
+
+/// The other half of the rule: with nothing to fall back on, a failure must still be recorded.
+/// Otherwise a region that genuinely has no translation looks finished, and its mask erases the
+/// artwork while drawing nothing back -- the empty bubble.
+///
+/// Two regions, because a page where *every* region fails returns earlier and deliberately writes
+/// no region rows at all (the "all failed" warning path). A partly refused page is the case that
+/// reaches this write, and the common one: a refusal is per-region.
+#[tokio::test]
+async fn a_failed_translation_with_no_previous_text_is_still_marked_failed() {
+    let Some((pool, _redis, state)) = app().await else {
+        panic!("coordinator_flows requires SPRING_DATASOURCE_URL and REDIS_TEST_ADDR");
+    };
+    let (series_id, _chapter_id, page_id, image_id) =
+        seed_pipeline(&pool, Some("ja"), Some("en")).await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let region_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO ocr_regions (id, text, detected_language, bbox_x, bbox_y, bbox_w, bbox_h, page_id) \
+             VALUES (uuid_generate_v4(),'src','ja',10,20,100,50,$1) RETURNING id",
+        )
+        .bind(page_id)
+        .fetch_one(&pool)
+        .await
+        .expect("region");
+        ids.push(region_id);
+    }
+    let (ok_region, failed_region) = (ids[0], ids[1]);
+
+    let (tl_job, tl_identity) = seed_stage_job(&pool, "translation", image_id, Some(page_id)).await;
+    manga_backend::jobs::coordinator::CALLBACK_IDENTITY
+        .scope(
+            tl_identity,
+            manga_backend::jobs::coordinator::handle_translation_callback(
+                &state,
+                Some(&tl_job),
+                image_id,
+                &[
+                    serde_json::json!({
+                        "regionId": ok_region.to_string(),
+                        "pageId": page_id.to_string(),
+                        "translatedText": "translated fine",
+                        "translationFailed": false,
+                    }),
+                    serde_json::json!({
+                        "regionId": failed_region.to_string(),
+                        "pageId": page_id.to_string(),
+                        "translatedText": serde_json::Value::Null,
+                        "translationFailed": true,
+                    }),
+                ],
+                None,
+            ),
+        )
+        .await
+        .expect("translation callback");
+
+    let (text, failed): (Option<String>, Option<bool>) =
+        sqlx::query_as("SELECT translated_text, translation_failed FROM ocr_regions WHERE id = $1")
+            .bind(failed_region)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(text.is_none() || text.as_deref() == Some(""));
+    assert_eq!(
+        failed,
+        Some(true),
+        "with no earlier translation to keep, the failure is all there is to record"
+    );
+
+    let elements: Vec<(Uuid, Option<String>, Option<bool>)> = sqlx::query_as(
+        "SELECT e.id, e.text, e.visible FROM layer_elements e WHERE e.region_id = $1",
+    )
+    .bind(failed_region)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    for (id, element_text, visible) in &elements {
+        if element_text.as_deref().unwrap_or("").trim().is_empty() {
+            assert_ne!(
+                *visible,
+                Some(true),
+                "textless element {id} must not be drawn: its mask erases the artwork and puts \
+                 nothing back"
+            );
+        }
+    }
+
+    // And the region that did translate is unaffected by its neighbour's failure.
+    let ok_text: Option<String> =
+        sqlx::query_scalar("SELECT translated_text FROM ocr_regions WHERE id = $1")
+            .bind(ok_region)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(ok_text.as_deref(), Some("translated fine"));
+
+    cleanup_series(&pool, series_id).await;
+}
