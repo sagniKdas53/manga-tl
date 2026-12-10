@@ -3397,6 +3397,22 @@ pub async fn handle_translation_callback(
             .map(str::to_string);
         let failed = t.get("translationFailed").map(falsy).unwrap_or(false);
         let score = t.get("translationScore").and_then(|v| v.as_f64());
+        // Why this attempt said nothing, for the Reader to show. Cleared below the moment an
+        // attempt produces text, so a successful redo cannot leave a stale "the model refused"
+        // behind it, and never read to decide routing -- a refusal is a fact about one model's
+        // willingness, not a property of the region.
+        let failure_reason = t
+            .get("failureReason")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .map(|reason| reason.chars().take(32).collect::<String>());
+        let refusal_detail = t
+            .get("refusalDetail")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|detail| !detail.is_empty())
+            .map(|detail| detail.chars().take(500).collect::<String>());
         // Did this attempt actually produce a translation? Anything else -- a refusal, a
         // transient provider failure, an empty string -- is an attempt that said nothing.
         let produced = !failed
@@ -3423,13 +3439,17 @@ pub async fn handle_translation_callback(
                translation_failed = CASE WHEN $3 THEN FALSE \
                                         WHEN translated_text IS NULL OR translated_text = '' THEN TRUE \
                                         ELSE translation_failed END, \
-               translation_score = CASE WHEN $3 THEN $4 ELSE translation_score END \
+               translation_score = CASE WHEN $3 THEN $4 ELSE translation_score END, \
+               translation_failure_reason = CASE WHEN $3 THEN NULL ELSE $5 END, \
+               translation_refusal_detail = CASE WHEN $3 THEN NULL ELSE $6 END \
              WHERE id=$1",
         )
         .bind(region_id)
         .bind(&translated_text)
         .bind(produced)
         .bind(score)
+        .bind(&failure_reason)
+        .bind(&refusal_detail)
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
@@ -4413,11 +4433,16 @@ async fn apply_direct_fix(
         return false;
     }
     if corrected_text.is_some() {
-        let _ = sqlx::query("UPDATE ocr_regions SET translated_text=$2 WHERE id=$1")
-            .bind(region_id)
-            .bind(corrected_text)
-            .execute(&state.pool)
-            .await;
+        // Clearing the failure reason too: a correction that lands is an attempt that produced
+        // text, so a "the model refused" left from an earlier attempt is now stale.
+        let _ = sqlx::query(
+            "UPDATE ocr_regions SET translated_text=$2, translation_failure_reason=NULL, \
+             translation_refusal_detail=NULL WHERE id=$1",
+        )
+        .bind(region_id)
+        .bind(corrected_text)
+        .execute(&state.pool)
+        .await;
     }
     true
 }

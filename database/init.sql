@@ -342,6 +342,12 @@ CREATE TABLE public.ocr_regions (
     text text,
     translated_text text,
     translation_failed boolean,
+    -- Why the last translation attempt produced nothing, for the Reader to show. Holds the last
+    -- attempt's outcome and nothing else: never read to decide routing, and cleared the moment an
+    -- attempt produces text. 'refused' means a model declined; the detail is its own words when it
+    -- gave them.
+    translation_failure_reason character varying(32),
+    translation_refusal_detail character varying(500),
     translation_score double precision,
     page_id uuid NOT NULL,
     panel_id uuid,

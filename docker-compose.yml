@@ -357,6 +357,10 @@ services:
       # rates have been measured against each other.
       - QA_VLM_TILED=${QA_VLM_TILED:-false}
       - QA_VLM_TILE_MARGIN=${QA_VLM_TILE_MARGIN:-24}
+      # Let a model declare a refusal in a field instead of writing one into the translation,
+      # where it is typeset onto the page. An experiment: offering the channel could invite its
+      # use, so structured and prose refusals are counted apart to answer that from data.
+      - TL_STRUCTURED_REFUSAL=${TL_STRUCTURED_REFUSAL:-false}
       - TL_FALLBACK_MODEL=${TL_FALLBACK_MODEL:-}
       # OpenRouter hosts to skip (2026-10-06: fp4 builds, Relace, OpenInference and Wafer ignored the
       # reasoning budget or crawled). Unset keeps these; set one empty to turn that filter off.

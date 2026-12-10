@@ -986,7 +986,7 @@ export const Reader: React.FC<ReaderProps> = ({
     isOpen: boolean;
     title: string;
     message: string;
-    type: "success" | "error" | "info";
+    type: "success" | "error" | "info" | "warning";
   }>({
     isOpen: false,
     title: "",
@@ -997,7 +997,7 @@ export const Reader: React.FC<ReaderProps> = ({
   const showInfo = (
     title: string,
     message: string,
-    type: "success" | "error" | "info" = "info",
+    type: "success" | "error" | "info" | "warning" = "info",
   ) => setInfoModal({ isOpen: true, title, message, type });
   const closeInfo = () => setInfoModal((prev) => ({ ...prev, isOpen: false }));
 
@@ -4231,6 +4231,43 @@ export const Reader: React.FC<ReaderProps> = ({
             const freshRegion = regions.find((item) => item.id === r.id);
             if (freshRegion && activeRegion && activeRegion.id === r.id) {
               setActiveRegion(freshRegion);
+            }
+            // A redo the model refused leaves the previous text in place and the spinner just
+            // stops, which looks exactly like a redo that did nothing at all. Say what happened
+            // and whose decision it was: the user can choose a different model, but only if they
+            // know it was a model that declined and not the app or the provider breaking.
+            //
+            // Only after a translation redo. An OCR redo does not touch these columns, so a
+            // reason left by an earlier translation attempt would otherwise pop up here
+            // unrelated to what just ran.
+            if (type !== "ocr" && freshRegion?.translationFailed) {
+              const why = freshRegion.translationFailureReason;
+              const claim = (freshRegion.translationRefusalDetail || "").trim();
+              if (why === "refused") {
+                showInfo(
+                  "The model declined this region",
+                  "Every model offered for this redo refused to translate it. That is the " +
+                    "model's own decision — not a fault in the app or the provider, and not a " +
+                    "verdict on the page: another model often translates it without comment. " +
+                    "Try a different model, or translate it yourself." +
+                    (claim ? ` The model's stated reason: “${claim}”` : ""),
+                  "warning",
+                );
+              } else if (why === "unreadable") {
+                showInfo(
+                  "The model could not read the source",
+                  "The model reported it could not make out the characters. Another model will " +
+                    "usually say the same — Redo OCR, or fix the source text by hand.",
+                  "warning",
+                );
+              } else if (why === "unavailable") {
+                showInfo(
+                  "No answer from the provider",
+                  "Nothing came back — a timeout, a rate limit or a provider error. This " +
+                    "usually clears on its own; try again.",
+                  "warning",
+                );
+              }
             }
           }
         } catch (refreshErr) {

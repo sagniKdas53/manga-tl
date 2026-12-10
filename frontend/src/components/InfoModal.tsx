@@ -8,12 +8,13 @@ import DialogTitle from "@mui/material/DialogTitle";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import ErrorIcon from "@mui/icons-material/Error";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
+import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 
 export interface InfoModalProps {
   isOpen: boolean;
   title: string;
   message: string;
-  type?: "success" | "error" | "info";
+  type?: "success" | "error" | "info" | "warning";
   onClose: () => void;
 }
 
@@ -29,7 +30,9 @@ const InfoModal: React.FC<InfoModalProps> = ({
       ? CheckCircleIcon
       : type === "error"
         ? ErrorIcon
-        : InfoOutlinedIcon;
+        : type === "warning"
+          ? WarningAmberIcon
+          : InfoOutlinedIcon;
 
   return (
     <Dialog

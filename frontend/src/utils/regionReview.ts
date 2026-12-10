@@ -14,7 +14,12 @@ export function regionRowStatus(
   if (region?.qaStatus === "rejected")
     return { label: "Rejected", tone: "muted" };
   if (region?.qaStatus === "reject_sfx") return { label: "SFX", tone: "muted" };
-  if (region?.translationFailed) return { label: "Failed", tone: "warning" };
+  if (region?.translationFailed)
+    return region.translationFailureReason === "refused"
+      ? // Distinct from "Failed" at a glance: the row the user has to make a decision about,
+        // rather than one that may fix itself on the next run.
+        { label: "Declined", tone: "warning" }
+      : { label: "Failed", tone: "warning" };
   if (!(element.text || "").trim())
     return { label: "Not translated", tone: "muted" };
   return null;

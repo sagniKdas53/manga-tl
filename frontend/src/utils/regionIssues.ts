@@ -110,6 +110,50 @@ export function regionIssue(
       };
   }
   if (region.translationFailed) {
+    // Say which kind of nothing came back. All three leave the original showing and look
+    // identical, but they need different things from the user: a refusal needs a different
+    // model, an unreadable source needs re-OCR, and an unavailable provider just needs another
+    // go. Leaving them all as "Translation failed" is what makes a model's refusal look like
+    // the app being broken.
+    const reason = region.translationFailureReason;
+    if (reason === "refused") {
+      const claim = (region.translationRefusalDetail || "").trim();
+      return {
+        ...base,
+        kind: "failed",
+        title: "The model declined this region",
+        explanation:
+          "A model refused to translate this region, so the original is left showing. This is " +
+          "the model's own decision, not a fault in the app or the provider — and not a verdict " +
+          "on the artwork: another model often translates the same page without comment. Retry " +
+          "on a fallback model, or translate it yourself." +
+          (claim ? ` The model's stated reason: “${claim}”` : ""),
+        actions: NO_TEXT_ACTIONS,
+      };
+    }
+    if (reason === "unreadable") {
+      return {
+        ...base,
+        kind: "failed",
+        title: "The model could not read the source",
+        explanation:
+          "The model read the region and reported it could not make out the text, so the " +
+          "original is left showing. Another model will usually say the same of the same " +
+          "characters — Redo OCR, or fix the source text by hand.",
+        actions: NO_TEXT_ACTIONS,
+      };
+    }
+    if (reason === "unavailable") {
+      return {
+        ...base,
+        kind: "failed",
+        title: "No answer from the provider",
+        explanation:
+          "Nothing came back at all — a timeout, a rate limit or a provider error — so the " +
+          "original is left showing. This usually clears on its own; try again.",
+        actions: NO_TEXT_ACTIONS,
+      };
+    }
     return {
       ...base,
       kind: "failed",

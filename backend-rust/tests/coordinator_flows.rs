@@ -2227,3 +2227,113 @@ async fn a_failed_translation_with_no_previous_text_is_still_marked_failed() {
 
     cleanup_series(&pool, series_id).await;
 }
+
+/// A model's refusal has to reach the user as a refusal.
+///
+/// A refused region, an unreadable one and one the provider never answered all look identical on
+/// the page -- the original shows through, and nothing says why. The user is then left guessing
+/// whether the app, the provider or the model is at fault, and the three need different things
+/// from them: another model, a re-OCR, or simply another go.
+///
+/// The reason describes the last attempt and nothing else. It must be cleared the moment an
+/// attempt produces text, or a region that was successfully redone still reports that a model
+/// refused it.
+#[tokio::test]
+async fn a_refusal_is_recorded_as_a_reason_and_cleared_by_a_later_success() {
+    let Some((pool, _redis, state)) = app().await else {
+        return;
+    };
+    let (_series_id, _, page_id, image_id) = seed_pipeline(&pool, Some("ja"), Some("en")).await;
+    let refused = insert_region(&pool, page_id, 1, None).await;
+    let unreadable = insert_region(&pool, page_id, 2, None).await;
+    let fine = insert_region(&pool, page_id, 3, None).await;
+
+    let translations = vec![
+        serde_json::json!({
+            "regionId": refused, "pageId": page_id, "translatedText": null,
+            "translationFailed": true, "failureReason": "refused",
+            "refusalDetail": "the model said it would rather not",
+        }),
+        serde_json::json!({
+            "regionId": unreadable, "pageId": page_id, "translatedText": null,
+            "translationFailed": true, "failureReason": "unreadable",
+        }),
+        serde_json::json!({"regionId": fine, "pageId": page_id, "translatedText": "Hello"}),
+    ];
+    let (job, identity) = seed_stage_job(&pool, "translation", image_id, Some(page_id)).await;
+    manga_backend::jobs::coordinator::CALLBACK_IDENTITY
+        .scope(
+            identity,
+            manga_backend::jobs::coordinator::handle_translation_callback(
+                &state,
+                Some(&job),
+                image_id,
+                &translations,
+                None,
+            ),
+        )
+        .await
+        .expect("translation callback");
+
+    let reason_of = |id: uuid::Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (Option<String>, Option<String>)>(
+                "SELECT translation_failure_reason, translation_refusal_detail \
+                 FROM ocr_regions WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .expect("region row")
+        }
+    };
+
+    let (reason, detail) = reason_of(refused).await;
+    assert_eq!(reason.as_deref(), Some("refused"));
+    assert_eq!(
+        detail.as_deref(),
+        Some("the model said it would rather not")
+    );
+
+    let (reason, detail) = reason_of(unreadable).await;
+    assert_eq!(reason.as_deref(), Some("unreadable"));
+    assert!(
+        detail.is_none(),
+        "no detail was sent, so none may be stored"
+    );
+
+    let (reason, _) = reason_of(fine).await;
+    assert!(
+        reason.is_none(),
+        "a region that translated has no failure to report"
+    );
+
+    // Now the refused region is redone and succeeds. The stale reason must not survive it.
+    let redo = vec![serde_json::json!({
+        "regionId": refused, "pageId": page_id, "translatedText": "Hello at last",
+        "translationFailed": false,
+    })];
+    let (job2, identity2) = seed_stage_job(&pool, "translation", image_id, Some(page_id)).await;
+    manga_backend::jobs::coordinator::CALLBACK_IDENTITY
+        .scope(
+            identity2,
+            manga_backend::jobs::coordinator::handle_translation_callback(
+                &state,
+                Some(&job2),
+                image_id,
+                &redo,
+                None,
+            ),
+        )
+        .await
+        .expect("redo callback");
+
+    let (reason, detail) = reason_of(refused).await;
+    assert!(
+        reason.is_none() && detail.is_none(),
+        "a successful attempt must clear the previous refusal, or the Reader keeps reporting it"
+    );
+    let (_, text, _) = translation_element(&pool, refused).await;
+    assert_eq!(text.as_deref(), Some("Hello at last"));
+}

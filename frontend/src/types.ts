@@ -157,6 +157,19 @@ export interface OcrRegion {
     | "rejected"
     | null;
   translationFailed?: boolean | null;
+  /**
+   * Why the last translation attempt produced nothing. "refused" means a model declined the
+   * region -- not that the app or the provider failed, and not a verdict on the artwork: a model
+   * often declines a page another model translates without comment. "unreadable" means it could
+   * not make out the source, so the fix is re-OCR. "unavailable" means a timeout or a provider
+   * error, so the fix is to try again.
+   *
+   * Describes the last attempt only, and the backend clears it as soon as an attempt produces
+   * text. Never use it to decide whether to offer a retry.
+   */
+  translationFailureReason?: "refused" | "unreadable" | "unavailable" | "rejected" | null;
+  /** The model's own stated reason, when it gave one. Show it as the model's claim. */
+  translationRefusalDetail?: string | null;
   regionType?: string | null;
   qaScore?: number | null;
   qaFeedback?: string | null;
