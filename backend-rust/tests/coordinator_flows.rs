@@ -1941,8 +1941,8 @@ async fn a_blank_direct_fix_does_not_erase_the_text_it_was_meant_to_correct() {
         "a blank correction erased a good translation; the bubble now renders empty over \
          artwork the mask already removed (got {kept:?})"
     );
-    let region_text: Option<String> =
-        sqlx::query_scalar("SELECT translated_text FROM ocr_regions WHERE id = $1")
+    let (region_text, status): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT translated_text, qa_status FROM ocr_regions WHERE id = $1")
             .bind(regions[0])
             .fetch_one(&pool)
             .await
@@ -1951,6 +1951,15 @@ async fn a_blank_direct_fix_does_not_erase_the_text_it_was_meant_to_correct() {
         region_text.as_deref(),
         Some("keep me"),
         "the blank reached ocr_regions too, so even a re-render cannot recover the text"
+    );
+    // And it must not be stamped `failed`. That status feeds the page's open-region set, which is
+    // what sends a page to manual review -- so a model that sent nothing would still be standing
+    // as a verdict on artwork it declined to look at.
+    assert_ne!(
+        status.as_deref(),
+        Some("failed"),
+        "a verdict carrying nothing to apply marked the region failed, sending the page to \
+         review on the strength of an empty string"
     );
 
     cleanup_series(&pool, series_id).await;

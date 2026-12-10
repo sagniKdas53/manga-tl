@@ -4193,29 +4193,47 @@ pub async fn prepare_hybrid_qa(
             .unwrap_or(false)
             && r.get("directFix").is_some()
         {
-            let corrected = r
-                .get("directFix")
-                .and_then(|df| df.get("correctedText"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let font_size = r
-                .get("directFix")
-                .and_then(|df| df.get("suggestedFontSize"))
-                .and_then(|v| v.as_f64());
-            let fixed =
-                apply_direct_fix(state, region_id, latest_translation, corrected, font_size).await;
-            // direct_fix lands as "fixed" (Java overwrote the status after fixing) -- but only
-            // when the correction actually reached an element. Stamping "fixed" over a write that
-            // did not happen is what let the dropped-bubble bug stay invisible.
-            let _ = sqlx::query(
-                "UPDATE ocr_regions SET qa_status=$4, qa_score=$2, qa_feedback=$3 WHERE id=$1",
-            )
-            .bind(region_id)
-            .bind(score)
-            .bind(feedback)
-            .bind(if fixed { "fixed" } else { "failed" })
-            .execute(&state.pool)
-            .await;
+            match usable_direct_fix(r) {
+                Some((corrected, font_size)) => {
+                    let fixed = apply_direct_fix(
+                        state,
+                        region_id,
+                        latest_translation,
+                        corrected,
+                        font_size,
+                    )
+                    .await;
+                    // direct_fix lands as "fixed" (Java overwrote the status after fixing) -- but
+                    // only when the correction actually reached an element. Stamping "fixed" over
+                    // a write that did not happen is what let the dropped-bubble bug stay
+                    // invisible.
+                    let _ = sqlx::query(
+                        "UPDATE ocr_regions SET qa_status=$4, qa_score=$2, qa_feedback=$3 WHERE id=$1",
+                    )
+                    .bind(region_id)
+                    .bind(score)
+                    .bind(feedback)
+                    .bind(if fixed { "fixed" } else { "failed" })
+                    .execute(&state.pool)
+                    .await;
+                }
+                None => {
+                    // Score and feedback are recorded; the status is left as it was, because this
+                    // pass produced no verdict for the region.
+                    tracing::warn!(
+                        "QA direct_fix for region {region_id} carried nothing to apply; leaving \
+                         its status as it was rather than marking it failed"
+                    );
+                    let _ = sqlx::query(
+                        "UPDATE ocr_regions SET qa_score=$2, qa_feedback=$3 WHERE id=$1",
+                    )
+                    .bind(region_id)
+                    .bind(score)
+                    .bind(feedback)
+                    .execute(&state.pool)
+                    .await;
+                }
+            }
         } else if status
             .map(|s| s.eq_ignore_ascii_case("reject_sfx"))
             .unwrap_or(false)
@@ -4318,6 +4336,31 @@ async fn qa_may_edit(
     .await
     .ok()
     .flatten()
+}
+
+/// The usable part of a `directFix`, or `None` when it carries nothing to apply.
+///
+/// A verdict with neither replacement text nor a font size is not a correction, and the region it
+/// names was not judged -- so it must not be stamped `failed` either. `failed` feeds the page's
+/// open-region set, which is what sends a page to manual review, so stamping it would let a
+/// model's unwillingness stand as a verdict on the artwork. That is the thing a refusal is least
+/// able to tell us: another model usually corrects the same region without complaint.
+///
+/// Kept separate from `apply_direct_fix` returning false, which means the correction *was*
+/// usable and the write still did not land -- a real failure, and one worth flagging.
+fn usable_direct_fix(result: &Value) -> Option<(Option<String>, Option<f64>)> {
+    let direct_fix = result.get("directFix")?;
+    let corrected = direct_fix
+        .get("correctedText")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    let font_size = direct_fix.get("suggestedFontSize").and_then(|v| v.as_f64());
+    if corrected.is_none() && font_size.is_none() {
+        return None;
+    }
+    Some((corrected, font_size))
 }
 
 async fn apply_direct_fix(
@@ -5270,16 +5313,9 @@ pub async fn handle_qa_callback(
         if let Some(mut region) = existing {
             let mut final_status = status_before.to_string();
 
-            if status_before.eq_ignore_ascii_case("direct_fix") && r.get("directFix").is_some() {
-                let corrected = r
-                    .get("directFix")
-                    .and_then(|df| df.get("correctedText"))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                let font_size = r
-                    .get("directFix")
-                    .and_then(|df| df.get("suggestedFontSize"))
-                    .and_then(|v| v.as_f64());
+            if status_before.eq_ignore_ascii_case("direct_fix")
+                && let Some((corrected, font_size)) = usable_direct_fix(r)
+            {
                 let fixed =
                     apply_direct_fix(state, region_id, latest_translation, corrected, font_size)
                         .await;
