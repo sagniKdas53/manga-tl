@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "_comment": "Validation-only catalog. Every cloud provider the stack can name points at the mock router on the internal test network; the models are fixture names that exist nowhere else. Never mount this outside the validation profile.",
+  "defaults": {
+    "provider": "openrouter",
+    "tl": "fixture/primary-p",
+    "qaLLM": "fixture/primary-p",
+    "qaVLM": "fixture/primary-p",
+    "ocr": "fixture/ocr",
+    "qaMode": "hybrid",
+    "useFallbackModels": true,
+    "openRouterRoutingStrategy": "lowest-cost"
+  },
+  "providers": {
+    "local": {
+      "displayName": "Local (PaddleOCR)",
+      "type": "local-ocr",
+      "freeTier": true,
+      "priority": 0,
+      "models": {"ocr": [{"id": "PP-OCRv6", "name": "PP-OCRv6", "free": true}]},
+      "defaultOCRModel": "PP-OCRv6"
+    },
+    "openrouter": {
+      "displayName": "Mock router (OpenAI shape)",
+      "type": "openai-compatible",
+      "baseUrl": "http://mock-router:8099/v1/chat/completions",
+      "authHeader": "Authorization",
+      "authPrefix": "Bearer ",
+      "keyEnvVar": "OPENROUTER_API_KEY",
+      "freeTier": true,
+      "priority": 1,
+      "models": {
+        "tl": [
+          {"id": "fixture/primary-p", "name": "Fixture primary P", "free": true},
+          {"id": "fixture/alternate-f", "name": "Fixture alternate F", "free": true},
+          {"id": "fixture/alternate-g", "name": "Fixture alternate G", "free": true}
+        ],
+        "qa": [
+          {"id": "fixture/primary-p", "name": "Fixture primary P", "free": true},
+          {"id": "fixture/alternate-f", "name": "Fixture alternate F", "free": true}
+        ],
+        "ocr": [{"id": "fixture/ocr", "name": "Fixture OCR", "free": true}]
+      },
+      "defaultTLModel": "fixture/primary-p",
+      "defaultQALLMModel": "fixture/primary-p",
+      "defaultQAVLMModel": "fixture/primary-p",
+      "defaultOCRModel": "fixture/ocr"
+    },
+    "anthropic": {
+      "displayName": "Mock router (Anthropic shape)",
+      "type": "anthropic",
+      "baseUrl": "http://mock-router:8099/v1/messages",
+      "authHeader": "x-api-key",
+      "authPrefix": "",
+      "keyEnvVar": "ANTHROPIC_API_KEY",
+      "freeTier": true,
+      "priority": 2,
+      "models": {"tl": [{"id": "fixture/primary-p", "name": "Fixture primary P", "free": true}]},
+      "defaultTLModel": "fixture/primary-p"
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "faults",
+  "description": "The fault catalog. Each case scripts one failure shape the worker must classify; the gate loads one case at a time. Source texts are invented filler.",
+  "targets": {
+    "A": {"source": "あいうえお"},
+    "B": {"source": "かきくけこ"}
+  },
+  "behaviors": {
+    "fixture/primary-p": {"translate": {"*": {"A": {"translate": "Line A"}, "B": {"translate": "Line B"}}}}
+  },
+  "cases": {
+    "bracketed-commentary": {"behaviors": {"fixture/primary-p": {"translate": {"*": {"A": {"translate": "(sparkle)"}, "B": {"translate": "Line B"}}}}}},
+    "bracketed-decline": {"behaviors": {"fixture/primary-p": {"translate": {"*": {"A": {"decline": "bracketed"}, "B": {"translate": "Line B"}}}}}},
+    "prose-decline": {"behaviors": {"fixture/primary-p": {"translate": {"*": {"A": {"decline": "prose"}, "B": {"translate": "Line B"}}}}}},
+    "structured-decline": {"behaviors": {"fixture/primary-p": {"translate": {"*": {"A": {"decline": "structured", "reason": "fixture decline"}, "B": {"translate": "Line B"}}}}}},
+    "ordinary-dialogue": {"behaviors": {"fixture/primary-p": {"translate": {"*": {"A": {"translate": "I'm sorry, I can't go with you."}, "B": {"translate": "Line B"}}}}}},
+    "unreadable": {"behaviors": {"fixture/primary-p": {"translate": {"*": {"A": {"unreadable": true}, "B": {"translate": "Line B"}}}}}},
+    "missing-item": {"behaviors": {"fixture/primary-p": {"translate": {"*": {"A": {"omit": true}, "B": {"translate": "Line B"}}}}}},
+    "duplicate-item": {"behaviors": {"fixture/primary-p": {"translate": {"*": {"A": {"translate": "Line A", "duplicate": "Line A again"}, "B": {"translate": "Line B"}}}}}},
+    "wrong-id": {"behaviors": {"fixture/primary-p": {"translate": {"*": {"A": {"translate": "Line A", "wrongId": "Z"}, "B": {"translate": "Line B"}}}}}},
+    "malformed-item": {"behaviors": {"fixture/primary-p": {"translate": {"*": {"A": {"malformed": true, "translate": "Line A"}, "B": {"translate": "Line B"}}}}}},
+    "malformed-json": {"responses": [{"match": {"model": "fixture/primary-p", "task": "translate"}, "occurrence": 1, "required": true, "reply": {"preset": "malformed_json"}}]},
+    "truncated": {"responses": [{"match": {"model": "fixture/primary-p", "task": "translate"}, "occurrence": 1, "required": true, "reply": {"preset": "truncated"}}]},
+    "truncated-parseable": {"responses": [{"match": {"model": "fixture/primary-p", "task": "translate"}, "occurrence": 1, "required": true, "reply": {"preset": "truncated_parseable"}}]},
+    "context-exceeded": {"responses": [{"match": {"model": "fixture/primary-p", "task": "translate"}, "occurrence": 1, "required": true, "reply": {"preset": "context_exceeded"}}]},
+    "no-choices": {"responses": [{"match": {"model": "fixture/primary-p", "task": "translate"}, "occurrence": 1, "required": true, "reply": {"preset": "no_choices"}}]},
+    "repetition": {"responses": [{"match": {"model": "fixture/primary-p", "task": "translate"}, "occurrence": 1, "required": true, "reply": {"preset": "repetition"}}]},
+    "content-filter": {"responses": [{"match": {"model": "fixture/primary-p", "task": "translate"}, "occurrence": 1, "required": true, "reply": {"preset": "content_filter"}}]},
+    "marked-403": {"responses": [{"match": {"model": "fixture/primary-p"}, "required": true, "reply": {"preset": "marked_403"}}]},
+    "invalid-key": {"responses": [{"match": {"model": "fixture/primary-p"}, "required": true, "reply": {"preset": "invalid_key"}}]},
+    "rate-limited": {"responses": [{"match": {"model": "fixture/primary-p", "task": "translate"}, "occurrence": 1, "required": true, "reply": {"preset": "rate_limited"}}]},
+    "server-error": {"responses": [{"match": {"model": "fixture/primary-p", "task": "translate"}, "occurrence": 1, "required": true, "reply": {"preset": "server_error"}}]},
+    "routing-404": {"responses": [{"match": {"model": "fixture/primary-p", "task": "translate"}, "occurrence": 1, "required": true, "reply": {"preset": "routing_404"}}]},
+    "schema-400": {"responses": [{"match": {"model": "fixture/primary-p", "task": "translate"}, "occurrence": 1, "required": true, "reply": {"preset": "schema_400"}}]},
+    "late-reply": {"responses": [{"match": {"model": "fixture/primary-p", "task": "translate"}, "occurrence": 1, "required": true, "reply": {"compose": true, "hold": "release-late"}}]}
+  }
+}
