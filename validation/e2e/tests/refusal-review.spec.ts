@@ -27,9 +27,9 @@ const BASE_TRACE = [`${P} full A+B+C+D`, `${F} full B+C`, `${F} bare B`, `${F} b
 const DECLINED = "Model declined this region";
 
 let gate: Gate;
-let chapterNumber = 0;
-
-test.describe.configure({ mode: "serial" });
+// Each test owns its page variants (a fresh image each, never deduplicated) and chapter numbers,
+// so a retry or a restarted worker cannot reuse one.
+const slot = (test: number, page = 0) => VARIANT_BASE + test * 2 + page;
 
 test.beforeAll(async () => {
   gate = await Gate.open("Refusal review", "review-setup");
@@ -42,8 +42,13 @@ test.afterAll(async () => {
 const inspector = (page: Page) => page.getByRole("complementary", { name: "Inspector" });
 
 /** Upload a fresh page under `scenarioCase` and wait for the pipeline to settle. */
-async function uploadUnder(page: Page, scenarioCase: string, title: string, alternates: string[]) {
-  chapterNumber += 1;
+async function uploadUnder(
+  page: Page,
+  scenarioCase: string,
+  title: string,
+  alternates: string[],
+  variant: number,
+) {
   await mockControl(gate.api, { action: "load", file: SCENARIO, case: scenarioCase });
   await clearJournal(gate.api);
   await gate.app.updateSettings({
@@ -51,12 +56,18 @@ async function uploadUnder(page: Page, scenarioCase: string, title: string, alte
     refusalFields: true,
     useFallbackModels: true,
   });
-  return gate.uploadPage(page, chapterNumber, title, VARIANT_BASE + chapterNumber);
+  return gate.uploadPage(page, variant, title, variant);
 }
 
 /** The shared starting point: a page with B and C declined everywhere and open for review. */
-async function pageWithOpenDeclines(page: Page, scenarioCase: string, title: string, dir: string) {
-  const uploaded = await uploadUnder(page, scenarioCase, title, [F]);
+async function pageWithOpenDeclines(
+  page: Page,
+  scenarioCase: string,
+  title: string,
+  dir: string,
+  variant: number,
+) {
+  const uploaded = await uploadUnder(page, scenarioCase, title, [F], variant);
   await gate.waitForQuiet(uploaded.imageId, BASE_TRACE.length);
   const journal = await mockJournal(gate.api);
   saveEvidence(dir, "journal-initial.json", journal);
@@ -136,7 +147,7 @@ const REDOS: RedoCase[] = [
   },
 ];
 
-for (const redo of REDOS) {
+for (const [index, redo] of REDOS.entries()) {
   test(`redo from the Reader: ${redo.name}`, async ({ page }) => {
     const dir = `review-${redo.scenarioCase}`;
     const title = `review ${redo.name}`;
@@ -145,6 +156,7 @@ for (const redo of REDOS) {
       redo.scenarioCase,
       title,
       dir,
+      slot(index),
     );
 
     await gate.openReaderFromQueue(page, chapterId, title);
@@ -152,7 +164,9 @@ for (const redo of REDOS) {
     await selectIssue(page, before.C);
     await page.screenshot({ path: evidencePath(dir, "selected.png") });
 
-    await clearJournal(gate.api);
+    // Not cleared: clearing would also reset the scenario's staged answers. The redo's calls are
+    // the journal entries after this point.
+    const since = (await mockJournal(gate.api)).requests.length;
     const redoResponse = page.waitForResponse(
       (r) => r.url().includes(`/ocr-regions/${before.C.id}/redo`) && r.request().method() === "POST",
     );
@@ -165,13 +179,14 @@ for (const redo of REDOS) {
       body: await response.json().catch(() => null),
     });
 
-    await gate.waitForQuiet(imageId, redo.trace.length);
+    await gate.waitForQuiet(imageId, redo.trace.length, since);
     const journal = await mockJournal(gate.api);
     saveEvidence(dir, "journal-redo.json", journal);
     expect(journal.unexpected).toBe(0);
     expect(journal.exhausted).toEqual([]);
     // The wire: exactly the redo's requests, each for C alone.
-    expect(translationCalls(journal).map(shape)).toEqual(redo.trace);
+    const redoCalls = translationCalls({ ...journal, requests: journal.requests.slice(since) });
+    expect(redoCalls.map(shape)).toEqual(redo.trace);
 
     const after = await gate.regions(pageId);
     saveEvidence(dir, "regions-after.json", after);
@@ -199,7 +214,7 @@ for (const redo of REDOS) {
 test("fallback off and an empty list each explain why, and send nothing", async ({ page }) => {
   const dir = "review-unavailable";
   const title = "review unavailable alternates";
-  const { chapterId, regions } = await pageWithOpenDeclines(page, "open-declines", title, dir);
+  const { chapterId, regions } = await pageWithOpenDeclines(page, "open-declines", title, dir, slot(4));
   await clearJournal(gate.api);
 
   const cases = [
@@ -234,7 +249,13 @@ test("fallback off and an empty list each explain why, and send nothing", async 
 test("resolving the last open decline clears its Queue row without new work", async ({ page }) => {
   const dir = "review-resolve";
   const title = "review resolve last";
-  const { chapterId, pageId, imageId, regions } = await pageWithOpenDeclines(page, "open-declines", title, dir);
+  const { chapterId, pageId, imageId, regions } = await pageWithOpenDeclines(
+    page,
+    "open-declines",
+    title,
+    dir,
+    slot(5),
+  );
   await clearJournal(gate.api);
   expect(await openRegions(pageId)).toBe(2);
 
@@ -265,7 +286,7 @@ test("resolving the last open decline clears its Queue row without new work", as
 
 test("a provider block on one page does not park the next clean page", async ({ page }) => {
   const dir = "review-blocked-then-clean";
-  const first = await uploadUnder(page, "blocked-then-clean", "review blocked page", [F]);
+  const first = await uploadUnder(page, "blocked-then-clean", "review blocked page", [F], slot(6));
   await gate.waitForQuiet(first.imageId, 1);
   let journal = await mockJournal(gate.api);
   saveEvidence(dir, "journal-blocked.json", journal);
@@ -280,13 +301,14 @@ test("a provider block on one page does not park the next clean page", async ({ 
   }
 
   // The next page, uploaded straight after, is translated on the same provider.
-  chapterNumber += 1;
-  await clearJournal(gate.api);
-  const second = await gate.uploadPage(page, chapterNumber, "review clean page", VARIANT_BASE + chapterNumber);
-  await gate.waitForQuiet(second.imageId, 1);
+  // The journal is not cleared: that would also re-arm the one-shot 403.
+  const since = journal.requests.length;
+  const second = await gate.uploadPage(page, slot(6, 1), "review clean page", slot(6, 1));
+  await gate.waitForQuiet(second.imageId, 1, since);
   journal = await mockJournal(gate.api);
   saveEvidence(dir, "journal-clean.json", journal);
-  expect(translationCalls(journal).map(shape)).toEqual([`${P} full A+B+C+D`]);
+  const cleanCalls = translationCalls({ ...journal, requests: journal.requests.slice(since) });
+  expect(cleanCalls.map(shape)).toEqual([`${P} full A+B+C+D`]);
   const clean = await gate.regions(second.pageId);
   for (const target of ["A", "B", "C", "D"]) {
     expect(clean[target].translatedText).toBe(`Line ${target}`);
@@ -295,7 +317,7 @@ test("a provider block on one page does not park the next clean page", async ({ 
 
 test("hybrid QA: a missing vision verdict keeps the prepared edit", async ({ page }) => {
   const dir = "review-hybrid-missing-vision";
-  const uploaded = await uploadUnder(page, "hybrid-missing-vision", "review hybrid missing vision", []);
+  const uploaded = await uploadUnder(page, "hybrid-missing-vision", "review hybrid missing vision", [], slot(7));
   await gate.waitForQuiet(uploaded.imageId, 1);
   await expect
     .poll(async () => (await mockJournal(gate.api)).requests.some((r) => r.task === "qa_vision"), { timeout: 120_000 })

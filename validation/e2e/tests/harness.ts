@@ -151,8 +151,10 @@ export class Gate {
   }
 
   /** Wait until the image's work has gone quiet (no pending or running job) after at least
-   * `minTranslations` translation calls reached the mock router. */
-  async waitForQuiet(imageId: string, minTranslations: number) {
+   * `minTranslations` translation calls reached the mock router (counting from journal entry
+   * `sinceRequest`, so a later step can wait for its own calls without clearing the journal,
+   * which would also reset the scenario's staged answers). */
+  async waitForQuiet(imageId: string, minTranslations: number, sinceRequest = 0) {
     const deadline = Date.now() + Number(process.env.GATE_PIPELINE_TIMEOUT_S ?? 600) * 1000;
     let quietSince = 0;
     for (;;) {
@@ -160,7 +162,8 @@ export class Gate {
       const mine = jobs.filter((j) => j.imageId === imageId);
       const running = mine.filter((j) => j.status === "PENDING" || j.status === "PROCESSING");
       const journal = await mockJournal(this.api);
-      const enough = translationCalls(journal).length >= minTranslations;
+      const recent = { ...journal, requests: journal.requests.slice(sinceRequest) };
+      const enough = translationCalls(recent).length >= minTranslations;
       if (running.length === 0 && enough) {
         quietSince ||= Date.now();
         if (Date.now() - quietSince > 8000) return mine;
