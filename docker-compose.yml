@@ -361,6 +361,14 @@ services:
       # here: each job carries the values it was queued with. This is only the context, in
       # pixels, kept around each region when crops are on.
       - QA_VLM_TILE_MARGIN=${QA_VLM_TILE_MARGIN:-24}
+      # Vision-QA deadlines (docs/reference/configuration_guide.md): the global fallback, explicit
+      # per-model overrides as JSON, the opt-in adaptive rule, and the cap on calls still running
+      # past their deadline. The output cap applies when a reasoning effort is set in Settings.
+      - QA_VLM_MODEL_DEADLINE_S=${QA_VLM_MODEL_DEADLINE_S:-55}
+      - QA_VLM_MODEL_DEADLINES=${QA_VLM_MODEL_DEADLINES:-}
+      - QA_VLM_ADAPTIVE_DEADLINES=${QA_VLM_ADAPTIVE_DEADLINES:-false}
+      - QA_LATE_CALLS_MAX=${QA_LATE_CALLS_MAX:-4}
+      - LLM_MAX_OUTPUT_TOKENS_CAP=${LLM_MAX_OUTPUT_TOKENS_CAP:-32000}
       - TL_FALLBACK_MODEL=${TL_FALLBACK_MODEL:-}
       # OpenRouter hosts to skip (2026-10-06: fp4 builds, Relace, OpenInference and Wafer ignored the
       # reasoning budget or crawled). Unset keeps these; set one empty to turn that filter off.

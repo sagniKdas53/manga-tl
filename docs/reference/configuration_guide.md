@@ -82,6 +82,13 @@ Performs safety/formatting checks on the translations before final rendering.
 | `QA_LLM_MODEL_LIST` | Fallback text models (comma-separated) | `deepseek/deepseek-v4-flash` |
 | `QA_VLM_MODEL` | The default vision-model for layout/rendering QA checks | `google/gemini-3.1-flash-lite` |
 | `QA_VLM_MODEL_LIST` | Fallback vision models (comma-separated) | `google/gemini-3.1-flash-lite,google/gemma-4-26b-a4b-it:free` |
+| `QA_VLM_MODEL_DEADLINE_S` | Seconds one vision-QA model gets (retries included) before the chain moves on. The global fallback for every model without an override | `55` |
+| `QA_VLM_MODEL_DEADLINES` | Explicit per-model deadlines, JSON: `{"model/id": 120}` or, scoped to a provider, `{"openrouter": {"model/id": 95}}` (a provider-scoped entry wins). Use it for a model known to answer slowly rather than raising the global deadline | unset |
+| `QA_VLM_ADAPTIVE_DEADLINES` | Opt-in. Five deadline misses in a row for one model raise its deadline by half, up to 180 s, for six hours; a timely reply resets the streak. 429 cooldowns, truncated replies and incompatible hosts never count. State is in Redis (`qa_deadline:*`) and is never needed for correctness | `false` |
+| `QA_LATE_CALLS_MAX` | Calls past their deadline that may still be running across the worker. Beyond it, the next deadline-bound call is skipped (QA reason `late_backlog`) instead of starting another thread | `4` |
+| `LLM_MAX_OUTPUT_TOKENS_CAP` | Ceiling on one call's output tokens, reasoning included, when a reasoning effort is set in Settings | `32000` |
+
+> **Late usage.** A call abandoned at its deadline keeps running and may still be billed. Its reply is never applied; its usage is sent to `POST /api/internal/jobs/{id}/late-usage` under the call's immutable ID, which the backend also uses to deduplicate the on-time cost breakdown (`job_costs.call_id`, rows marked `late`). A late report the backend refuses or that fails three times is logged as `unreconciled call …` and kept in the Redis list `late_usage:unreconciled` (newest 1000) for reconciliation by hand. No missing charge is estimated.
 
 > **QA mode** is not an environment variable. Choose it in **Settings** (`auto`, `vlm`, `hybrid`, `llm` or `none`), or per chapter or series, which beats the global value. `none` turns QA off: the job still runs and auto-passes every region without calling a model. With `auto` and both VLM and LLM models available, QA uses **`vlm`** (to save the extra calls of the two-step `hybrid` pipeline); choose `hybrid` explicitly if you want it.
 

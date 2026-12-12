@@ -206,6 +206,9 @@ pub fn qa_incomplete_cause(accounting: &Value) -> Option<String> {
             "no compatible endpoint (pick a model that supports this request)".to_string()
         }
         "deadline" => "no answer before the deadline".to_string(),
+        "late_backlog" => {
+            "skipped while too many calls past their deadline were still running".to_string()
+        }
         "refused" => "the model declined".to_string(),
         "truncated" => "the reply was cut off".to_string(),
         "rate_limited" => "rate limited".to_string(),
@@ -6869,6 +6872,18 @@ mod qa_coverage_tests {
             qa_incomplete_cause(&json!({"qaResponseIntegrity": {"complete": false}})),
             None
         );
+    }
+
+    #[test]
+    fn a_rung_skipped_for_the_late_backlog_says_so() {
+        let acc = staged(json!([
+            {"stage": "vision", "complete": false, "remaining": [], "attempts": [
+                {"model": "v1", "reason": "late_backlog", "elapsedMs": 0}]},
+        ]));
+        let cause = qa_incomplete_cause(&acc).unwrap();
+        assert!(cause.starts_with(
+            "vision QA stopped at v1: skipped while too many calls past their deadline were still running"
+        ));
     }
 
     fn id() -> String {
