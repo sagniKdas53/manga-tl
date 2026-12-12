@@ -740,6 +740,66 @@ describe("QueueManager", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps an older job's failure that lands after a newer job's row", async () => {
+    let emit: ((event: { type: string; data: string }) => void) | null = null;
+    (useNotifications as Mock).mockReturnValue({
+      subscribe: vi.fn((cb) => {
+        emit = cb;
+        return () => {};
+      }),
+    });
+    const older = new Date(Date.now() - 60_000).toISOString();
+    const newer = new Date(Date.now() - 1000).toISOString();
+    const base = {
+      imageId: "img-6",
+      payload: JSON.stringify({ pageNumber: 6 }),
+      attempt: 1,
+      maxAttempts: 3,
+    };
+    const running = {
+      ...base,
+      id: "job-new",
+      type: "region-redo-tl",
+      status: "PROCESSING",
+      error: null,
+      createdAt: newer,
+      updatedAt: newer,
+    };
+    const failure = {
+      ...base,
+      id: "job-old",
+      type: "translation",
+      status: "FAILED",
+      error: "Declined",
+      createdAt: older,
+      updatedAt: new Date().toISOString(),
+    };
+    let jobs: unknown[] = [running];
+    (safeFetch as Mock).mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ isPaused: false, jobs }),
+      }),
+    );
+
+    render(<QueueManagerWrapper />);
+    fireEvent.click(screen.getByTitle("Queue Manager"));
+    await waitFor(() =>
+      expect(screen.getAllByRole("listitem")).toHaveLength(1),
+    );
+
+    jobs = [running, failure];
+    act(() => {
+      emit!({ type: "job_update", data: JSON.stringify(failure) });
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("listitem", { name: "Page 6: Failed at Translation" }),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  });
+
   it("names the stage a finished job is waiting to be handed to", async () => {
     // One row per pipeline: fetchJobs keys by imageId, so a COMPLETED row means stage N is
     // done and stage N+1 has not been enqueued yet. Mid-chain stages should say what is

@@ -1041,7 +1041,7 @@ pub async fn translation_callback(
             if let Some(record) = payload.get("refusalAb") {
                 record_refusal_run(&state, &identity, image_id, page_uuid, record).await;
             }
-            settle_translation_outcome(&state, &identity.job_id, page_uuid, &translations).await;
+            settle_translation_outcome(&state, &identity, page_uuid, &translations).await;
             StatusCode::OK.into_response()
         }
         Err(err) => {
@@ -1086,7 +1086,7 @@ pub fn translation_stage_failed(translations: &[Value]) -> Option<(usize, usize)
 
 async fn settle_translation_outcome(
     state: &AppState,
-    job_id: &str,
+    identity: &coordinator::CallbackIdentity,
     page_id: Option<Uuid>,
     translations: &[Value],
 ) {
@@ -1095,12 +1095,18 @@ async fn settle_translation_outcome(
             "Translation failed for {exhausted} of {eligible} regions (no usable answer after \
              retries); retry the stage"
         );
+        // Fenced like mark_needs_review: only the attempt whose callback was applied settles its
+        // own outcome. A stale callback whose claim was refused writes nothing here.
         if let Ok(Some(job)) = sqlx::query_as::<_, Job>(
             "UPDATE jobs SET status = 'FAILED', error = $2, updated_at = now() \
-             WHERE id = $1 AND status = 'COMPLETED' RETURNING *",
+             WHERE id = $1 AND status = 'COMPLETED' AND callback_applied_at IS NOT NULL \
+               AND attempt = $3 AND input_generation = $4 AND lease_token = $5 RETURNING *",
         )
-        .bind(job_id)
+        .bind(&identity.job_id)
         .bind(&message)
+        .bind(identity.attempt)
+        .bind(identity.input_generation)
+        .bind(&identity.lease_token)
         .fetch_optional(&state.pool)
         .await
             && let Some(image_id) = job.image_id
@@ -1119,7 +1125,7 @@ async fn settle_translation_outcome(
     if let Some(page_id) = page_id
         && coordinator::page_has_open_review(&state.pool, page_id).await
     {
-        coordinator::mark_needs_review(state, job_id).await;
+        coordinator::mark_needs_review(state, identity).await;
     }
 }
 
@@ -1781,7 +1787,7 @@ pub async fn qa_callback(
         && let Some(page_id) = page_id_of(&payload)
         && coordinator::page_has_open_review(&state.pool, page_id).await
     {
-        coordinator::mark_needs_review(&state, &identity.job_id).await;
+        coordinator::mark_needs_review(&state, &identity).await;
     }
     match result {
         Ok("COMPLETED") => {
