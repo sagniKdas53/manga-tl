@@ -435,7 +435,8 @@ test("two same-kind redos from different tabs each wait for their own job", asyn
   );
   const since = (await mockJournal(gate.api)).requests.length;
   const pending = (tab: Page, region: Region) =>
-    inspector(tab).getByRole("status").filter({ hasText: `Redoing translation on #${region.bubbleReadingOrder}` });
+    // The pending line itself, not the issue card's own status box that holds it.
+    inspector(tab).getByText(new RegExp(`^Redoing translation on #${region.bubbleReadingOrder}…$`));
   const redoOf = (tab: Page, region: Region) =>
     tab.waitForResponse((r) => r.url().includes(`/ocr-regions/${region.id}/redo`) && r.request().method() === "POST");
   const redoButton = (tab: Page) => inspector(tab).getByRole("button", { name: "Redo translation", exact: true });
