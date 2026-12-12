@@ -175,6 +175,58 @@ pub fn qa_skipped(accounting: &Value) -> Vec<(String, String)> {
 
 /// Checks the verdict set against the stated targets and the worker's raw-response integrity
 /// report. Pure, so every rejection rule is unit-tested without a database.
+/// Why an incomplete QA stopped, from the worker's per-stage records (refusal plan §6):
+/// the stage, the last model it actually asked, the reason code, its elapsed time and reported
+/// tokens. The vision stage decides QA, so its record is preferred; a list of missing region IDs
+/// alone says nothing a person can act on. `None` for a worker that sends no stage records.
+pub fn qa_incomplete_cause(accounting: &Value) -> Option<String> {
+    let stages = accounting
+        .get("qaResponseIntegrity")?
+        .get("stages")?
+        .as_array()?;
+    let incomplete = |name: &str| {
+        stages.iter().find(|s| {
+            s.get("stage").and_then(Value::as_str) == Some(name)
+                && s.get("complete").and_then(Value::as_bool) == Some(false)
+        })
+    };
+    let stage = incomplete("vision").or_else(|| incomplete("text"))?;
+    let name = stage.get("stage").and_then(Value::as_str).unwrap_or("QA");
+    let Some(last) = stage
+        .get("attempts")
+        .and_then(Value::as_array)
+        .and_then(|a| a.last())
+    else {
+        return Some(format!("{name} QA had no model to ask"));
+    };
+    let text = |key: &str| last.get(key).and_then(Value::as_str).unwrap_or("-");
+    let number = |key: &str| last.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let reason = match text("reason") {
+        "no_compatible_endpoint" => {
+            "no compatible endpoint (pick a model that supports this request)".to_string()
+        }
+        "deadline" => "no answer before the deadline".to_string(),
+        "refused" => "the model declined".to_string(),
+        "truncated" => "the reply was cut off".to_string(),
+        "rate_limited" => "rate limited".to_string(),
+        "missing_verdict" => "the reply left regions without a verdict".to_string(),
+        other => other.to_string(),
+    };
+    let exhausted = stage
+        .get("remaining")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    Some(format!(
+        "{name} QA stopped at {model}: {reason} after {secs:.1} s ({prompt} in / {completion} out \
+         tokens){tail}",
+        model = text("model"),
+        secs = number("elapsedMs") as f64 / 1000.0,
+        prompt = number("promptTokens"),
+        completion = number("completionTokens"),
+        tail = if exhausted { ", chain exhausted" } else { "" },
+    ))
+}
+
 pub fn qa_coverage_problems(
     results: &[Value],
     accounting: &Value,
@@ -5528,16 +5580,21 @@ pub async fn handle_qa_callback(
             // FAILED, with the cause, so the queue shows it and offers Retry. A retry re-runs QA
             // against the same bound artifact; a newer revision gets its own QA instead.
             if let Some(job_id) = job_id {
-                let summary = format!(
-                    "QA incomplete ({} problem(s)): {}",
-                    problems.len(),
-                    problems
-                        .iter()
-                        .take(3)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                );
+                let listed = problems
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let summary = match qa_incomplete_cause(accounting) {
+                    Some(cause) => {
+                        format!(
+                            "QA incomplete ({} problem(s)): {cause}. {listed}",
+                            problems.len()
+                        )
+                    }
+                    None => format!("QA incomplete ({} problem(s)): {listed}", problems.len()),
+                };
                 mark_claimed_callback_failed(state, job_id, &summary).await;
             }
             return Ok("QA_INCOMPLETE");
@@ -6741,6 +6798,48 @@ mod textbox_tests {
 mod qa_coverage_tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    fn staged(stages: Value) -> Value {
+        json!({"qaResponseIntegrity": {"complete": false, "errors": [], "stages": stages}})
+    }
+
+    #[test]
+    fn an_incomplete_qa_names_its_last_vision_rung() {
+        let acc = staged(json!([
+            {"stage": "text", "complete": false, "remaining": [], "attempts": [
+                {"model": "t", "reason": "deadline", "elapsedMs": 1000}]},
+            {"stage": "vision", "complete": false, "remaining": [], "attempts": [
+                {"model": "v1", "reason": "refused", "elapsedMs": 200},
+                {"model": "v2", "reason": "no_compatible_endpoint", "elapsedMs": 1500,
+                 "promptTokens": 1200, "completionTokens": 0}]},
+        ]));
+        let cause = qa_incomplete_cause(&acc).unwrap();
+        assert!(cause.starts_with("vision QA stopped at v2: no compatible endpoint"));
+        assert!(cause.contains("after 1.5 s (1200 in / 0 out tokens)"));
+        assert!(cause.ends_with(", chain exhausted"));
+    }
+
+    #[test]
+    fn a_complete_vision_stage_falls_back_to_the_text_record_or_nothing() {
+        let text_only = staged(json!([
+            {"stage": "text", "complete": false, "remaining": ["t2"], "attempts": [
+                {"model": "t1", "reason": "deadline", "elapsedMs": 55000}]},
+            {"stage": "vision", "complete": true, "attempts": []},
+        ]));
+        let cause = qa_incomplete_cause(&text_only).unwrap();
+        assert!(cause.starts_with("text QA stopped at t1: no answer before the deadline"));
+        assert!(!cause.contains("chain exhausted"));
+        assert_eq!(
+            qa_incomplete_cause(&staged(
+                json!([{"stage": "vision", "complete": false, "attempts": []}])
+            )),
+            Some("vision QA had no model to ask".into())
+        );
+        assert_eq!(
+            qa_incomplete_cause(&json!({"qaResponseIntegrity": {"complete": false}})),
+            None
+        );
+    }
 
     fn id() -> String {
         Uuid::new_v4().to_string()
