@@ -1708,26 +1708,55 @@ pub async fn move_chapter(
         .bind(settings.cleanup_halo_grow)
         .fetch_one(&mut *tx)
         .await?;
-        // Refusal plan §4: a chapter that inherited the old series' refusal list keeps it when
-        // `keepSettings` asks to, unless the new series already says the same.
-        let moved = match (
-            &source.tl_refusal_fallback_models,
-            &target.tl_refusal_fallback_models,
-        ) {
-            (Some(from), to)
-                if dto.keepSettings
-                    && moved.tl_refusal_fallback_models.is_none()
-                    && to.as_ref().map(|l| &l.0) != Some(&from.0) =>
-            {
+        // Refusal plan §4: a chapter that inherited its refusal list (from the old series or from
+        // System Settings) keeps the list it resolved to when `keepSettings` asks to, unless it
+        // resolves to the same list in the new series.
+        let moved = if dto.keepSettings && moved.tl_refusal_fallback_models.is_none() {
+            let before_provider = resolve_model(
+                chapter.tl_provider.as_deref(),
+                source.tl_provider.as_deref(),
+                &global.tl_provider,
+            );
+            let after_provider = resolve_model(
+                moved.tl_provider.as_deref(),
+                target.tl_provider.as_deref(),
+                &global.tl_provider,
+            );
+            let before = crate::settings::resolve_tl_refusal_list(
+                &state.pool,
+                &global,
+                &before_provider,
+                None,
+                source
+                    .tl_refusal_fallback_models
+                    .as_ref()
+                    .map(|l| l.0.as_slice()),
+            )
+            .await;
+            let after = crate::settings::resolve_tl_refusal_list(
+                &state.pool,
+                &global,
+                &after_provider,
+                None,
+                target
+                    .tl_refusal_fallback_models
+                    .as_ref()
+                    .map(|l| l.0.as_slice()),
+            )
+            .await;
+            if before != after {
                 sqlx::query_as(
                     "UPDATE chapters SET tl_refusal_fallback_models = $2 WHERE id = $1 RETURNING *",
                 )
                 .bind(moved.id)
-                .bind(from)
+                .bind(sqlx::types::Json(before))
                 .fetch_one(&mut *tx)
                 .await?
+            } else {
+                moved
             }
-            _ => moved,
+        } else {
+            moved
         };
 
         // After the chapter has left: deleting first would take it along by cascade.

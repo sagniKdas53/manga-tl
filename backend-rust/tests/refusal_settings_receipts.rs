@@ -1136,6 +1136,60 @@ async fn chapter_and_series_refusal_lists_win_over_settings() {
         json!(["series-alt-b", "series-alt-a"])
     );
 
+    // A chapter that inherited all the way to System Settings keeps that list too, when the series
+    // it moves to has its own.
+    let (status, _, inheriting) = send(
+        app.clone(),
+        "POST",
+        &format!("/tlhub/api/series/{other_id}/chapters"),
+        Some(&token),
+        Some(json!({ "chapterNumber": 9.0 }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inheriting}");
+    let inheriting_id = inheriting["id"].as_str().unwrap().to_string();
+    chapters.push(Uuid::parse_str(&inheriting_id).unwrap());
+    assert_eq!(
+        inheriting["tlRefusalFallbackModels"],
+        serde_json::Value::Null
+    );
+    assert_ne!(
+        inheriting["resolvedTlRefusalFallbackModels"],
+        json!(["third-alt"])
+    );
+    let (status, _, third) = send(
+        app.clone(),
+        "POST",
+        "/tlhub/api/series",
+        Some(&token),
+        Some(
+            json!({
+                "title": format!("__alt-e2e-overrides-{}", Uuid::new_v4()),
+                "originalLanguage": "ja",
+                "readingDirection": "rightToLeft",
+                "tlRefusalFallbackModels": ["third-alt"],
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{third}");
+    let third_id = third["id"].as_str().unwrap().to_string();
+    let (status, _, moved) = send(
+        app.clone(),
+        "POST",
+        &format!("/tlhub/api/series/chapters/{inheriting_id}/move"),
+        Some(&token),
+        Some(json!({ "seriesId": third_id, "keepSettings": true }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    // Pinned, not handed to the new series. The exact list is System Settings' at the time of the
+    // move, which another test in this binary may be editing concurrently, so compare loosely.
+    let pinned = &moved["chapter"]["tlRefusalFallbackModels"];
+    assert!(pinned.is_array(), "pinned on the chapter: {pinned}");
+    assert_ne!(pinned, &json!(["third-alt"]));
+
     let _ = sqlx::query("DELETE FROM jobs WHERE image_id = ANY($1)")
         .bind(&images)
         .execute(&pool)
@@ -1153,7 +1207,7 @@ async fn chapter_and_series_refusal_lists_win_over_settings() {
         .execute(&pool)
         .await;
     let _ = sqlx::query("DELETE FROM series WHERE id = ANY($1::uuid[])")
-        .bind(vec![series_id.clone(), other_id.clone()])
+        .bind(vec![series_id.clone(), other_id.clone(), third_id.clone()])
         .execute(&pool)
         .await;
     let _ = sqlx::query("DELETE FROM users WHERE email = $1")
