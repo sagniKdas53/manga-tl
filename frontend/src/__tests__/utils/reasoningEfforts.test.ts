@@ -104,4 +104,24 @@ describe("reasoning efforts", () => {
     ]);
     expect(qaStageModels({ ...base, qaMode: "none" })).toEqual([]);
   });
+
+  it("falls an explicit QA mode back to the other when only that one is usable", () => {
+    expect(
+      ids(qaStageModels({ ...base, qaMode: "vlm", qaVlmModel: "" })),
+    ).toEqual(["l1"]);
+    expect(
+      ids(qaStageModels({ ...base, qaMode: "llm", qaLlmModel: "" })),
+    ).toEqual(["v1", "v2"]);
+    // Neither usable: the explicit mode stays, as the backend keeps it.
+    expect(
+      ids(
+        qaStageModels({
+          ...base,
+          qaMode: "vlm",
+          qaVlmModel: "",
+          qaLlmModel: "",
+        }),
+      ),
+    ).toEqual([undefined, "v2"]);
+  });
 });

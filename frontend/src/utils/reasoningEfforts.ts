@@ -92,7 +92,8 @@ export function translationStageModels(
 
 /**
  * The QA models a job can call under the global QA mode, resolved the way the backend resolves it
- * when queuing: `auto` is vision QA when a vision model is usable, else text QA; `hybrid` uses both.
+ * when queuing: `auto` is vision QA when a vision model is usable, else text QA; an explicit `vlm`
+ * or `llm` switches to the other when only the other is usable; `hybrid` uses both.
  */
 export function qaStageModels(
   settings: SystemSettingsDto,
@@ -101,8 +102,11 @@ export function qaStageModels(
   const tasks = settings.providerModelsMap?.[provider] ?? {};
   const vlmUsable = !!settings.qaVlmModel && (tasks.qaVLM?.length ?? 0) > 0;
   const llmUsable = !!settings.qaLlmModel && (tasks.qaLLM?.length ?? 0) > 0;
-  let mode = settings.qaMode ?? "auto";
+  let mode = (settings.qaMode ?? "auto").toLowerCase();
   if (mode === "auto") mode = vlmUsable ? "vlm" : llmUsable ? "llm" : "none";
+  // An explicit mode falls back to the other one when only that one is usable, as when queuing.
+  else if (mode === "vlm" && !vlmUsable && llmUsable) mode = "llm";
+  else if (mode === "llm" && !llmUsable && vlmUsable) mode = "vlm";
   const vision = catalogModels(settings, provider, "qaVLM", [
     settings.qaVlmModel,
     ...(settings.qaVlmFallbackModels ?? []),
