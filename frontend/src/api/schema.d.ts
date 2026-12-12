@@ -2924,13 +2924,18 @@ export interface operations {
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Applied (empty body), or acknowledged without a write for a job a result callback already finished (status and terminal set). */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": Record<string, never>;
+                    "application/json": {
+                        /** @description The job's stored terminal status (COMPLETED, FAILED or NEEDS_REVIEW). */
+                        status?: string;
+                        /** @description True when the job had already finished and this update changed nothing; the worker stops its heartbeat. */
+                        terminal?: boolean;
+                    };
                 };
             };
             /** @description Not the current job attempt: superseded, already applied, or an illegal state transition. */

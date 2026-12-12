@@ -969,6 +969,34 @@ async fn full_pipeline_walks_every_stage() {
         Some(replay.to_string()),
     )
     .await;
+    // A stale attempt's all-failed result must not settle the applied run's outcome either: its
+    // claim is refused, and the stage verdict is fenced by the attempt that was applied.
+    let status_of = |pool: sqlx::PgPool, id: String| async move {
+        sqlx::query_scalar::<_, String>("SELECT status FROM jobs WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let settled = status_of(pool.clone(), tl_job_id.clone()).await;
+    let mut stale_failure = translation_callback.clone();
+    stale_failure["translations"][0]["translatedText"] = serde_json::Value::Null;
+    stale_failure["translations"][0]["translationFailed"] = serde_json::json!(true);
+    stale_failure["translations"][0]["failureReason"] = serde_json::json!("unavailable");
+    request_with_headers(
+        &app,
+        "POST",
+        "/tlhub/api/internal/jobs/callback/translation",
+        &stale_headers,
+        Some(stale_failure.to_string()),
+    )
+    .await;
+    assert_eq!(
+        status_of(pool.clone(), tl_job_id.clone()).await,
+        settled,
+        "a refused stale callback leaves the applied outcome alone"
+    );
+
     let (rows, channel): (i64, Option<String>) = sqlx::query_as(
         "SELECT COUNT(*), MIN(channel) FROM translation_refusal_runs WHERE job_id = $1",
     )
@@ -2960,7 +2988,7 @@ async fn a_parked_job_defers_without_spending_an_attempt_and_finishes_once() {
     assert_eq!(status, StatusCode::CONFLICT);
 
     // One terminal writer: a late heartbeat of the same identity is told the stored outcome.
-    sqlx::query("UPDATE jobs SET status = 'COMPLETED' WHERE id = $1")
+    sqlx::query("UPDATE jobs SET status = 'COMPLETED', callback_applied_at = now() WHERE id = $1")
         .bind(&job_id)
         .execute(&pool)
         .await
@@ -2977,8 +3005,26 @@ async fn a_parked_job_defers_without_spending_an_attempt_and_finishes_once() {
     assert_eq!(answer["status"], "COMPLETED");
     assert_eq!(answer["terminal"], true);
 
-    // A run that finished with review work keeps that outcome through a trailing COMPLETED.
-    assert!(manga_backend::jobs::coordinator::mark_needs_review(&state, &job_id).await);
+    // A run that finished with review work keeps that outcome through a trailing COMPLETED. Only
+    // the attempt whose callback was applied may relabel it.
+    let (attempt, input_generation, lease_token): (i32, i32, String) =
+        sqlx::query_as("SELECT attempt, input_generation, lease_token FROM jobs WHERE id = $1")
+            .bind(&job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let applied = manga_backend::jobs::coordinator::CallbackIdentity {
+        job_id: job_id.clone(),
+        attempt,
+        input_generation,
+        lease_token,
+    };
+    let superseded = manga_backend::jobs::coordinator::CallbackIdentity {
+        attempt: attempt - 1,
+        ..applied.clone()
+    };
+    assert!(!manga_backend::jobs::coordinator::mark_needs_review(&state, &superseded).await);
+    assert!(manga_backend::jobs::coordinator::mark_needs_review(&state, &applied).await);
     let (status, ..) = worker_status(
         &app,
         &pool,
@@ -3008,7 +3054,7 @@ async fn a_parked_job_defers_without_spending_an_attempt_and_finishes_once() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert!(!manga_backend::jobs::coordinator::mark_needs_review(&state, &job_id).await);
+    assert!(!manga_backend::jobs::coordinator::mark_needs_review(&state, &applied).await);
 
     let _ = sqlx::query("DELETE FROM jobs WHERE page_id = $1")
         .bind(page_id)

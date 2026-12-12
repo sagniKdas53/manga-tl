@@ -1436,12 +1436,18 @@ pub async fn page_has_open_review(pool: &PgPool, page_id: Uuid) -> bool {
 /// Refusal plan §7: a run that finished with explained manual work ends as NEEDS_REVIEW, a
 /// terminal *outcome* and not a runnable state. Only a row the callback already completed is
 /// changed, so a FAILED job (or one superseded since) stays as it is. Returns whether it changed.
-pub async fn mark_needs_review(state: &AppState, job_id: &str) -> bool {
+pub async fn mark_needs_review(state: &AppState, identity: &CallbackIdentity) -> bool {
+    // Fenced by the attempt that applied its callback: a late callback from a superseded attempt
+    // must not relabel the outcome of the attempt that replaced it.
     let row: Option<Job> = sqlx::query_as(
         "UPDATE jobs SET status = 'NEEDS_REVIEW', updated_at = now() \
-         WHERE id = $1 AND status = 'COMPLETED' RETURNING *",
+         WHERE id = $1 AND status = 'COMPLETED' AND callback_applied_at IS NOT NULL \
+           AND attempt = $2 AND input_generation = $3 AND lease_token = $4 RETURNING *",
     )
-    .bind(job_id)
+    .bind(&identity.job_id)
+    .bind(identity.attempt)
+    .bind(identity.input_generation)
+    .bind(&identity.lease_token)
     .fetch_optional(&state.pool)
     .await
     .ok()

@@ -114,14 +114,28 @@ const isExpiredCompletion = (job: Pick<Job, "status" | "updatedAt">): boolean =>
  * vanished from the Queue before anyone had retried or cleared it (refusal plan §7).
  */
 const rowFor = (
-  rows: Pick<Job, "id" | "imageId" | "status">[],
-  job: Pick<Job, "id" | "imageId">,
+  rows: Pick<Job, "id" | "imageId" | "status" | "jobCreatedAt">[],
+  job: Pick<Job, "id" | "imageId"> & {
+    status?: string;
+    createdAt?: string | null;
+  },
 ): number => {
   const own = rows.findIndex((r) => r.id === job.id);
   if (own !== -1) return own;
-  return rows.findIndex(
+  const shared = rows.findIndex(
     (r) => r.imageId === job.imageId && r.status !== "FAILED",
   );
+  // An older job's failure arriving after a newer job's row exists is not that row's news: folded
+  // into it, the older createdAt loses and the failure vanishes. It gets a row of its own.
+  if (
+    shared !== -1 &&
+    job.status === "FAILED" &&
+    job.createdAt &&
+    rows[shared].jobCreatedAt &&
+    new Date(job.createdAt) < new Date(rows[shared].jobCreatedAt)
+  )
+    return -1;
+  return shared;
 };
 
 const pipelineStages = [
@@ -536,6 +550,8 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
             const existingIndex = rowFor(prev, {
               id: data.jobId || data.id,
               imageId,
+              status: data.status,
+              createdAt: data.createdAt,
             });
             const updated = [...prev];
 
