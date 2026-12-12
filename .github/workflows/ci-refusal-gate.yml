@@ -70,7 +70,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq fonts-noto-cjk
-          python -m pip install pillow
+          # Pillow in its own venv, first on PATH for the run script's python3; never the
+          # runner's Python.
+          python -m venv "$RUNNER_TEMP/page-venv"
+          "$RUNNER_TEMP/page-venv/bin/python" -m pip install pillow
+          echo "$RUNNER_TEMP/page-venv/bin" >> "$GITHUB_PATH"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

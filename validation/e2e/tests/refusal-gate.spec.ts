@@ -157,7 +157,11 @@ for (const refusalFields of [true, false]) {
       const rendered = await request.get(`api/pages/${pageId}/rendered`, {
         headers: { Authorization: `Bearer ${session.token}` },
       });
-      if (rendered.ok()) writeFileSync(evidencePath(dir, "rendered.png"), await rendered.body());
+      // "ready" is the render job's row; the user gets the artifact only if it downloads.
+      expect(rendered.ok(), `rendered page: ${rendered.status()}`).toBeTruthy();
+      const png = await rendered.body();
+      expect(png.subarray(0, 8).toString("hex"), "rendered page is a PNG").toBe("89504e470d0a1a0a");
+      writeFileSync(evidencePath(dir, "rendered.png"), png);
 
       // The Queue, and from it the Reader for a page with an open decline.
       const open = Object.values(gateCase.outcome).some((v) => v === null);
