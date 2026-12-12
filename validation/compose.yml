@@ -200,7 +200,13 @@ services:
   warm-ocr:
     image: ${GATE_IMAGE_PREFIX:-tlgate}-worker
     profiles: [ warm ]
-    environment: *worker-env
+    environment:
+      <<: *worker-env
+      # The worker validates OpenRouter models against openrouter.ai at import; this container can
+      # reach the internet, so keep it off OpenRouter entirely (it only loads the detector).
+      OCR_MODEL_PROVIDER: local
+      TL_MODEL_PROVIDER: local
+      QA_MODEL_PROVIDER: local
     secrets: [ minio_password, internal_api_token, worker_api_secret, api_keys ]
     volumes: *worker-volumes
     networks: [ edge ]
