@@ -407,6 +407,11 @@ pub struct Job {
     #[serde(rename = "type")]
     pub job_type: String,
     pub updated_at: Option<DateTime<Utc>>,
+    /// Refusal plan §5: a PENDING job deferred because every route it could use is parked is not
+    /// dispatched before this time. NULL for every other job. `default` so queries that name
+    /// their columns need not list it.
+    #[sqlx(default)]
+    pub not_before: Option<DateTime<Utc>>,
 }
 
 /// Immutable `page-scene/v1` snapshot. The API path that binds the external page UUID

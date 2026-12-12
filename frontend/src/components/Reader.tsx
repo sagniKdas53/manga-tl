@@ -901,7 +901,8 @@ export const Reader: React.FC<ReaderProps> = ({
         }
         return;
       }
-      if (data.status !== "COMPLETED") return;
+      // NEEDS_REVIEW is a finished run that left work for a person: reload it like a completion.
+      if (data.status !== "COMPLETED" && data.status !== "NEEDS_REVIEW") return;
 
       pageDetailsCache.current.delete(page.id);
       pageDetailsCache.current.delete(page.imageId);

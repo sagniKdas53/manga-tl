@@ -85,7 +85,13 @@ const PipelineRefreshWatcher: React.FC<PipelineRefreshWatcherProps> = ({
       } catch {
         return;
       }
-      if (status !== "COMPLETED" && status !== "FAILED") return;
+      // NEEDS_REVIEW is a finished run with explained manual work: as final as COMPLETED.
+      if (
+        status !== "COMPLETED" &&
+        status !== "FAILED" &&
+        status !== "NEEDS_REVIEW"
+      )
+        return;
 
       if (timer) clearTimeout(timer);
       timer = setTimeout(settle, COALESCE_MS);

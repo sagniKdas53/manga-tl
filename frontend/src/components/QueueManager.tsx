@@ -44,7 +44,15 @@ interface Job {
   type: string;
   imageId: string;
   status:
-    "PENDING" | "PROCESSING" | "FAILED" | "PAUSED" | "COMPLETED" | "DELETED";
+    | "PENDING"
+    | "PROCESSING"
+    | "FAILED"
+    | "PAUSED"
+    | "COMPLETED"
+    | "NEEDS_REVIEW"
+    | "DELETED";
+  /** A deferred PENDING job is not dispatched before this time (its provider is parked). */
+  notBefore?: string | null;
   payload: string | null;
   error: string | null;
   attempt: number;
@@ -96,8 +104,25 @@ const COMPLETED_SWEEP_MS = 2000;
  * lose work from the display for the wrong reason.
  */
 const isExpiredCompletion = (job: Pick<Job, "status" | "updatedAt">): boolean =>
-  job.status === "COMPLETED" &&
+  (job.status === "COMPLETED" || job.status === "NEEDS_REVIEW") &&
   Date.now() - new Date(job.updatedAt).getTime() > COMPLETED_GRACE_MS;
+
+/**
+ * Where an incoming job goes in the list: onto its own row (same job ID), onto its image's row
+ * when that row is the pipeline moving on, or onto a new row when the image's row is a failure a
+ * person still has to see. A newer stage used to replace a failed one by image ID, and the failure
+ * vanished from the Queue before anyone had retried or cleared it (refusal plan §7).
+ */
+const rowFor = (
+  rows: Pick<Job, "id" | "imageId" | "status">[],
+  job: Pick<Job, "id" | "imageId">,
+): number => {
+  const own = rows.findIndex((r) => r.id === job.id);
+  if (own !== -1) return own;
+  return rows.findIndex(
+    (r) => r.imageId === job.imageId && r.status !== "FAILED",
+  );
+};
 
 const pipelineStages = [
   "panel-detection",
@@ -374,12 +399,11 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
         );
 
         setJobs((prevJobs) => {
-          const pipelinesMap = new Map<string, Job>();
-          prevJobs.forEach((p) => pipelinesMap.set(p.imageId, p));
-
+          const rows: Job[] = [...prevJobs];
           const newJobsList: Array<Omit<Job, "jobCreatedAt">> = data.jobs;
           newJobsList.forEach((job) => {
-            const existing = pipelinesMap.get(job.imageId);
+            const index = rowFor(rows, job);
+            const existing = index === -1 ? undefined : rows[index];
 
             // A fetch response can land after an SSE job_update that already carried a
             // newer status for the same job. `createdAt` is fixed for the lifetime of a
@@ -397,19 +421,24 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                 !job.updatedAt ||
                 new Date(job.updatedAt) >= new Date(existing.updatedAt));
 
-            if (!existing || isNewerJob || isSameJobButNewer) {
-              pipelinesMap.set(job.imageId, {
-                ...job,
-                jobCreatedAt: job.createdAt,
-                createdAt: existing ? existing.createdAt : job.createdAt,
-              });
-            }
+            const row = {
+              ...job,
+              jobCreatedAt: job.createdAt,
+              createdAt: existing ? existing.createdAt : job.createdAt,
+            };
+            if (!existing) rows.push(row);
+            else if (isNewerJob || isSameJobButNewer) rows[index] = row;
           });
 
+          // The server lists every job still active; a row it no longer lists is gone, apart
+          // from a completion still inside its grace period.
+          const activeIds = new Set(newJobsList.map((j) => j.id));
           const activeImageIds = new Set(newJobsList.map((j) => j.imageId));
-
-          const finalPipelines = Array.from(pipelinesMap.values()).filter(
-            (p) => activeImageIds.has(p.imageId) && !isExpiredCompletion(p),
+          const finalPipelines = rows.filter(
+            (p) =>
+              (activeIds.has(p.id) ||
+                (activeImageIds.has(p.imageId) && p.status !== "FAILED")) &&
+              !isExpiredCompletion(p),
           );
 
           return sortJobs(finalPipelines);
@@ -499,7 +528,10 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
               return prev.filter((p) => p.imageId !== imageId);
             }
 
-            const existingIndex = prev.findIndex((p) => p.imageId === imageId);
+            const existingIndex = rowFor(prev, {
+              id: data.jobId || data.id,
+              imageId,
+            });
             const updated = [...prev];
 
             if (existingIndex !== -1) {
@@ -762,6 +794,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
   const bucketOf = (job: Job): Bucket => {
     if (job.status === "PROCESSING") return "running";
     if (job.status === "FAILED") return "failed";
+    if (job.status === "NEEDS_REVIEW") return "done";
     if (job.status === "COMPLETED" && !getTransitionTarget(job)) return "done";
     return "waiting";
   };
@@ -774,6 +807,20 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
       return { text: `Failed at ${stage}`, state: "failed" };
     if (job.status === "PAUSED" || (isPaused && job.status === "PENDING"))
       return { text: `Paused before ${stage}`, state: "paused" };
+    if (job.status === "NEEDS_REVIEW")
+      return { text: "Done, needs review", state: "done" };
+    if (
+      job.status === "PENDING" &&
+      job.notBefore &&
+      new Date(job.notBefore).getTime() > now
+    )
+      // §5: deferred because its provider is parked; it spends no attempt waiting.
+      return {
+        text: `Provider paused, ${stage} retries at ${new Date(
+          job.notBefore,
+        ).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
+        state: "waiting",
+      };
     if (job.status === "COMPLETED") {
       const target = getTransitionTarget(job);
       return target

@@ -117,6 +117,7 @@ impl Dispatcher {
             Ok(false) => {}
             Err(_) => return,
         }
+        crate::jobs::coordinator::release_due_deferrals(&self.state).await;
         if self.worker_urls.is_empty() || !self.any_queue_has_items(redis).await {
             return;
         }
@@ -431,12 +432,17 @@ async fn job_still_pending(pool: &sqlx::PgPool, job_id: &str) -> bool {
     if job_id == "unknown" {
         return true;
     }
-    match sqlx::query_scalar::<_, String>("SELECT status FROM jobs WHERE id = $1")
-        .bind(job_id)
-        .fetch_optional(pool)
-        .await
+    // A deferred job's payload (a duplicate delivery, or a resume while parked) is dropped; the
+    // job is pushed again when it is due (`release_due_deferrals`).
+    match sqlx::query_scalar::<_, bool>(
+        "SELECT status = 'PENDING' AND (not_before IS NULL OR not_before <= now()) \
+         FROM jobs WHERE id = $1",
+    )
+    .bind(job_id)
+    .fetch_optional(pool)
+    .await
     {
-        Ok(Some(status)) => status == "PENDING",
+        Ok(Some(dispatchable)) => dispatchable,
         Ok(None) => false,
         Err(err) => {
             tracing::debug!("Could not read job {job_id} before dispatch: {err}");

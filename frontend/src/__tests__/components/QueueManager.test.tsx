@@ -637,6 +637,109 @@ describe("QueueManager", () => {
     });
   });
 
+  it("shows a finished page that needs review, and a job deferred while its provider is parked", async () => {
+    const at = new Date(Date.now() - 1000).toISOString();
+    const later = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const job = (id: string, extra: Record<string, unknown>) => ({
+      id,
+      type: "translation",
+      imageId: `img-${id}`,
+      payload: JSON.stringify({ pageNumber: id === "r" ? 7 : 8 }),
+      error: null,
+      attempt: 1,
+      maxAttempts: 3,
+      createdAt: at,
+      updatedAt: at,
+      ...extra,
+    });
+    (safeFetch as Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        isPaused: false,
+        jobs: [
+          job("r", { type: "qa", status: "NEEDS_REVIEW" }),
+          job("d", { status: "PENDING", notBefore: later }),
+        ],
+      }),
+    });
+
+    render(<QueueManagerWrapper />);
+    fireEvent.click(screen.getByTitle("Queue Manager"));
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("listitem", { name: "Page 7: Done, needs review" }),
+      ).toBeInTheDocument(),
+    );
+    const deferred = screen
+      .getAllByRole("listitem")
+      .map((row) => row.getAttribute("aria-label"))
+      .find((label) => label?.startsWith("Page 8:"));
+    expect(deferred).toMatch(
+      /^Page 8: Provider paused, Translation retries at /,
+    );
+  });
+
+  it("keeps a failed row when a newer job for the same page arrives", async () => {
+    let emit: ((event: { type: string; data: string }) => void) | null = null;
+    (useNotifications as Mock).mockReturnValue({
+      subscribe: vi.fn((cb) => {
+        emit = cb;
+        return () => {};
+      }),
+    });
+    const at = new Date(Date.now() - 1000).toISOString();
+    const failed = {
+      id: "job-f",
+      type: "translation",
+      imageId: "img-5",
+      status: "FAILED",
+      payload: JSON.stringify({ pageNumber: 5 }),
+      error: "Declined",
+      attempt: 3,
+      maxAttempts: 3,
+      createdAt: at,
+      updatedAt: at,
+    };
+    let jobs: unknown[] = [failed];
+    (safeFetch as Mock).mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ isPaused: false, jobs }),
+      }),
+    );
+
+    render(<QueueManagerWrapper />);
+    fireEvent.click(screen.getByTitle("Queue Manager"));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("listitem", { name: "Page 5: Failed at Translation" }),
+      ).toBeInTheDocument(),
+    );
+
+    // A redo for another region of the same page starts: it gets its own row.
+    const redo = {
+      ...failed,
+      id: "job-r",
+      type: "region-redo-tl",
+      status: "PROCESSING",
+      error: null,
+      attempt: 1,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    jobs = [failed, redo];
+    act(() => {
+      emit!({ type: "job_update", data: JSON.stringify(redo) });
+    });
+    await waitFor(() =>
+      expect(screen.getAllByRole("listitem")).toHaveLength(2),
+    );
+    expect(
+      screen.getByRole("listitem", { name: "Page 5: Failed at Translation" }),
+    ).toBeInTheDocument();
+  });
+
   it("names the stage a finished job is waiting to be handed to", async () => {
     // One row per pipeline: fetchJobs keys by imageId, so a COMPLETED row means stage N is
     // done and stage N+1 has not been enqueued yet. Mid-chain stages should say what is

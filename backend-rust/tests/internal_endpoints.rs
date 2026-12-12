@@ -2810,3 +2810,209 @@ async fn an_ocr_overlay_does_not_shrink_the_page_to_one_region() {
         .unwrap();
     cleanup_series(&pool, series_id).await;
 }
+
+/// Refusal plan §5: a job whose routes are all parked is deferred, not failed and not retried. It
+/// goes back to PENDING with the same attempt and a new lease, is not queued again until it is due,
+/// cannot be started early by any delivery, and a run that already finished answers a late
+/// heartbeat or COMPLETED with its stored outcome instead of a conflict.
+#[tokio::test]
+async fn a_parked_job_defers_without_spending_an_attempt_and_finishes_once() {
+    let Some((app, pool, redis, state)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL/REDIS_TEST_ADDR not set");
+        return;
+    };
+    let _queue_guard = QUEUE_GUARD.lock().await;
+    let (series_id, chapter_id, page_id, image_id) = seed_pipeline(&pool).await;
+    manga_backend::jobs::coordinator::start_pipeline(
+        &state,
+        image_id,
+        Some(page_id),
+        Some(chapter_id),
+    )
+    .await;
+    let payload = pop_for_page(&redis, "queue:panel-detection", page_id)
+        .await
+        .expect("the first stage was queued");
+    let job_id = payload["jobId"].as_str().unwrap().to_string();
+    worker_starts(&app, &pool, &job_id).await;
+    let (attempt_before, lease_before): (Option<i32>, Option<String>) =
+        sqlx::query_as("SELECT attempt, lease_token FROM jobs WHERE id = $1")
+            .bind(&job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // Out-of-range waits and a deferral that advances the attempt are refused.
+    for seconds in ["0", "901", "soon"] {
+        let (status, ..) = worker_status(
+            &app,
+            &pool,
+            &job_id,
+            serde_json::json!({"status": "PENDING", "retryAfterSeconds": seconds}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{seconds}");
+    }
+    let (status, ..) = worker_status(
+        &app,
+        &pool,
+        &job_id,
+        serde_json::json!({
+            "status": "PENDING",
+            "retryAfterSeconds": "120",
+            "attempt": (attempt_before.unwrap_or(1) + 1).to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "a deferral keeps its attempt");
+
+    let (status, _, body) = worker_status(
+        &app,
+        &pool,
+        &job_id,
+        serde_json::json!({
+            "status": "PENDING",
+            "retryAfterSeconds": "120",
+            "error": "provider parked",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (state_now, attempt, lease, payload_raw, seconds_left): (
+        String,
+        Option<i32>,
+        Option<String>,
+        String,
+        f64,
+    ) = sqlx::query_as(
+        "SELECT status, attempt, lease_token, payload, \
+                EXTRACT(EPOCH FROM (not_before - now()))::float8 FROM jobs WHERE id = $1",
+    )
+    .bind(&job_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(state_now, "PENDING");
+    assert_eq!(attempt, attempt_before, "no attempt is spent");
+    assert_ne!(lease, lease_before, "a new lease for the deferral");
+    assert!((100.0..=121.0).contains(&seconds_left), "{seconds_left}");
+    let stored: serde_json::Value = serde_json::from_str(&payload_raw).unwrap();
+    assert_eq!(stored["deferrals"], 1);
+    assert_eq!(stored["leaseToken"].as_str(), lease.as_deref());
+    assert!(
+        pop_for_page(&redis, "queue:panel-detection", page_id)
+            .await
+            .is_none(),
+        "a deferred job is not queued before it is due"
+    );
+
+    // No delivery starts it early, and a release before it is due does nothing.
+    let (status, ..) = worker_status(
+        &app,
+        &pool,
+        &job_id,
+        serde_json::json!({"status": "PROCESSING"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    manga_backend::jobs::coordinator::release_due_deferrals(&state).await;
+    assert!(
+        pop_for_page(&redis, "queue:panel-detection", page_id)
+            .await
+            .is_none()
+    );
+
+    // Once due, it is queued exactly once and can start.
+    sqlx::query("UPDATE jobs SET not_before = now() - interval '1 second' WHERE id = $1")
+        .bind(&job_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(manga_backend::jobs::coordinator::release_due_deferrals(&state).await >= 1);
+    let released = pop_for_page(&redis, "queue:panel-detection", page_id)
+        .await
+        .expect("released when due");
+    assert_eq!(released["deferrals"], 1);
+    manga_backend::jobs::coordinator::release_due_deferrals(&state).await;
+    assert!(
+        pop_for_page(&redis, "queue:panel-detection", page_id)
+            .await
+            .is_none(),
+        "released once"
+    );
+    worker_starts(&app, &pool, &job_id).await;
+
+    // The deferral budget is bounded.
+    sqlx::query(
+        "UPDATE jobs SET payload = jsonb_set(payload::jsonb, '{deferrals}', '12')::text WHERE id = $1",
+    )
+    .bind(&job_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, ..) = worker_status(
+        &app,
+        &pool,
+        &job_id,
+        serde_json::json!({"status": "PENDING", "retryAfterSeconds": "60"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // One terminal writer: a late heartbeat of the same identity is told the stored outcome.
+    sqlx::query("UPDATE jobs SET status = 'COMPLETED' WHERE id = $1")
+        .bind(&job_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, _, body) = worker_status(
+        &app,
+        &pool,
+        &job_id,
+        serde_json::json!({"status": "PROCESSING", "heartbeat": "true"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["status"], "COMPLETED");
+    assert_eq!(answer["terminal"], true);
+
+    // A run that finished with review work keeps that outcome through a trailing COMPLETED.
+    assert!(manga_backend::jobs::coordinator::mark_needs_review(&state, &job_id).await);
+    let (status, ..) = worker_status(
+        &app,
+        &pool,
+        &job_id,
+        serde_json::json!({"status": "COMPLETED"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let stored: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1")
+        .bind(&job_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, "NEEDS_REVIEW");
+
+    // FAILED never becomes COMPLETED or NEEDS_REVIEW.
+    sqlx::query("UPDATE jobs SET status = 'FAILED' WHERE id = $1")
+        .bind(&job_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, ..) = worker_status(
+        &app,
+        &pool,
+        &job_id,
+        serde_json::json!({"status": "COMPLETED"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(!manga_backend::jobs::coordinator::mark_needs_review(&state, &job_id).await);
+
+    let _ = sqlx::query("DELETE FROM jobs WHERE page_id = $1")
+        .bind(page_id)
+        .execute(&pool)
+        .await;
+    cleanup_series(&pool, series_id).await;
+}
