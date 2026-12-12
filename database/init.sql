@@ -191,7 +191,16 @@ CREATE TABLE IF NOT EXISTS public.translation_refusal_runs (
     -- Every non-OK answer by model, ladder rungs included: [{provider, model, outcome, reason,
     -- stage, count}]. reason "declared_refusal" is the model using the field; the rest are prose.
     refusals jsonb NOT NULL DEFAULT '[]'::jsonb,
-    created_at timestamp with time zone NOT NULL DEFAULT now()
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    -- Refusal plan §4. Regions an explicit provider policy block stopped.
+    provider_blocked integer NOT NULL DEFAULT 0,
+    -- The ordered refusal alternates the run could use (the job's snapshot). NULL: not recorded.
+    refusal_alternates jsonb,
+    -- What the recovery ladder did: initialDeclines, batchDeclines, batchBlocks, dispatches and
+    -- skippedRungs by stage, mutually exclusive recoveries (alternate_context, same_alternate_bare,
+    -- original_bare, other_recovery, not_recovered), notRecoveredCauses, per-region attempts.
+    -- Ids, models and codes only. NULL for a run recorded before the ladder: unknown, not zero.
+    recovery jsonb
 );
 CREATE INDEX IF NOT EXISTS idx_translation_refusal_runs_arm
     ON public.translation_refusal_runs USING btree (channel, tl_model);

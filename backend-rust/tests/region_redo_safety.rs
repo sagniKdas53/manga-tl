@@ -288,6 +288,72 @@ async fn a_failed_region_redo_keeps_the_previous_translation_and_answers_ok() {
     cleanup(&pool, seeded.series_id).await;
 }
 
+/// A redo flagged failed is not a reading, even when the worker sent text along with the flag
+/// (a decline written as prose, a rejected or truncated answer). History is written only for a
+/// produced translation, never because a non-empty `translatedText` key is present.
+#[tokio::test]
+async fn a_failed_redo_that_carries_text_writes_no_history() {
+    let Some((app, pool)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL not set");
+        return;
+    };
+    let seeded = seed(&pool, Some("a good translation")).await;
+    // A drawn translation element for the region, so an overlay *could* be written: without one
+    // the overlay step has nothing to supersede and this test would pass vacuously.
+    let layer_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO layers (id, type, target_language, visible, z_order, page_id, created_at) \
+         VALUES ($1, 'translation', 'en', TRUE, 1, $2, now())",
+    )
+    .bind(layer_id)
+    .bind(seeded.page_id)
+    .execute(&pool)
+    .await
+    .expect("layer");
+    sqlx::query(
+        "INSERT INTO layer_elements (id, text, x, y, visible, layer_id, region_id) \
+         VALUES ($1, 'a good translation', 0, 0, TRUE, $2, $3)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(layer_id)
+    .bind(seeded.region_id)
+    .execute(&pool)
+    .await
+    .expect("element");
+
+    let status = post_callback(
+        app,
+        &seeded,
+        serde_json::json!({
+            "jobId": seeded.job_id,
+            "redoType": "translation",
+            "translatedText": "not a translation",
+            "translationFailed": true,
+            "failureReason": "refused",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let text: Option<String> =
+        sqlx::query_scalar("SELECT translated_text FROM ocr_regions WHERE id = $1")
+            .bind(seeded.region_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(text.as_deref(), Some("a good translation"));
+    let overlay_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM layers WHERE page_id = $1 AND metadata_json->>'overlay' = 'true'",
+    )
+    .bind(seeded.page_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(overlay_count, 0, "a failed attempt leaves no history layer");
+
+    cleanup(&pool, seeded.series_id).await;
+}
+
 #[tokio::test]
 async fn a_successful_region_redo_still_writes_its_text() {
     let Some((app, pool)) = app().await else {

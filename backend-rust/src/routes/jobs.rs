@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::auth::AuthUser;
 use crate::models::Job;
@@ -33,11 +33,77 @@ pub async fn get_jobs(State(state): State<AppState>, _user: AuthUser) -> Respons
         None => false,
     };
 
+    // Current review work, alongside job history: a review row comes from unresolved regions,
+    // not from a job's status, so a page whose job completed long ago still shows while it has
+    // open issues, and resolving the page never rewrites the job. `null` when the query failed,
+    // so a client can tell "could not load" from "nothing to review".
+    let review_pages = match review_pages(&state.pool).await {
+        Ok(pages) => Value::Array(pages),
+        Err(err) => {
+            tracing::warn!("Could not load the review pages: {err}");
+            Value::Null
+        }
+    };
+
     Json(json!({
         "jobs": serde_json::to_value(&jobs).unwrap_or_default(),
         "isPaused": is_paused,
+        "reviewPages": review_pages,
     }))
     .into_response()
+}
+
+/// Pages with unresolved regions, one entry per page (keyed by page, not image: two pages may
+/// share an image), with where the page is and how many distinct regions need a person.
+///
+/// A region is open when QA or cleanup asked for a person (`failed`, `manual_review`,
+/// `cleanup_review`) or its translation failed (a decline, a block, an unreadable source, no
+/// usable answer) -- the server-side half of the Reader's issue list. Settled decisions
+/// (`rejected`, `reject_sfx`: keep original, a sound effect left as drawn) are not work. A region
+/// with two causes counts once. Locations and counts only, never page text.
+pub async fn review_pages(pool: &sqlx::PgPool) -> Result<Vec<Value>, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        page_id: uuid::Uuid,
+        page_number: i32,
+        chapter_id: uuid::Uuid,
+        chapter_number: Option<f64>,
+        chapter_title: Option<String>,
+        series_id: uuid::Uuid,
+        series_title: Option<String>,
+        open_regions: i64,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT p.id AS page_id, p.page_number, c.id AS chapter_id, \
+                c.chapter_number::float8 AS chapter_number, c.title AS chapter_title, \
+                s.id AS series_id, s.title AS series_title, COUNT(DISTINCT r.id) AS open_regions \
+         FROM ocr_regions r \
+         JOIN pages p ON p.id = r.page_id \
+         JOIN chapters c ON c.id = p.chapter_id \
+         JOIN series s ON s.id = c.series_id \
+         WHERE COALESCE(r.qa_status, '') NOT IN ('rejected', 'reject_sfx') \
+           AND (r.qa_status IN ('failed', 'manual_review', 'cleanup_review') \
+                OR r.translation_failed IS TRUE) \
+         GROUP BY p.id, p.page_number, c.id, c.chapter_number, c.title, s.id, s.title \
+         ORDER BY s.title, c.chapter_number, p.page_number",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "pageId": row.page_id,
+                "pageNumber": row.page_number,
+                "chapterId": row.chapter_id,
+                "chapterNumber": row.chapter_number,
+                "chapterTitle": row.chapter_title,
+                "seriesId": row.series_id,
+                "seriesTitle": row.series_title,
+                "openRegions": row.open_regions,
+            })
+        })
+        .collect())
 }
 
 /// POST /api/jobs/pause

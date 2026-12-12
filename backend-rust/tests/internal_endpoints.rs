@@ -880,9 +880,16 @@ async fn full_pipeline_walks_every_stage() {
         "refusalAb": {
             "channel": "required", "tlProvider": "openrouter", "tlModel": "m/one",
             "useFallbackModels": false, "responseFormat": "strict", "regions": 1,
-            "outcomes": {"translated": 1, "refused": 0, "unreadable": 0, "unavailable": 0, "rejected": 0},
+            "outcomes": {"translated": 1, "refused": 0, "unreadable": 0, "unavailable": 0, "rejected": 0,
+                         "provider_blocked": 0},
             "refusals": [{"provider": "openrouter", "model": "m/two", "outcome": "refused",
-                          "reason": "declared_refusal", "stage": "batch_item", "count": 1}]
+                          "reason": "declared_refusal", "stage": "batch_item", "count": 1}],
+            "refusalAlternates": ["m/two"],
+            "recovery": {"initialDeclines": 1, "batchDeclines": 0, "batchBlocks": 0,
+                         "dispatches": {"initial": 1, "alternate_context": 1}, "skippedRungs": {},
+                         "recoveries": {"alternate_context": 1, "same_alternate_bare": 0,
+                                        "original_bare": 0, "other_recovery": 0, "not_recovered": 0},
+                         "notRecoveredCauses": {}, "regions": []}
         }
     });
     let (status, _, body) = worker_runs(
@@ -918,6 +925,24 @@ async fn full_pipeline_walks_every_stage() {
     );
     assert_eq!((run.3, run.4, run.5), (1, 1, 0));
     assert_eq!(run.6[0]["reason"], "declared_refusal");
+    // The ladder's record rides along whole (ids and codes only), and the block count has a column.
+    let (blocked, alternates, recovery): (
+        i32,
+        Option<serde_json::Value>,
+        Option<serde_json::Value>,
+    ) = sqlx::query_as(
+        "SELECT provider_blocked, refusal_alternates, recovery \
+             FROM translation_refusal_runs WHERE job_id = $1",
+    )
+    .bind(&tl_job_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(blocked, 0);
+    assert_eq!(alternates, Some(serde_json::json!(["m/two"])));
+    let recovery = recovery.expect("recovery recorded");
+    assert_eq!(recovery["initialDeclines"], 1);
+    assert_eq!(recovery["recoveries"]["alternate_context"], 1);
 
     // A repeated delivery is acknowledged but applies nothing, and must not rewrite the record.
     let mut replay = translation_callback.clone();
