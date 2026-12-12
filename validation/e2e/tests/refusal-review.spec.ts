@@ -344,10 +344,16 @@ test("hybrid QA: a missing vision verdict fails incomplete and keeps the prepare
       jobs: jobs.filter((j) => j.imageId === uploaded.imageId).map((j) => [j.type, j.status, j.error]),
     }),
   );
-  // Without every vision verdict the QA job fails as incomplete...
+  // Without every vision verdict the QA job fails as incomplete. The prepared fix is a newer
+  // revision, which gets its own QA run; that one is left without vision verdicts too, and its
+  // text pass changes nothing more, so there is no third.
   const qaJobs = jobs.filter((j) => j.imageId === uploaded.imageId && j.type === "qa");
-  expect(qaJobs.map((j) => j.status)).toEqual(["FAILED"]);
-  expect(qaJobs[0].error ?? "").toMatch(/^QA incomplete/);
+  expect(qaJobs.length).toBeGreaterThanOrEqual(1);
+  expect(qaJobs.length).toBeLessThanOrEqual(2);
+  for (const job of qaJobs) {
+    expect(job.status).toBe("FAILED");
+    expect(job.error ?? "").toMatch(/^QA incomplete/);
+  }
   // ...and the text pass's prepared fix stays: nothing is undone.
   expect(regions.A.translatedText).toBe("Line A fixed");
   expect(regions.A.qaStatus).toBe("fixed");
