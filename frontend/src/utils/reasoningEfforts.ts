@@ -91,6 +91,32 @@ export function translationStageModels(
 }
 
 /**
+ * Whether the backend would treat `model` as usable for `task` when queuing (`has_usable_model`):
+ * a real ID that the provider's catalog lists for the task (custom IDs are listed too). An empty
+ * catalog is permissive, as on the backend before the catalog loads.
+ */
+function usableModel(
+  map: Record<string, Record<string, ModelEntry[]>> | undefined,
+  provider: string,
+  task: string,
+  model: string | undefined,
+): boolean {
+  const id = model?.trim() ?? "";
+  if (
+    !id ||
+    id.toLowerCase() === "n/a" ||
+    id === "inherit" ||
+    id === "default" ||
+    id.includes("[ORPHANED]")
+  )
+    return false;
+  if (!map || Object.keys(map).length === 0) return true;
+  const wanted = id.toLowerCase();
+  const list = map[provider?.trim().toLowerCase() ?? ""]?.[task];
+  return !!list?.some((m) => m.id.toLowerCase() === wanted);
+}
+
+/**
  * The QA models a job can call under the global QA mode, resolved the way the backend resolves it
  * when queuing: `auto` is vision QA when a vision model is usable, else text QA; an explicit `vlm`
  * or `llm` switches to the other when only the other is usable; `hybrid` uses both.
@@ -99,9 +125,9 @@ export function qaStageModels(
   settings: SystemSettingsDto,
 ): (ModelEntry | undefined)[] {
   const provider = settings.qaProvider;
-  const tasks = settings.providerModelsMap?.[provider] ?? {};
-  const vlmUsable = !!settings.qaVlmModel && (tasks.qaVLM?.length ?? 0) > 0;
-  const llmUsable = !!settings.qaLlmModel && (tasks.qaLLM?.length ?? 0) > 0;
+  const map = settings.providerModelsMap;
+  const vlmUsable = usableModel(map, provider, "qaVLM", settings.qaVlmModel);
+  const llmUsable = usableModel(map, provider, "qaLLM", settings.qaLlmModel);
   let mode = (settings.qaMode ?? "auto").toLowerCase();
   if (mode === "auto") mode = vlmUsable ? "vlm" : llmUsable ? "llm" : "none";
   // An explicit mode falls back to the other one when only that one is usable, as when queuing.
