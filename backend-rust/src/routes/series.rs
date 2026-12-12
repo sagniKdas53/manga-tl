@@ -114,6 +114,10 @@ pub struct ChapterDto {
     pub useContextMemory: Option<bool>,
     pub useFallbackModels: Option<bool>,
     pub resolvedUseFallbackModels: bool,
+    /// The ordered refusal alternates for the chapter's resolved translation provider: the list a
+    /// region redo's job snapshot will carry. The inspectors read it to decide whether "Try
+    /// another model" can run (refusal plan §4), so they use the worker's own decision.
+    pub resolvedTlRefusalFallbackModels: Vec<String>,
     pub pageCount: i64,
     pub createdAt: chrono::DateTime<chrono::Utc>,
     pub updatedAt: chrono::DateTime<chrono::Utc>,
@@ -346,6 +350,23 @@ async fn to_chapter_dto(
         .or_else(|| series.and_then(|s| s.use_fallback_models))
         .unwrap_or(g.use_fallback_models);
 
+    // The same choice the coordinator makes when it snapshots a job: the global list when the
+    // chapter resolves to the global provider, otherwise that provider's own saved list (seeded
+    // from the environment only for the deployment's own provider).
+    let resolved_refusal_list = if tl_prov.eq_ignore_ascii_case(&g.tl_provider) {
+        g.tl_refusal_fallback_models.clone()
+    } else {
+        let defaults = crate::settings::PipelineDefaults::from_env();
+        crate::settings::model_list_setting(
+            &state.pool,
+            crate::settings::TL_REFUSAL_FALLBACK_MODELS,
+            &tl_prov,
+            &defaults.env_tl_provider(),
+            &defaults.tl_refusal_fallback_models,
+        )
+        .await
+    };
+
     ChapterDto {
         id: chapter.id,
         seriesId: chapter.series_id.into(),
@@ -368,6 +389,7 @@ async fn to_chapter_dto(
         useContextMemory: chapter.use_context_memory.into(),
         useFallbackModels: chapter.use_fallback_models,
         resolvedUseFallbackModels: resolved_use_fallback,
+        resolvedTlRefusalFallbackModels: resolved_refusal_list,
         pageCount: page_count(&state.pool, chapter.id).await,
         createdAt: chapter.created_at,
         updatedAt: chapter.updated_at,

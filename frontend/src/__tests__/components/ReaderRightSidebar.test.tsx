@@ -1,6 +1,7 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import ReaderRightSidebar from "../../components/ReaderRightSidebar";
+import { regionIssue } from "../../utils/regionIssues";
 
 describe("ReaderRightSidebar", () => {
   it("renders correctly with no selection", () => {
@@ -1275,6 +1276,8 @@ describe("ReaderRightSidebar", () => {
             onToggleMergeRegion: vi.fn(),
             onConfirmMerge: vi.fn(),
             isMerging: false,
+            refusalModels: ["alt-model"],
+            primaryTlModel: "primary-model",
             ...over,
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
           } as any)}
@@ -1283,16 +1286,16 @@ describe("ReaderRightSidebar", () => {
       return handleRedoRegion;
     };
 
+    const toggle = () =>
+      screen.queryByRole("button", { name: "More retry options" });
     const expand = () => {
-      fireEvent.click(screen.getByLabelText("Expand more retry options"));
+      fireEvent.click(toggle()!);
     };
 
     it("stays collapsed, so the common case is still two buttons", () => {
       renderWithRegion();
       expect(screen.queryByText("No context")).not.toBeInTheDocument();
-      expect(
-        screen.getByLabelText("Expand more retry options"),
-      ).toBeInTheDocument();
+      expect(toggle()).toHaveAttribute("aria-expanded", "false");
     });
 
     it("sends each variant's own pair of flags", () => {
@@ -1342,16 +1345,45 @@ describe("ReaderRightSidebar", () => {
       ).toBeDisabled();
     });
 
-    it("says why a fallback variant is disabled", () => {
+    it("says why a fallback variant is disabled, as visible text", () => {
+      // A disabled button takes no focus and no hover on touch, so a title is not enough.
       renderWithRegion({ useFallbackModels: false });
       expand();
-      const wrapper = screen
-        .getByText("Fallback model")
-        .closest("span[title]") as HTMLElement;
-      expect(wrapper).toHaveAttribute(
-        "title",
-        "This chapter has Use Fallback Models switched off",
-      );
+      expect(
+        screen.getByText(/Use Fallback Models is off for this chapter/),
+      ).toBeVisible();
+      expect(
+        screen.getByText("Fallback model").closest("button"),
+      ).toHaveAttribute("aria-describedby");
+    });
+
+    it("tells an empty or primary-only list apart from fallbacks off", () => {
+      const handleRedoRegion = renderWithRegion({
+        refusalModels: ["primary-model"],
+      });
+      expand();
+      expect(
+        screen.getByText(/No distinct fallback model is configured/),
+      ).toBeVisible();
+      const button = screen.getByText("Fallback model").closest("button")!;
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+      expect(handleRedoRegion).not.toHaveBeenCalled();
+    });
+
+    it("explains a provider block on the region", () => {
+      renderWithRegion({
+        ocrRegions: [
+          { ...region, translationFailureReason: "provider_blocked" },
+        ],
+      });
+      expand();
+      expect(
+        screen.getByText(/The provider blocked this request/),
+      ).toBeVisible();
+      expect(
+        screen.getByText("No context + fallback").closest("button"),
+      ).toBeDisabled();
     });
 
     it("disables every variant while a region retry is already running", () => {
@@ -1366,11 +1398,133 @@ describe("ReaderRightSidebar", () => {
       }
     });
 
+    describe("on a declined region with no translation element", () => {
+      const declined = {
+        ...region,
+        id: "r2",
+        bubbleReadingOrder: 2,
+        translationFailed: true,
+        translationFailureReason: "refused",
+        translationRefusalDetail: "a made-up reason",
+      } as unknown as import("../../types").OcrRegion;
+      const neighbour = {
+        ...region,
+        id: "r3",
+        bubbleReadingOrder: 3,
+      } as unknown as import("../../types").OcrRegion;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const renderRegionInspector = (over: Record<string, any> = {}) => {
+        const handleRegionAction = vi.fn();
+        const issue = regionIssue(declined, undefined, false)!;
+        const handleRedoRegion = renderWithRegion({
+          selectedItem: {
+            id: "conv",
+            isLayerElement: false,
+            isConversation: true,
+            regions: [neighbour, declined],
+            bboxX: 0,
+            bboxY: 0,
+            bboxW: 10,
+            bboxH: 10,
+          },
+          ocrRegions: [neighbour, declined],
+          issues: [issue],
+          handleRegionAction,
+          ...over,
+        });
+        return { handleRedoRegion, handleRegionAction };
+      };
+
+      it("shows the reason and both retries without opening anything", () => {
+        const { handleRegionAction } = renderRegionInspector();
+        expect(
+          screen.getByText(/Model declined this region/),
+        ).toBeInTheDocument();
+        expect(screen.getByText("a made-up reason").tagName).toBe("Q");
+        expect(
+          screen.getByRole("button", { name: "Redo translation" }),
+        ).toBeEnabled();
+        const another = screen.getByRole("button", {
+          name: "Try another model",
+        });
+        expect(another).toBeEnabled();
+        fireEvent.click(another);
+        expect(handleRegionAction).toHaveBeenCalledWith(
+          declined,
+          "try-another-model",
+          undefined,
+        );
+        // The manual fixes stay without a translation element.
+        for (const name of ["Type translation", "Type source text", "Redo OCR"])
+          expect(screen.getByRole("button", { name })).toBeEnabled();
+      });
+
+      it("does not draw the fallback-only action twice, and binds the rest to the declined region", () => {
+        const { handleRedoRegion } = renderRegionInspector();
+        fireEvent.click(
+          screen.getByRole("button", { name: "More retry options for #2" }),
+        );
+        const group = screen.getByRole("group", {
+          name: "More retry options for #2",
+        });
+        expect(within(group).queryByText("Fallback model")).toBeNull();
+        fireEvent.click(within(group).getByText("No context + fallback"));
+        expect(handleRedoRegion).toHaveBeenLastCalledWith(
+          declined,
+          "translation",
+          { bareContext: true, startAtFallback: true },
+        );
+        // The ordinary neighbour has its own disclosure, holding the fallback-only action.
+        fireEvent.click(
+          screen.getByRole("button", { name: "More retry options for #3" }),
+        );
+        const other = screen.getByRole("group", {
+          name: "More retry options for #3",
+        });
+        fireEvent.click(within(other).getByText("Fallback model"));
+        expect(handleRedoRegion).toHaveBeenLastCalledWith(
+          neighbour,
+          "translation",
+          { startAtFallback: true },
+        );
+      });
+
+      it("disables Try another model with its reason in words", () => {
+        const { handleRegionAction } = renderRegionInspector({
+          useFallbackModels: false,
+        });
+        const another = screen.getByRole("button", {
+          name: "Try another model",
+        });
+        expect(another).toBeDisabled();
+        fireEvent.click(another);
+        expect(handleRegionAction).not.toHaveBeenCalled();
+        expect(
+          screen.getByText(/Try another model is unavailable: Use Fallback/),
+        ).toBeVisible();
+      });
+
+      it("says which operation is running on which region", () => {
+        renderRegionInspector({
+          pendingRedos: [
+            {
+              key: "k",
+              regionId: "r2",
+              type: "translation",
+              options: { startAtFallback: true },
+            },
+          ],
+          isRedoingRegionTl: true,
+        });
+        expect(
+          screen.getByText("Redoing translation with another model on #2…"),
+        ).toBeInTheDocument();
+      });
+    });
+
     it("offers nothing for a selection that is not a region", () => {
       renderWithRegion({ selectedItem: { ...selected, regionId: undefined } });
-      expect(
-        screen.queryByLabelText("Expand more retry options"),
-      ).not.toBeInTheDocument();
+      expect(toggle()).not.toBeInTheDocument();
     });
   });
 });

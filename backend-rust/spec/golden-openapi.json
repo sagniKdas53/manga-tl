@@ -67,6 +67,12 @@
           "resolvedQa": {
             "$ref": "#/components/schemas/ResolvedQaSlot"
           },
+          "resolvedTlRefusalFallbackModels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "resolvedTranslation": {
             "$ref": "#/components/schemas/ResolvedModelSlot"
           },

@@ -57,6 +57,8 @@ import {
   redoOutcomeNotice,
   type RedoJobUpdate,
 } from "../utils/redoOutcome";
+import type { PendingRedo, RedoOptions } from "../utils/retryAvailability";
+import { waitForRedoJob, type RedoWaitResult } from "../utils/redoWait";
 import {
   DEFAULT_TEXT_BOX_GEOMETRY,
   type TextBoxGeometry,
@@ -1023,8 +1025,11 @@ export const Reader: React.FC<ReaderProps> = ({
 
   // Popover States
   const [activeRegion, setActiveRegion] = useState<OcrRegion | null>(null);
-  const [isRedoingRegionOcr, setIsRedoingRegionOcr] = useState(false);
-  const [isRedoingRegionTl, setIsRedoingRegionTl] = useState(false);
+  // Every region redo the Reader is waiting on, each with its own job. The busy flags are derived
+  // so one redo finishing cannot clear another's spinner.
+  const [pendingRedos, setPendingRedos] = useState<PendingRedo[]>([]);
+  const isRedoingRegionOcr = pendingRedos.some((p) => p.type === "ocr");
+  const isRedoingRegionTl = pendingRedos.some((p) => p.type === "translation");
 
   // The current OCR pass's regions: the newest full OCR layer plus the region-redo overlays above
   // it. Not read from visibility: OCR layers are created hidden (2026-09-28) so their text is not
@@ -4167,159 +4172,116 @@ export const Reader: React.FC<ReaderProps> = ({
   const handleRedoRegion = async (
     r: OcrRegion,
     forceType?: "ocr" | "translation",
-    options?: { bareContext?: boolean; startAtFallback?: boolean },
+    options?: RedoOptions,
   ) => {
     const type = forceType || (showTranslations ? "translation" : "ocr");
-    // A redo may replace the region; the Review tab still counts it as dealt with.
-    markRegionSettled(r.id);
-    if (type === "ocr") setIsRedoingRegionOcr(true);
-    else setIsRedoingRegionTl(true);
+    const imageId = selectedPage?.imageId;
+    // OCR never receives translation switches. Default redo sends neither; "No context" sends
+    // bareContext, "Try another model" startAtFallback, the combined action both (§7).
+    const redoOptions: RedoOptions =
+      type === "translation"
+        ? {
+            ...(options?.bareContext ? { bareContext: true } : {}),
+            ...(options?.startAtFallback ? { startAtFallback: true } : {}),
+          }
+        : {};
+    const key = `${type}:${r.id}:${Date.now()}:${Math.random()}`;
+    setPendingRedos((prev) => [
+      ...prev,
+      { key, regionId: r.id, type, options: redoOptions },
+    ]);
+    const release = () =>
+      setPendingRedos((prev) => prev.filter((p) => p.key !== key));
 
     // Query parameters rather than a body: this posts without one, and the backend reads the
     // redo's switches off the query string.
     const query = new URLSearchParams({ type });
-    if (options?.bareContext) query.set("bareContext", "true");
-    if (options?.startAtFallback) query.set("startAtFallback", "true");
+    if (redoOptions.bareContext) query.set("bareContext", "true");
+    if (redoOptions.startAtFallback) query.set("startAtFallback", "true");
 
+    // Wait for *this* redo's job, by the ID the backend returns once the row is inserted (see
+    // waitForRedoJob): never the clock, "the latest job on the region" or a text diff.
+    let result: RedoWaitResult;
     try {
-      const res = await safeFetch(
-        `/api/ocr-regions/${r.id}/redo?${query.toString()}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${user.token}`,
-          },
+      result = await waitForRedoJob({
+        subscribe,
+        start: async () => {
+          const res = await safeFetch(
+            `/api/ocr-regions/${r.id}/redo?${query.toString()}`,
+            {
+              method: "POST",
+              headers: { Authorization: `Bearer ${user.token}` },
+            },
+          );
+          if (!res.ok) throw new Error("Redo request failed");
+          const body = (await res.json().catch(() => null)) as {
+            jobId?: unknown;
+          } | null;
+          return {
+            jobId: typeof body?.jobId === "string" ? body.jobId : null,
+          };
         },
-      );
-
-      if (!res.ok) {
-        throw new Error("Redo request failed");
-      }
-
-      // Wait for the job, not for the clock.
-      //
-      // This used to poll every 500 ms and stop on `textChanged || attempts >= 8`, so it gave up
-      // after four seconds whether or not the job had finished: the spinner cleared, the stale
-      // text stayed on screen, and nothing refreshed it afterwards. (The `attempts > 20` branch
-      // below it was unreachable, since `>= 8` always fired first.) A single model call routinely
-      // takes longer than that, and a redo that walks the fallback ladder makes two or three.
-      //
-      // Guessing from a text diff was the other half of the problem: a redo that legitimately
-      // returns the same wording, and a redo that fails and keeps the previous translation, both
-      // look exactly like "not finished yet". The job's own completion event is the only honest
-      // signal, so that is what this waits for, with polling as the fallback for a dropped event.
-      let settled = false;
-      // One holder, declared before `finish`, so `finish` cannot read a binding in its temporal
-      // dead zone. `subscribe` only registers the callback today, but a replay of buffered events
-      // would call back synchronously, and `finish` would then throw on the half-built state
-      // instead of tearing it down.
-      const running: {
-        interval?: ReturnType<typeof setInterval>;
-        unsubscribe?: () => void;
-        /** The job's final status, when a job_update said it. */
-        status?: string;
-      } = {};
-      const finish = async (outcome: "done" | "timeout") => {
-        if (settled) return;
-        settled = true;
-        if (running.interval !== undefined) clearInterval(running.interval);
-        running.unsubscribe?.();
-        try {
-          const finalRes = await safeFetch(
-            `/api/images/${selectedPage?.imageId}`,
-            { headers: { Authorization: `Bearer ${user.token}` } },
-          );
-          if (finalRes.ok) {
-            const data = await finalRes.json();
-            const regions: OcrRegion[] = data.ocrRegions || [];
-            setOcrRegions(regions);
-            setConversations(data.conversations || []);
-            const freshRegion = regions.find((item) => item.id === r.id);
-            if (freshRegion && activeRegion && activeRegion.id === r.id) {
-              setActiveRegion(freshRegion);
-            }
-            // A redo the model refused leaves the previous text in place and the spinner just
-            // stops, which looks exactly like a redo that did nothing at all. Say what happened
-            // and whose decision it was: the user can choose a different model, but only if they
-            // know it was a model that declined and not the app or the provider breaking.
-            //
-            // Only after a translation redo. An OCR redo does not touch these columns, so a
-            // reason left by an earlier translation attempt would otherwise pop up here
-            // unrelated to what just ran.
-            const notice = redoOutcomeNotice(freshRegion, type, running.status);
-            if (notice) showInfo(notice.title, notice.message, "warning");
-          }
-        } catch (refreshErr) {
-          console.error("Error refreshing after redo:", refreshErr);
-        }
-        if (type === "ocr") setIsRedoingRegionOcr(false);
-        else setIsRedoingRegionTl(false);
-        if (outcome === "timeout") {
-          showInfo(
-            "Redo Still Running",
-            "The redo has not reported back yet. It may still finish on its own — the page " +
-              "refreshes when it does.",
-            "info",
-          );
-        }
-      };
-
-      running.unsubscribe = subscribe((event) => {
-        if (event.type !== "job_update") return;
-        try {
-          const data = JSON.parse(event.data) as RedoJobUpdate;
-          // Only this redo's job: same kind, same region. See redoJobSettled.
-          const status = redoJobSettled(
-            data,
-            r.id,
-            type,
-            selectedPage?.imageId,
-          );
-          if (status) {
-            running.status = status;
-            void finish("done");
-          }
-        } catch (parseErr) {
-          console.error("Failed to parse job_update during redo", parseErr);
-        }
+        fetchReceipt: async (jobId) => {
+          const res = await safeFetch(`/api/jobs/${jobId}`, {
+            headers: { Authorization: `Bearer ${user.token}` },
+          });
+          return res.ok ? ((await res.json()) as RedoJobUpdate) : null;
+        },
+        legacyMatch: (data) => redoJobSettled(data, r.id, type, imageId),
       });
-
-      // 120 s at one second: long enough for a refusal to walk the whole ladder, which is the
-      // slowest honest outcome and the one the new retry variants produce most often.
-      let attempts = 0;
-      running.interval = setInterval(async () => {
-        attempts++;
-        if (attempts > 120) {
-          void finish("timeout");
-          return;
-        }
-        try {
-          const checkRes = await safeFetch(
-            `/api/images/${selectedPage?.imageId}`,
-            { headers: { Authorization: `Bearer ${user.token}` } },
-          );
-          if (checkRes.ok) {
-            const data = await checkRes.json();
-            const regions: OcrRegion[] = data.ocrRegions || [];
-            const freshRegion = regions.find((item) => item.id === r.id);
-            if (freshRegion) {
-              const changed =
-                type === "translation"
-                  ? freshRegion.translatedText !== r.translatedText ||
-                    freshRegion.translationFailed !== r.translationFailed
-                  : freshRegion.text !== r.text;
-              if (changed) void finish("done");
-            }
-          }
-        } catch (pollErr) {
-          console.error("Polling error during redo:", pollErr);
-        }
-      }, 1000);
     } catch (err) {
       console.error("Error redoing region:", err);
-      if (type === "ocr") setIsRedoingRegionOcr(false);
-      else setIsRedoingRegionTl(false);
-      showInfo("Redo Failed", "Failed to start redo job.", "error");
+      release();
+      showInfo(
+        "Redo Failed",
+        "Failed to start redo job. Nothing was changed.",
+        "error",
+      );
+      return;
+    }
+
+    try {
+      const finalRes = await safeFetch(`/api/images/${imageId}`, {
+        headers: { Authorization: `Bearer ${user.token}` },
+      });
+      if (finalRes.ok) {
+        const data = await finalRes.json();
+        const regions: OcrRegion[] = data.ocrRegions || [];
+        setOcrRegions(regions);
+        setConversations(data.conversations || []);
+        const freshRegion = regions.find((item) => item.id === r.id);
+        if (freshRegion && activeRegion && activeRegion.id === r.id) {
+          setActiveRegion(freshRegion);
+        }
+        // A redo that produced nothing leaves the previous text in place and the spinner just
+        // stops, which looks like a redo that did nothing. Say what happened and whose decision it
+        // was. Only after a translation redo: an OCR redo does not touch these columns.
+        const notice =
+          result.outcome === "done"
+            ? redoOutcomeNotice(freshRegion, type, result.status)
+            : null;
+        if (notice) showInfo(notice.title, notice.message, "warning");
+        // The issue is ticked off only once the refreshed region shows the redo worked; a failed
+        // or declined redo keeps the issue open (§7).
+        const worked =
+          result.outcome === "done" &&
+          result.status !== "FAILED" &&
+          !!freshRegion &&
+          (type === "ocr" ||
+            (!freshRegion.translationFailed && notice === null));
+        if (worked) markRegionSettled(r.id);
+      }
+    } catch (refreshErr) {
+      console.error("Error refreshing after redo:", refreshErr);
+    }
+    release();
+    if (result.outcome === "timeout") {
+      showInfo(
+        "Redo Still Running",
+        "The redo has not reported back yet. It may still finish on its own — the page " +
+          "refreshes when it does.",
+        "info",
+      );
     }
   };
 
@@ -4355,6 +4317,10 @@ export const Reader: React.FC<ReaderProps> = ({
   ) => {
     if (action === "redo-translation" || action === "redo-ocr") {
       await handleRedoRegion(r, action === "redo-ocr" ? "ocr" : "translation");
+      return;
+    }
+    if (action === "try-another-model") {
+      await handleRedoRegion(r, "translation", { startAtFallback: true });
       return;
     }
     // The card opens its own editor for these.
@@ -5912,6 +5878,9 @@ export const Reader: React.FC<ReaderProps> = ({
             useFallbackModels={
               selectedChapter?.resolvedUseFallbackModels !== false
             }
+            refusalModels={selectedChapter?.resolvedTlRefusalFallbackModels}
+            primaryTlModel={selectedChapter?.resolvedTranslation?.model}
+            pendingRedos={pendingRedos}
             layerHistory={layerHistory}
             reviewRows={reviewTally.rows}
             reviewHidden={!reviewable}

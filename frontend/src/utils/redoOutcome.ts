@@ -51,6 +51,24 @@ export function redoOutcomeNotice(
         keptNote,
     };
   }
+  if (why === "provider_blocked") {
+    return {
+      title: "The provider blocked this request",
+      message:
+        "The provider's own filter stopped the request before any model answered, so " +
+        "nothing else on that provider was asked. Type the translation, or keep the original." +
+        keptNote,
+    };
+  }
+  if (why === "no_alternate") {
+    return {
+      title: "No other model to try",
+      message:
+        "Another model was asked for, but none is eligible: Use Fallback Models is off, or " +
+        "no distinct fallback model is configured for this provider. Nothing was sent." +
+        keptNote,
+    };
+  }
   if (why === "unavailable") {
     return {
       title: "No answer from the provider",
@@ -65,6 +83,8 @@ export function redoOutcomeNotice(
 
 /** The fields of a `job_update` event (the backend's Job row) the redo listener reads. */
 export interface RedoJobUpdate {
+  /** The job's ID: what a redo waits on once the backend has returned it. */
+  id?: string;
   status?: string;
   type?: string;
   imageId?: string;
@@ -105,4 +125,24 @@ export function redoJobSettled(
   if (data.status === "COMPLETED" || data.status === "FAILED")
     return data.status;
   return null;
+}
+
+/** A job's terminal statuses. NEEDS_REVIEW is a finished run with explained manual work. */
+const TERMINAL_JOB_STATUSES = new Set(["COMPLETED", "FAILED", "NEEDS_REVIEW"]);
+
+/**
+ * The final status of the redo whose job ID the backend returned, from a `job_update` event or a
+ * `GET /api/jobs/{id}` receipt, or null when it is about another job or not finished.
+ *
+ * The ID is the only match (refusal plan §7): no "latest job on this region" and no text diff, so
+ * two redos of the same kind on the same region, from two tabs, never settle each other's wait.
+ */
+export function redoReceiptSettled(
+  data: { id?: string | null; status?: string | null },
+  jobId: string,
+): string | null {
+  if (!data || data.id !== jobId) return null;
+  return data.status && TERMINAL_JOB_STATUSES.has(data.status)
+    ? data.status
+    : null;
 }

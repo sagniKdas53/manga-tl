@@ -79,6 +79,12 @@ export interface Chapter {
   cleanupHaloGrow?: boolean | null;
   useFallbackModels?: boolean | null;
   resolvedUseFallbackModels?: boolean;
+  /**
+   * The ordered refusal alternates of the chapter's resolved translation provider: what a region
+   * redo's job will carry. "Try another model" can run only when one of them differs from the
+   * resolved primary (utils/retryAvailability.ts).
+   */
+  resolvedTlRefusalFallbackModels?: string[];
   useContextMemory?: boolean;
   pageCount?: number;
   createdAt?: string;
@@ -162,13 +168,21 @@ export interface OcrRegion {
    * region -- not that the app or the provider failed, and not a verdict on the artwork: a model
    * often declines a page another model translates without comment. "unreadable" means it could
    * not make out the source, so the fix is re-OCR. "unavailable" means a timeout or a provider
-   * error, so the fix is to try again.
+   * error, so the fix is to try again. "provider_blocked" means the provider's own filter stopped
+   * the request, so no model on that provider is asked again for it. "no_alternate" means "Try
+   * another model" was asked for with no eligible model to try, so nothing was asked at all.
    *
    * Describes the last attempt, and the backend clears it as soon as an attempt produces text.
    * Never use it to decide whether to offer a retry.
    */
   translationFailureReason?:
-    "refused" | "unreadable" | "unavailable" | "rejected" | null;
+    | "refused"
+    | "unreadable"
+    | "unavailable"
+    | "rejected"
+    | "provider_blocked"
+    | "no_alternate"
+    | null;
   /**
    * The model's last stated reason for declining. It can come from an earlier attempt than the
    * last one -- it is kept until the region is translated -- so show it as the model's claim.
