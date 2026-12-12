@@ -86,6 +86,11 @@ export interface InheritedModelSettings {
    * System Settings). Only shown while the translation provider is the inherited one.
    */
   tlRefusalFallbackModels?: string[];
+  /**
+   * The inherited list is a series' own. The backend applies it whatever the chapter's
+   * translation provider, unlike System Settings' list, which belongs to one provider.
+   */
+  tlRefusalFallbackModelsFromSeries?: boolean;
 }
 
 interface ModelOverridesAccordionProps {
@@ -367,12 +372,13 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
     inherited.cleanupHaloGrow ??
     settings?.cleanupHaloGrow ??
     true;
-  // The parent's list belongs to the parent's translation provider; under another provider the
-  // backend uses that provider's saved list, which this dialog does not have.
+  // System Settings' list belongs to its translation provider; under another provider the
+  // backend uses that provider's saved list, which this dialog does not have. A series' own list
+  // applies whatever the provider (`resolve_tl_refusal_list`: chapter, then series, first).
   const inheritedTlProv =
     inherited.tlProvider || settings?.tlProvider || "openrouter";
   const inheritedRefusalList =
-    effTlProv === inheritedTlProv
+    inherited.tlRefusalFallbackModelsFromSeries || effTlProv === inheritedTlProv
       ? inherited.tlRefusalFallbackModels
       : undefined;
   const inheritedRefusalText =
