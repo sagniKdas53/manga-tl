@@ -1283,7 +1283,7 @@ pub async fn push_job_to_redis(state: &AppState, job_type: &str, payload: &str) 
 /// that never started, so re-pushing them would only repeat that on every resume.
 pub async fn drop_jobs_of_deleted_pages(pool: &PgPool) {
     match sqlx::query(
-        "DELETE FROM jobs j WHERE j.status <> 'COMPLETED' AND j.page_id IS NOT NULL \
+        "DELETE FROM jobs j WHERE j.status NOT IN ('COMPLETED', 'NEEDS_REVIEW') AND j.page_id IS NOT NULL \
          AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = j.page_id)",
     )
     .execute(pool)
@@ -1307,11 +1307,13 @@ pub async fn requeue_pending_jobs(state: &AppState) {
 
     drop_jobs_of_deleted_pages(&state.pool).await;
 
-    let pending: Vec<Job> =
-        sqlx::query_as("SELECT * FROM jobs WHERE status = 'PENDING' ORDER BY created_at ASC")
-            .fetch_all(&state.pool)
-            .await
-            .unwrap_or_default();
+    // A deferred job waits for its time; `release_due_deferrals` pushes it then.
+    let pending: Vec<Job> = sqlx::query_as(
+        "SELECT * FROM jobs WHERE status = 'PENDING' AND not_before IS NULL ORDER BY created_at ASC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
     tracing::info!(
         "Re-queuing {} PENDING jobs onto Redis queues",
         pending.len()
@@ -1321,6 +1323,95 @@ pub async fn requeue_pending_jobs(state: &AppState) {
             push_job_to_redis(state, &job.job_type, payload).await;
         }
     }
+}
+
+/// Pushes deferred jobs whose `not_before` has passed (refusal plan §5).
+///
+/// The deferral wrote no queue entry, so this is the one place a deferred job is dispatched: once,
+/// by clearing `not_before` in the same statement that selects it. A paused or cancelled job is no
+/// longer PENDING and is not released; one resumed while still parked waits here for its time.
+pub async fn release_due_deferrals(state: &AppState) -> usize {
+    let due: Vec<Job> = match sqlx::query_as(
+        "UPDATE jobs SET not_before = NULL, updated_at = now() \
+         WHERE status = 'PENDING' AND not_before IS NOT NULL AND not_before <= now() \
+         RETURNING *",
+    )
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!("Could not release deferred jobs: {err}");
+            return 0;
+        }
+    };
+    for job in &due {
+        if let Some(payload) = &job.payload {
+            push_job_to_redis(state, &job.job_type, payload).await;
+        }
+        if let Some(image_id) = job.image_id {
+            state
+                .sse
+                .emit_event_for_image(
+                    image_id,
+                    "job_update",
+                    &serde_json::to_string(job).unwrap_or_default(),
+                )
+                .await;
+        }
+    }
+    if !due.is_empty() {
+        tracing::info!("Released {} deferred job(s)", due.len());
+    }
+    due.len()
+}
+
+/// Whether a page has regions a person still has to look at: the same rule as the Queue's
+/// review rows (`routes::jobs::review_pages`), for one page.
+pub async fn page_has_open_review(pool: &PgPool, page_id: Uuid) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM ocr_regions r WHERE r.page_id = $1 \
+           AND COALESCE(r.qa_status, '') NOT IN ('rejected', 'reject_sfx') \
+           AND (r.qa_status IN ('failed', 'manual_review', 'cleanup_review') \
+                OR r.translation_failed IS TRUE))",
+    )
+    .bind(page_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false)
+}
+
+/// Refusal plan §7: a run that finished with explained manual work ends as NEEDS_REVIEW, a
+/// terminal *outcome* and not a runnable state. Only a row the callback already completed is
+/// changed, so a FAILED job (or one superseded since) stays as it is. Returns whether it changed.
+pub async fn mark_needs_review(state: &AppState, identity: &CallbackIdentity) -> bool {
+    // Fenced by the attempt that applied its callback: a late callback from a superseded attempt
+    // must not relabel the outcome of the attempt that replaced it.
+    let row: Option<Job> = sqlx::query_as(
+        "UPDATE jobs SET status = 'NEEDS_REVIEW', updated_at = now() \
+         WHERE id = $1 AND status = 'COMPLETED' AND callback_applied_at IS NOT NULL \
+           AND attempt = $2 AND input_generation = $3 AND lease_token = $4 RETURNING *",
+    )
+    .bind(&identity.job_id)
+    .bind(identity.attempt)
+    .bind(identity.input_generation)
+    .bind(&identity.lease_token)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(job) = row else { return false };
+    if let Some(image_id) = job.image_id {
+        state
+            .sse
+            .emit_event_for_image(
+                image_id,
+                "job_update",
+                &serde_json::to_string(&job).unwrap_or_default(),
+            )
+            .await;
+    }
+    true
 }
 
 /// The pages a delete is about to remove, for [`drop_unfinished_page_jobs`].
@@ -1342,16 +1433,16 @@ pub async fn drop_unfinished_page_jobs(
 ) -> Result<u64, sqlx::Error> {
     let (sql, id) = match pages {
         DeletedPages::Page(id) => (
-            "DELETE FROM jobs WHERE page_id = $1 AND status <> 'COMPLETED'",
+            "DELETE FROM jobs WHERE page_id = $1 AND status NOT IN ('COMPLETED', 'NEEDS_REVIEW')",
             id,
         ),
         DeletedPages::Chapter(id) => (
-            "DELETE FROM jobs WHERE status <> 'COMPLETED' \
+            "DELETE FROM jobs WHERE status NOT IN ('COMPLETED', 'NEEDS_REVIEW') \
              AND page_id IN (SELECT id FROM pages WHERE chapter_id = $1)",
             id,
         ),
         DeletedPages::Series(id) => (
-            "DELETE FROM jobs WHERE status <> 'COMPLETED' \
+            "DELETE FROM jobs WHERE status NOT IN ('COMPLETED', 'NEEDS_REVIEW') \
              AND page_id IN (SELECT p.id FROM pages p JOIN chapters c ON c.id = p.chapter_id \
              WHERE c.series_id = $1)",
             id,
@@ -3324,11 +3415,17 @@ pub async fn handle_translation_callback(
             .map(str::trim)
             .filter(|detail| !detail.is_empty())
             .map(|detail| detail.chars().take(500).collect::<String>());
+        // `translation_failed` is raised here too, under the same rule as the per-region loop
+        // (only where there is no earlier translation to fall back on): on an all-failed page
+        // that loop never runs, and without the flag the page would not count as needing review.
         if let Err(err) = sqlx::query(
             "UPDATE ocr_regions SET \
                translation_failure_reason = CASE WHEN $2 THEN NULL ELSE $3 END, \
                translation_refusal_detail = CASE WHEN $2 THEN NULL \
-                                            ELSE COALESCE($4, translation_refusal_detail) END \
+                                            ELSE COALESCE($4, translation_refusal_detail) END, \
+               translation_failed = CASE WHEN $2 THEN translation_failed \
+                                         WHEN translated_text IS NULL OR translated_text = '' THEN TRUE \
+                                         ELSE translation_failed END \
              WHERE id = $1",
         )
         .bind(region_id)

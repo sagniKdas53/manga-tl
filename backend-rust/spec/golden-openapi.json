@@ -3281,13 +3281,23 @@
         "responses": {
           "200": {
             "content": {
-              "*/*": {
+              "application/json": {
                 "schema": {
+                  "properties": {
+                    "status": {
+                      "description": "The job's stored terminal status (COMPLETED, FAILED or NEEDS_REVIEW).",
+                      "type": "string"
+                    },
+                    "terminal": {
+                      "description": "True when the job had already finished and this update changed nothing; the worker stops its heartbeat.",
+                      "type": "boolean"
+                    }
+                  },
                   "type": "object"
                 }
               }
             },
-            "description": "OK"
+            "description": "Applied (empty body), or acknowledged without a write for a job a result callback already finished (status and terminal set)."
           },
           "409": {
             "content": {

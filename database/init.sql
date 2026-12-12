@@ -235,7 +235,10 @@ CREATE TABLE public.jobs (
     progress_count integer DEFAULT 0 NOT NULL,
     trace_id character varying(255),
     type character varying(255) NOT NULL,
-    updated_at timestamp(6) with time zone
+    updated_at timestamp(6) with time zone,
+    -- Refusal plan §5: a deferred PENDING job is not dispatched before this time (every route it
+    -- could use was parked). NULL for every other job.
+    not_before timestamp(6) with time zone
 );
 
 

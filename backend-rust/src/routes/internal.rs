@@ -167,6 +167,41 @@ pub async fn update_job_status(
         .get("heartbeat")
         .is_some_and(|value| value == "true");
     let requested_status = payload.get("status").map(String::as_str);
+
+    // Refusal plan §5, one terminal writer. The result callback already finished this row inside
+    // its own transaction. A heartbeat of the same identity that arrives afterwards is told the
+    // stored outcome and stops; it is not a conflict and it writes nothing. A trailing COMPLETED
+    // on a run that finished as NEEDS_REVIEW is the same delivery, so it is acknowledged without
+    // turning the outcome back into a plain completion.
+    let terminal = matches!(job.status.as_str(), "COMPLETED" | "FAILED" | "NEEDS_REVIEW");
+    if terminal
+        && ((heartbeat && requested_status == Some("PROCESSING"))
+            || (!heartbeat
+                && requested_status == Some("COMPLETED")
+                && job.status == "NEEDS_REVIEW"))
+    {
+        return Json(serde_json::json!({ "status": job.status, "terminal": true })).into_response();
+    }
+
+    // §5 deferral: every route the remaining work could use is parked. The job goes back to
+    // PENDING without spending an attempt, under a new lease, and is not dispatched before
+    // `not_before`. Bounded per job so a provider that never comes back cannot hold it forever.
+    if let Some(raw) = payload.get("retryAfterSeconds") {
+        return defer_job(&state, &job, &identity, &payload, raw).await;
+    }
+
+    // A deferred job is not started early, whichever delivery of its payload arrives first.
+    if requested_status == Some("PROCESSING")
+        && !heartbeat
+        && job.not_before.is_some_and(|due| due > chrono::Utc::now())
+    {
+        return (
+            StatusCode::CONFLICT,
+            format!("Job {job_id} is deferred until {}", job.not_before.unwrap()),
+        )
+            .into_response();
+    }
+
     let allowed = match (requested_status, heartbeat, job.status.as_str()) {
         (Some("PROCESSING"), false, "PENDING") => true,
         (Some("PROCESSING"), true, "PROCESSING") => job.started_at.is_some_and(|started| {
@@ -363,6 +398,106 @@ pub async fn update_job_status(
             }
             StatusCode::OK.into_response()
         }
+        Err(err) => internal_error_text(err),
+    }
+}
+
+/// Longest single deferral the worker may ask for: the provider park is 300 s.
+pub const MAX_DEFERRAL_SECS: i64 = 900;
+/// Deferrals one job may take before its ordinary retries decide (an hour of 300 s parks).
+pub const MAX_DEFERRALS: i64 = 12;
+
+/// PATCH .../status with `retryAfterSeconds`: PROCESSING -> PENDING with the same attempt, a new
+/// lease, and `not_before` set. The payload is not pushed to the queue here; the dispatcher
+/// releases it when it is due ([`crate::jobs::coordinator::release_due_deferrals`]).
+async fn defer_job(
+    state: &AppState,
+    job: &Job,
+    identity: &coordinator::CallbackIdentity,
+    payload: &HashMap<String, String>,
+    raw_seconds: &str,
+) -> Response {
+    let seconds = match raw_seconds.trim().parse::<i64>() {
+        Ok(secs) if (1..=MAX_DEFERRAL_SECS).contains(&secs) => secs,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("retryAfterSeconds must be 1-{MAX_DEFERRAL_SECS}"),
+            )
+                .into_response();
+        }
+    };
+    if job.status != "PROCESSING" || payload.get("status").map(String::as_str) != Some("PENDING") {
+        return (
+            StatusCode::CONFLICT,
+            format!("Only a running job can be deferred (job is {})", job.status),
+        )
+            .into_response();
+    }
+    // A deferral spends no attempt: one that names any other attempt is not this one.
+    if let Some(requested) = payload.get("attempt").and_then(|a| a.parse::<i32>().ok())
+        && requested != identity.attempt
+    {
+        return (StatusCode::CONFLICT, "A deferral keeps its attempt").into_response();
+    }
+    let Some(old_payload) = job.payload.clone() else {
+        return (StatusCode::CONFLICT, "Job has no payload to defer").into_response();
+    };
+    let mut body: Value = serde_json::from_str(&old_payload).unwrap_or_else(|_| json!({}));
+    let deferrals = body.get("deferrals").and_then(Value::as_i64).unwrap_or(0);
+    if deferrals >= MAX_DEFERRALS {
+        return (
+            StatusCode::CONFLICT,
+            format!("Job {} has used its {MAX_DEFERRALS} deferrals", job.id),
+        )
+            .into_response();
+    }
+    let lease = Uuid::new_v4().to_string();
+    let rewritten =
+        coordinator::update_payload_attempt_and_lease(&old_payload, identity.attempt, &lease);
+    body = serde_json::from_str(&rewritten).unwrap_or(body);
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("deferrals".into(), json!(deferrals + 1));
+    }
+    let result = sqlx::query(
+        "UPDATE jobs SET status = 'PENDING', error = COALESCE($2, error), payload = $3,            lease_token = $4, started_at = NULL, callback_applied_at = NULL,            not_before = now() + make_interval(secs => $5), updated_at = now()          WHERE id = $1 AND status = 'PROCESSING' AND attempt = $6 AND input_generation = $7            AND lease_token = $8",
+    )
+    .bind(&job.id)
+    .bind(payload.get("error").map(String::as_str))
+    .bind(body.to_string())
+    .bind(&lease)
+    .bind(seconds as f64)
+    .bind(identity.attempt)
+    .bind(identity.input_generation)
+    .bind(&identity.lease_token)
+    .execute(&state.pool)
+    .await;
+    match result {
+        Ok(done) if done.rows_affected() == 1 => {
+            tracing::info!(
+                "Job {} deferred {seconds}s ({} of {MAX_DEFERRALS}): its routes are parked",
+                job.id,
+                deferrals + 1
+            );
+            if let Some(image_id) = job.image_id
+                && let Ok(Some(refreshed)) =
+                    sqlx::query_as::<_, Job>("SELECT * FROM jobs WHERE id = $1")
+                        .bind(&job.id)
+                        .fetch_optional(&state.pool)
+                        .await
+            {
+                state
+                    .sse
+                    .emit_event_for_image(
+                        image_id,
+                        "job_update",
+                        &serde_json::to_string(&refreshed).unwrap_or_default(),
+                    )
+                    .await;
+            }
+            StatusCode::OK.into_response()
+        }
+        Ok(_) => (StatusCode::CONFLICT, "Job attempt changed concurrently").into_response(),
         Err(err) => internal_error_text(err),
     }
 }
@@ -906,6 +1041,7 @@ pub async fn translation_callback(
             if let Some(record) = payload.get("refusalAb") {
                 record_refusal_run(&state, &identity, image_id, page_uuid, record).await;
             }
+            settle_translation_outcome(&state, &identity, page_uuid, &translations).await;
             StatusCode::OK.into_response()
         }
         Err(err) => {
@@ -913,6 +1049,83 @@ pub async fn translation_callback(
             coordinator::mark_claimed_callback_failed(&state, &identity.job_id, &err).await;
             internal_error_text(err)
         }
+    }
+}
+
+/// The translation stage's verdict once its callback has committed (refusal plan §7).
+///
+/// Failure rate = regions that exhausted operational or format recovery ("unavailable",
+/// "rejected") over the regions that were translated or failed that way. Declines, blocks and
+/// unreadable sources are explained work for a person, not a failed stage, so they are in neither
+/// count; settled and skipped regions are not in the callback at all. At half or more of a nonzero
+/// denominator the stage is FAILED (retryable from the Queue). Below it, a page left with open
+/// review work finishes as NEEDS_REVIEW. With no denominator there is no rate: an all-declined
+/// page is review work, and nothing to translate is simply done.
+pub fn translation_stage_failed(translations: &[Value]) -> Option<(usize, usize)> {
+    let mut translated = 0usize;
+    let mut exhausted = 0usize;
+    for entry in translations {
+        let failed = entry
+            .get("translationFailed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !failed {
+            if entry.get("regionId").is_some() {
+                translated += 1;
+            }
+            continue;
+        }
+        match entry.get("failureReason").and_then(Value::as_str) {
+            Some("unavailable") | Some("rejected") | None => exhausted += 1,
+            _ => {}
+        }
+    }
+    let eligible = translated + exhausted;
+    (eligible > 0 && exhausted * 2 >= eligible).then_some((exhausted, eligible))
+}
+
+async fn settle_translation_outcome(
+    state: &AppState,
+    identity: &coordinator::CallbackIdentity,
+    page_id: Option<Uuid>,
+    translations: &[Value],
+) {
+    if let Some((exhausted, eligible)) = translation_stage_failed(translations) {
+        let message = format!(
+            "Translation failed for {exhausted} of {eligible} regions (no usable answer after \
+             retries); retry the stage"
+        );
+        // Fenced like mark_needs_review: only the attempt whose callback was applied settles its
+        // own outcome. A stale callback whose claim was refused writes nothing here.
+        if let Ok(Some(job)) = sqlx::query_as::<_, Job>(
+            "UPDATE jobs SET status = 'FAILED', error = $2, updated_at = now() \
+             WHERE id = $1 AND status = 'COMPLETED' AND callback_applied_at IS NOT NULL \
+               AND attempt = $3 AND input_generation = $4 AND lease_token = $5 RETURNING *",
+        )
+        .bind(&identity.job_id)
+        .bind(&message)
+        .bind(identity.attempt)
+        .bind(identity.input_generation)
+        .bind(&identity.lease_token)
+        .fetch_optional(&state.pool)
+        .await
+            && let Some(image_id) = job.image_id
+        {
+            state
+                .sse
+                .emit_event_for_image(
+                    image_id,
+                    "job_update",
+                    &serde_json::to_string(&job).unwrap_or_default(),
+                )
+                .await;
+        }
+        return;
+    }
+    if let Some(page_id) = page_id
+        && coordinator::page_has_open_review(&state.pool, page_id).await
+    {
+        coordinator::mark_needs_review(state, identity).await;
     }
 }
 
@@ -1552,7 +1765,7 @@ pub async fn qa_callback(
         .collect::<Vec<Value>>();
     let cost = payload.get("cost").cloned();
 
-    match coordinator::CALLBACK_IDENTITY
+    let result = coordinator::CALLBACK_IDENTITY
         .scope(
             identity.clone(),
             coordinator::handle_qa_callback(
@@ -1565,8 +1778,18 @@ pub async fn qa_callback(
                 &payload,
             ),
         )
-        .await
+        .await;
+    // §7: a QA run that leaves explained manual work on the page (its own manual verdicts, or
+    // declines nothing settled) finishes as NEEDS_REVIEW. An incomplete QA run is a failure,
+    // decided inside the handler, and is not touched here.
+    if let Ok(outcome) = &result
+        && *outcome != "QA_INCOMPLETE"
+        && let Some(page_id) = page_id_of(&payload)
+        && coordinator::page_has_open_review(&state.pool, page_id).await
     {
+        coordinator::mark_needs_review(&state, &identity).await;
+    }
+    match result {
         Ok("COMPLETED") => {
             emit_qa_notification(
                 &state,
@@ -2306,5 +2529,46 @@ async fn render_callback_route(
             tracing::error!("Error processing render callback: {err}");
             internal_error_text(err)
         }
+    }
+}
+
+#[cfg(test)]
+mod stage_verdict_tests {
+    use super::translation_stage_failed;
+    use serde_json::json;
+
+    fn ok() -> serde_json::Value {
+        json!({"regionId": "r", "translationFailed": false})
+    }
+    fn failed(reason: &str) -> serde_json::Value {
+        json!({"regionId": "r", "translationFailed": true, "failureReason": reason})
+    }
+
+    #[test]
+    fn half_or_more_exhausted_fails_the_stage() {
+        // Just below, exactly at, and above half.
+        let below = [ok(), ok(), ok(), failed("unavailable"), failed("rejected")];
+        assert_eq!(translation_stage_failed(&below), None);
+        let at = [ok(), failed("unavailable")];
+        assert_eq!(translation_stage_failed(&at), Some((1, 2)));
+        let above = [ok(), failed("unavailable"), failed("rejected")];
+        assert_eq!(translation_stage_failed(&above), Some((2, 3)));
+    }
+
+    #[test]
+    fn declines_blocks_and_unreadables_are_in_neither_count() {
+        let mixed = [
+            ok(),
+            failed("refused"),
+            failed("provider_blocked"),
+            failed("unreadable"),
+            failed("refused"),
+        ];
+        assert_eq!(translation_stage_failed(&mixed), None);
+        // All declined: no denominator, so no rate and no false pass or fail.
+        let all_declined = [failed("refused"), failed("refused")];
+        assert_eq!(translation_stage_failed(&all_declined), None);
+        // Nothing to translate.
+        assert_eq!(translation_stage_failed(&[json!({})]), None);
     }
 }
