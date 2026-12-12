@@ -79,7 +79,10 @@ jobs:
         uses: docker/bake-action@v6
         with:
           source: .
-          files: validation/compose.yml
+          # Bake resolves the compose file's build contexts from its working directory, so run
+          # it where `..`, `../worker` and `./mock-router` mean what they mean to Compose.
+          workdir: validation
+          files: compose.yml
           targets: backend,worker,page-renderer,mock-router
           load: true
           set: |
