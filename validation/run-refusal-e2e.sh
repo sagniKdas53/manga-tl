@@ -82,7 +82,7 @@ done
 # --- synthetic pages: one fresh image per scenario run ------------------------------------------
 font_args=()
 [ -n "${GATE_FONT:-}" ] && font_args=(--font "$GATE_FONT")
-for variant in $(seq 1 32); do
+for variant in $(seq 1 40); do
   python3 "$here/fixtures/synthetic_page.py" --out "$run_dir/pages/page-$variant.png" --variant "$variant" "${font_args[@]}"
 done
 

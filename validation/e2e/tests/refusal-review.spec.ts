@@ -6,6 +6,8 @@
  * are left open for review. From the real Queue the page opens in the Reader, the declined bubble
  * is selected from the issue list (it has no element), and one redo runs from its card. The
  * assertions read what went on the wire (the mock router's journal) and the app's durable state.
+ * The last two drive the retry disclosure by keyboard at narrow width, and run two same-kind
+ * redos from two tabs, one held at the mock, to show neither ends the other's wait.
  */
 import { expect, test, type Page } from "@playwright/test";
 import {
@@ -349,4 +351,143 @@ test("hybrid QA: a missing vision verdict fails incomplete and keeps the prepare
   // ...and the text pass's prepared fix stays: nothing is undone.
   expect(regions.A.translatedText).toBe("Line A fixed");
   expect(regions.A.qaStatus).toBe("fixed");
+});
+
+test("the retry disclosure works by keyboard at narrow width", async ({ page }) => {
+  const dir = "review-keyboard-narrow";
+  const title = "review keyboard narrow";
+  await page.setViewportSize({ width: 820, height: 1000 });
+  const { chapterId, pageId, imageId, regions: before } = await pageWithOpenDeclines(
+    page,
+    "redo-bare",
+    title,
+    dir,
+    slot(8),
+  );
+
+  await gate.openReaderFromQueue(page, chapterId, title);
+  await gate.reviewList(page, 2);
+  const issue = page
+    .getByRole("list", { name: "Issues on this page" })
+    .getByRole("button", { name: `#${before.C.bubbleReadingOrder}: ${DECLINED}` });
+  await issue.focus();
+  await page.keyboard.press("Enter");
+
+  const toggle = inspector(page).getByRole("button", { name: /^More retry options/ });
+  const noContext = inspector(page).getByRole("button", { name: "No context", exact: true });
+  await toggle.focus();
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  // Shut, the options are not in the tab order at all.
+  await expect(noContext).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(noContext).toHaveCount(0);
+  await page.keyboard.press("Space");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  // The group it controls is the one that opened, and Tab moves straight into it.
+  const panelId = await toggle.getAttribute("aria-controls");
+  await expect(page.locator(`[id="${panelId}"]`)).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(noContext).toBeFocused();
+  await expect(noContext).toBeInViewport();
+  await page.screenshot({ path: evidencePath(dir, "disclosure-open.png") });
+
+  const since = (await mockJournal(gate.api)).requests.length;
+  const redoResponse = page.waitForResponse(
+    (r) => r.url().includes(`/ocr-regions/${before.C.id}/redo`) && r.request().method() === "POST",
+  );
+  await page.keyboard.press("Enter");
+  const response = await redoResponse;
+  expect(response.ok(), `redo request: ${response.status()}`).toBeTruthy();
+  expect(new URL(response.url()).searchParams.get("bareContext")).toBe("true");
+  expect(new URL(response.url()).searchParams.get("startAtFallback")).toBeNull();
+
+  await gate.waitForQuiet(imageId, 1, since);
+  const journal = await mockJournal(gate.api);
+  saveEvidence(dir, "journal-redo.json", journal);
+  expect(journal.unexpected).toBe(0);
+  const redoCalls = translationCalls({ ...journal, requests: journal.requests.slice(since) });
+  expect(redoCalls.map(shape)).toEqual([`${P} bare C`]);
+  const after = await gate.regions(pageId);
+  expect(after.C.translatedText).toBe("Line C bare redo");
+  await gate.reviewList(page, 1);
+  await page.screenshot({ path: evidencePath(dir, "after-redo.png") });
+});
+
+test("two same-kind redos from different tabs each wait for their own job", async ({ page }) => {
+  const dir = "review-two-tabs";
+  const title = "review two tabs";
+  const { chapterId, pageId, imageId, regions: before } = await pageWithOpenDeclines(
+    page,
+    "two-tabs",
+    title,
+    dir,
+    slot(9),
+  );
+  const since = (await mockJournal(gate.api)).requests.length;
+  const pending = (tab: Page, region: Region) =>
+    inspector(tab).getByRole("status").filter({ hasText: `Redoing translation on #${region.bubbleReadingOrder}` });
+  const redoOf = (tab: Page, region: Region) =>
+    tab.waitForResponse((r) => r.url().includes(`/ocr-regions/${region.id}/redo`) && r.request().method() === "POST");
+  const redoButton = (tab: Page) => inspector(tab).getByRole("button", { name: "Redo translation", exact: true });
+
+  // Tab 1 redoes B; the model's answer is held, so its job stays running.
+  await gate.openReaderFromQueue(page, chapterId, title);
+  await gate.reviewList(page, 2);
+  await selectIssue(page, before.B);
+  const firstPost = redoOf(page, before.B);
+  await redoButton(page).click();
+  const first = await (await firstPost).json();
+  await expect(pending(page, before.B)).toBeVisible();
+  const redoCalls = async () => {
+    const journal = await mockJournal(gate.api);
+    return translationCalls({ ...journal, requests: journal.requests.slice(since) }).map(shape);
+  };
+  await expect.poll(redoCalls, { timeout: 60_000 }).toEqual([`${P} full B`]);
+
+  // Tab 2, same page, redoes C the same way; nothing holds it.
+  const second = await page.context().newPage();
+  try {
+    await second.goto(page.url());
+    await second.waitForLoadState("networkidle");
+    await gate.reviewList(second, 2);
+    await selectIssue(second, before.C);
+    const secondPost = redoOf(second, before.C);
+    await redoButton(second).click();
+    const secondBody = await (await secondPost).json();
+    expect(secondBody.jobId, "each redo has its own job").not.toBe(first.jobId);
+
+    // C's job finishes and tab 2's wait ends; tab 1 is still waiting on B's.
+    await expect(pending(second, before.C)).toHaveCount(0, { timeout: 60_000 });
+    await expect.poll(async () => (await gate.regions(pageId)).C.translatedText, { timeout: 30_000 }).toBe("Line C redo");
+    await page.waitForTimeout(3000);
+    await expect(pending(page, before.B), "C's completion does not end B's wait").toBeVisible();
+    await page.screenshot({ path: evidencePath(dir, "tab1-still-waiting.png") });
+    await second.screenshot({ path: evidencePath(dir, "tab2-done.png") });
+    const receipt = await gate.app.get<{ status: string }>(`jobs/${first.jobId}`);
+    expect(receipt.status, "B's job is still running").not.toBe("COMPLETED");
+
+    // Release B: now tab 1's wait ends too.
+    await mockControl(gate.api, { action: "release", event: "release-b" });
+    await expect(pending(page, before.B)).toHaveCount(0, { timeout: 60_000 });
+    await gate.waitForQuiet(imageId, 2, since);
+    const journal = await mockJournal(gate.api);
+    saveEvidence(dir, "journal-redo.json", journal);
+    expect(journal.unexpected).toBe(0);
+    expect(journal.unconsumedRequired).toEqual([]);
+    const held = journal.requests.slice(since).find((r) => r.held === "release-b");
+    expect(held?.released, "B's reply was released by the gate, not by the hold timeout").toBe(true);
+    expect(await redoCalls()).toEqual([`${P} full B`, `${P} full C`]);
+    const after = await gate.regions(pageId);
+    saveEvidence(dir, "regions-after.json", after);
+    expect(after.B.translatedText).toBe("Line B redo");
+    expect(after.C.translatedText).toBe("Line C redo");
+    expect(after.A.translatedText).toBe(before.A.translatedText);
+    expect(after.D.translatedText).toBe(before.D.translatedText);
+  } finally {
+    await second.close();
+  }
 });

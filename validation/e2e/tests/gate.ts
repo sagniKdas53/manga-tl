@@ -29,6 +29,9 @@ export interface JournalEntry {
   status?: number;
   unexpected?: boolean;
   outcomes?: Record<string, string>;
+  /** The release event a held reply waited on, and whether it came before the hold timed out. */
+  held?: string;
+  released?: boolean;
 }
 
 export interface Journal {
