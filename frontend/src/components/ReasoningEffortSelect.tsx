@@ -17,9 +17,10 @@ interface Props {
 }
 
 /**
- * Refusal plan §6: a stage's reasoning effort, offered from the selected models' published
- * capability. With no model that reasons, only "Model default" is offered and the control is
- * disabled; a saved effort the models no longer list stays visible so a save keeps it.
+ * Refusal plan §6: a stage's reasoning effort, offered from the published capability of every
+ * model the stage can call (primary and alternates). With none that reasons, only "Model default"
+ * is offered and the control is disabled; a saved effort no model lists stays visible so a save
+ * keeps it.
  */
 export default function ReasoningEffortSelect({
   id,
@@ -33,12 +34,12 @@ export default function ReasoningEffortSelect({
   const disabled = efforts.length === 0 && !unlisted;
   const labelId = `${id}-label`;
   let helper =
-    "Applied only to models that publish reasoning controls; an effort a model lacks moves to the nearest one below it. Higher efforts spend more output tokens.";
+    "Applies to the stage's model and its alternates where they publish reasoning controls; an effort a model lacks moves to the nearest one below it, and a model that must reason is never turned off. Higher efforts spend more output tokens.";
   if (disabled) {
     helper =
-      "The selected model does not publish reasoning controls, so its default is used.";
+      "None of this stage's models publishes reasoning controls, so their defaults are used.";
   } else if (unlisted) {
-    helper = `The selected model does not list ${effortLabel(value)}; the nearest supported effort below it is used.`;
+    helper = `This stage's models do not list ${effortLabel(value)}; the nearest supported effort below it is used.`;
   }
   return (
     <FormControl

@@ -28,7 +28,10 @@ import CustomModelDialog, {
 import { renderModelOptions } from "./modelOptions";
 import OrderedModelList from "./OrderedModelList";
 import ReasoningEffortSelect from "./ReasoningEffortSelect";
-import { findModel } from "../utils/reasoningEfforts";
+import {
+  qaStageModels,
+  translationStageModels,
+} from "../utils/reasoningEfforts";
 import { useToast } from "./ToastContext";
 
 export interface SettingsModalProps {
@@ -669,14 +672,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 id="tl-reasoning-effort"
                 label="Translation Reasoning Effort"
                 value={settings.tlReasoningEffort ?? ""}
-                models={[
-                  findModel(
-                    settings.providerModelsMap,
-                    settings.tlProvider,
-                    "tl",
-                    settings.tlModel,
-                  ),
-                ]}
+                models={translationStageModels(settings)}
                 onChange={(effort) => handleChange("tlReasoningEffort", effort)}
               />
             </Grid>
@@ -898,24 +894,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 id="qa-reasoning-effort"
                 label="QA Reasoning Effort"
                 value={settings.qaReasoningEffort ?? ""}
-                models={[
-                  settings.qaMode === "vlm" || settings.qaMode === "none"
-                    ? undefined
-                    : findModel(
-                        settings.providerModelsMap,
-                        settings.qaProvider,
-                        "qaLLM",
-                        settings.qaLlmModel,
-                      ),
-                  settings.qaMode === "llm" || settings.qaMode === "none"
-                    ? undefined
-                    : findModel(
-                        settings.providerModelsMap,
-                        settings.qaProvider,
-                        "qaVLM",
-                        settings.qaVlmModel,
-                      ),
-                ]}
+                models={qaStageModels(settings)}
                 onChange={(effort) => handleChange("qaReasoningEffort", effort)}
               />
             </Grid>

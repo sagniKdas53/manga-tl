@@ -1,8 +1,11 @@
 import { describe, it, expect } from "vitest";
+import type { SystemSettingsDto } from "../../types";
 import {
   findModel,
   offeredEfforts,
+  qaStageModels,
   stageEfforts,
+  translationStageModels,
 } from "../../utils/reasoningEfforts";
 
 describe("reasoning efforts", () => {
@@ -27,7 +30,7 @@ describe("reasoning efforts", () => {
     ).toEqual(["max", "xhigh", "high", "medium", "low", "minimal", "none"]);
   });
 
-  it("joins a stage's models, without Off when any must reason", () => {
+  it("joins a stage's models; the worker fits the choice to each", () => {
     const a = {
       id: "a",
       name: "a",
@@ -39,7 +42,8 @@ describe("reasoning efforts", () => {
       reasoning: { mandatory: true, supportedEfforts: ["high"] },
     };
     expect(stageEfforts([a, undefined])).toEqual(["low", "none"]);
-    expect(stageEfforts([a, b])).toEqual(["high", "low"]);
+    // b never gets "Off" from the worker; a still may.
+    expect(stageEfforts([a, b])).toEqual(["high", "low", "none"]);
   });
 
   it("finds a model by provider and task", () => {
@@ -47,5 +51,57 @@ describe("reasoning efforts", () => {
     expect(findModel(map, "p", "tl", "x")?.name).toBe("X");
     expect(findModel(map, "p", "tl", "y")).toBeUndefined();
     expect(findModel(map, "p", "tl", "")).toBeUndefined();
+  });
+
+  const base = {
+    ocrVlmModelList: [],
+    tlLlmModelList: [],
+    qaLlmModelList: [],
+    qaVlmModelList: [],
+    ocrProvider: "p",
+    ocrModel: "",
+    tlProvider: "p",
+    tlModel: "t1",
+    tlRefusalFallbackModels: ["t2"],
+    qaProvider: "p",
+    qaLlmModel: "l1",
+    qaVlmModel: "v1",
+    qaVlmFallbackModels: ["v2"],
+    providerModelsMap: {
+      p: {
+        tl: [
+          { id: "t1", name: "t1" },
+          { id: "t2", name: "t2" },
+        ],
+        qaLLM: [{ id: "l1", name: "l1" }],
+        qaVLM: [
+          { id: "v1", name: "v1" },
+          { id: "v2", name: "v2" },
+        ],
+      },
+    },
+  } as SystemSettingsDto;
+  const ids = (models: ({ id: string } | undefined)[]) =>
+    models.map((m) => m?.id);
+
+  it("lists the translation primary and its alternates", () => {
+    expect(ids(translationStageModels(base))).toEqual(["t1", "t2"]);
+  });
+
+  it("resolves the QA models the way the backend resolves the mode", () => {
+    expect(ids(qaStageModels({ ...base, qaMode: "auto" }))).toEqual([
+      "v1",
+      "v2",
+    ]);
+    expect(
+      ids(qaStageModels({ ...base, qaMode: "auto", qaVlmModel: "" })),
+    ).toEqual(["l1"]);
+    expect(ids(qaStageModels({ ...base, qaMode: "llm" }))).toEqual(["l1"]);
+    expect(ids(qaStageModels({ ...base, qaMode: "hybrid" }))).toEqual([
+      "l1",
+      "v1",
+      "v2",
+    ]);
+    expect(qaStageModels({ ...base, qaMode: "none" })).toEqual([]);
   });
 });

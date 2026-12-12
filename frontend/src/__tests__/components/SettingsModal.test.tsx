@@ -694,14 +694,14 @@ describe("SettingsModal", () => {
         screen.getByRole("combobox", { name: "Translation Reasoning Effort" }),
       ).toHaveAttribute("aria-disabled", "true");
       expect(
-        screen.getByText(/does not publish reasoning controls/),
+        screen.getByText(/publishes reasoning controls, so their defaults/),
       ).toBeInTheDocument();
       expect(
         screen.getByRole("combobox", { name: "QA Reasoning Effort" }),
       ).not.toHaveAttribute("aria-disabled", "true");
     });
 
-    it("joins the QA models the mode uses, and drops Off when one must reason", async () => {
+    it("joins the QA models hybrid mode uses", async () => {
       await open({ qaLlmModel: "maybe/model", qaVlmModel: "thinks/model" });
       expect(optionsOf("QA Reasoning Effort")).toEqual([
         "Model default",
@@ -709,6 +709,48 @@ describe("SettingsModal", () => {
         "High",
         "Medium",
         "Low",
+      ]);
+    });
+
+    it("offers the efforts of a refusal alternate when the primary has none", async () => {
+      await open({
+        tlModel: "plain/model",
+        tlRefusalFallbackModels: ["thinks/model"],
+      });
+      expect(optionsOf("Translation Reasoning Effort")).toEqual([
+        "Model default",
+        "High",
+        "Medium",
+        "Low",
+      ]);
+    });
+
+    it("counts only the vision models when auto QA resolves to vision", async () => {
+      const offModel = {
+        id: "off/model",
+        name: "off/model",
+        reasoning: { mandatory: false, supportedEfforts: ["low", "none"] },
+      };
+      await open({
+        qaMode: "auto",
+        qaLlmModel: "thinks/model",
+        qaVlmModel: "off/model",
+        qaVlmFallbackModels: ["maybe/model"],
+        providerModelsMap: {
+          openrouter: {
+            ...mockSettings.providerModelsMap.openrouter,
+            tl: [plain],
+            qaLLM: [thinking],
+            qaVLM: [offModel, optional],
+          },
+        },
+      });
+      // The text model (High, Medium) is not called; the vision alternate's Extra high is.
+      expect(optionsOf("QA Reasoning Effort")).toEqual([
+        "Model default",
+        "Extra high",
+        "Low",
+        "Off",
       ]);
     });
 
@@ -721,7 +763,7 @@ describe("SettingsModal", () => {
         qaVlmModel: "thinks/model",
       });
       expect(
-        screen.getByText(/does not list Max; the nearest supported effort/),
+        screen.getByText(/do not list Max; the nearest supported effort/),
       ).toBeInTheDocument();
       fireEvent.mouseDown(
         screen.getByRole("combobox", { name: "QA Reasoning Effort" }),
