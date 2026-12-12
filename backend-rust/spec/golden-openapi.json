@@ -499,6 +499,31 @@
           },
           "pricing": {
             "$ref": "#/components/schemas/ModelPricingDto"
+          },
+          "reasoning": {
+            "$ref": "#/components/schemas/ModelReasoningDto"
+          }
+        },
+        "type": "object"
+      },
+      "ModelReasoningDto": {
+        "description": "A model's reasoning capability from the catalog. An empty object means the model does not reason; an absent field means nothing is known.",
+        "properties": {
+          "defaultEffort": {
+            "type": "string"
+          },
+          "mandatory": {
+            "type": "boolean"
+          },
+          "supportedEfforts": {
+            "description": "Efforts the model accepts, highest to lowest.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "supportsMaxTokens": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -1332,6 +1357,14 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "qaReasoningEffort": {
+            "description": "Reasoning effort for QA calls (max, xhigh, high, medium, low, minimal, none), or empty for the model default. Same rules as tlReasoningEffort.",
+            "type": "string"
+          },
+          "tlReasoningEffort": {
+            "description": "Reasoning effort for translation (max, xhigh, high, medium, low, minimal, none), or empty for the model default. Applied only where the model's catalog entry says it reasons. Omitted on a PUT leaves it unchanged.",
+            "type": "string"
           }
         },
         "type": "object"

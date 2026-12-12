@@ -29,7 +29,7 @@ use manga_backend::state::AppState;
 const SECRET: &str = "test-secret-long-enough-for-hmac-signing-1234567890";
 const CATALOG_KEY: &str = "system:providers:config";
 /// Global keys a PUT writes; snapshotted and restored.
-const PUT_KEYS: [&str; 10] = [
+const PUT_KEYS: [&str; 12] = [
     "ocrProvider",
     "ocrModel",
     "tlProvider",
@@ -40,6 +40,8 @@ const PUT_KEYS: [&str; 10] = [
     "qaMode",
     "routingStrategy",
     "useFallbackModels",
+    "tlReasoningEffort",
+    "qaReasoningEffort",
 ];
 /// Provider names no deployment uses, so their list keys are this suite's alone.
 const TL: &str = "__alt-e2e-tl";
@@ -413,6 +415,36 @@ async fn alternate_lists_round_trip_per_provider_and_snapshot_into_jobs() {
     .await;
     assert_eq!(emptied["qaVlmFallbackModels"], json!([]));
 
+    // --- reasoning efforts: normalized on save, "" for anything unknown, snapshotted per job ---
+    let (status, _, efforts) = send(
+        app.clone(),
+        "PUT",
+        "/tlhub/api/settings",
+        Some(&token),
+        Some(put_body(
+            json!({ "tlReasoningEffort": " HIGH ", "qaReasoningEffort": "extreme" }),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(efforts["tlReasoningEffort"], "high");
+    assert_eq!(
+        efforts["qaReasoningEffort"], "",
+        "unknown effort saves as model default"
+    );
+    let (_, _, kept) = send(
+        app.clone(),
+        "PUT",
+        "/tlhub/api/settings",
+        Some(&token),
+        Some(put_body(json!({}))),
+    )
+    .await;
+    assert_eq!(
+        kept["tlReasoningEffort"], "high",
+        "an absent effort is left as it was"
+    );
+
     // --- jobs carry the list of their own resolved provider, as queued ---
     save_model_list(
         &pool,
@@ -502,6 +534,8 @@ async fn alternate_lists_round_trip_per_provider_and_snapshot_into_jobs() {
         json!([]),
         "saved empty is sent as empty"
     );
+    assert_eq!(payloads[0]["tlReasoningEffort"], "high");
+    assert_eq!(payloads[0]["qaReasoningEffort"], "");
     assert_eq!(payloads[1]["tlProvider"], OTHER);
     assert_eq!(payloads[1]["tlRefusalFallbackModels"], json!(["other-alt"]));
 

@@ -27,6 +27,11 @@ import CustomModelDialog, {
 } from "./CustomModelDialog";
 import { renderModelOptions } from "./modelOptions";
 import OrderedModelList from "./OrderedModelList";
+import ReasoningEffortSelect from "./ReasoningEffortSelect";
+import {
+  qaStageModels,
+  translationStageModels,
+} from "../utils/reasoningEfforts";
 import { useToast } from "./ToastContext";
 
 export interface SettingsModalProps {
@@ -662,6 +667,16 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
               </FormControl>
             </Grid>
 
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <ReasoningEffortSelect
+                id="tl-reasoning-effort"
+                label="Translation Reasoning Effort"
+                value={settings.tlReasoningEffort ?? ""}
+                models={translationStageModels(settings)}
+                onChange={(effort) => handleChange("tlReasoningEffort", effort)}
+              />
+            </Grid>
+
             <Grid size={12}>
               <OrderedModelList
                 id="tl-refusal-fallback-models"
@@ -872,6 +887,16 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </Select>
               </FormControl>
+            </Grid>
+
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <ReasoningEffortSelect
+                id="qa-reasoning-effort"
+                label="QA Reasoning Effort"
+                value={settings.qaReasoningEffort ?? ""}
+                models={qaStageModels(settings)}
+                onChange={(effort) => handleChange("qaReasoningEffort", effort)}
+              />
             </Grid>
 
             <Grid size={12}>

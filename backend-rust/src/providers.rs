@@ -18,6 +18,10 @@ pub struct ModelEntry {
     pub name: String,
     pub free: bool,
     pub pricing: Option<serde_json::Value>,
+    /// The model's reasoning capability as the worker's catalog refresh publishes it
+    /// (`{mandatory, supportedEfforts, supportsMaxTokens, defaultEffort}`, or `{}` for a model
+    /// that does not reason). `None` when nothing is known; Settings then offers no effort.
+    pub reasoning: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -175,6 +179,7 @@ impl ProviderConfigCache {
                                     .to_string(),
                                 free: m.get("free").and_then(|v| v.as_bool()).unwrap_or(false),
                                 pricing: m.get("pricing").filter(|v| v.is_object()).cloned(),
+                                reasoning: m.get("reasoning").filter(|v| v.is_object()).cloned(),
                                 id,
                             })
                         })
@@ -248,7 +253,7 @@ impl ProviderConfigCache {
         map.get(&key)?.defaults.get(task).cloned()
     }
 
-    /// {provider: {task: [{id,name,free,pricing?}]}} in the shape SystemSettingsDto exposes.
+    /// {provider: {task: [{id,name,free,pricing?,reasoning?}]}} in the shape SystemSettingsDto exposes.
     pub fn get_provider_models_map(&self) -> serde_json::Value {
         let map = self.snapshot();
         let mut out = serde_json::Map::new();
@@ -268,6 +273,9 @@ impl ProviderConfigCache {
                                 });
                                 if let Some(pricing) = &m.pricing {
                                     entry["pricing"] = pricing.clone();
+                                }
+                                if let Some(reasoning) = &m.reasoning {
+                                    entry["reasoning"] = reasoning.clone();
                                 }
                                 entry
                             })
@@ -523,6 +531,35 @@ mod tests {
         let pricing = &map["openrouter"]["tl"][0]["pricing"];
         assert_eq!(pricing["promptPerMillion"], 0.25);
         assert_eq!(pricing["completionPerMillion"], 1.5);
+    }
+
+    #[test]
+    fn provider_models_map_preserves_reasoning_capability() {
+        let cache = cache_from(
+            r#"{
+              "providers": {
+                "openrouter": {
+                  "models": {
+                    "tl": [
+                      {"id": "thinks/model", "name": "Thinks", "free": false,
+                       "reasoning": {"mandatory": true, "supportedEfforts": ["high", "low"],
+                                     "supportsMaxTokens": false, "defaultEffort": "high"}},
+                      {"id": "plain/model", "name": "Plain", "free": false, "reasoning": {}},
+                      {"id": "unknown/model", "name": "Unknown", "free": false}
+                    ]
+                  }
+                }
+              }
+            }"#,
+        );
+
+        let map = cache.get_provider_models_map();
+        let tl = &map["openrouter"]["tl"];
+        assert_eq!(tl[0]["reasoning"]["mandatory"], true);
+        assert_eq!(tl[0]["reasoning"]["supportedEfforts"][1], "low");
+        // A catalogued model that does not reason keeps its empty object, distinct from unknown.
+        assert_eq!(tl[1]["reasoning"], serde_json::json!({}));
+        assert!(tl[2].get("reasoning").is_none());
     }
 
     /// An empty cache does not fail validation (Java parity: deployments whose worker
