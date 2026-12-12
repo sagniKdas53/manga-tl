@@ -448,6 +448,20 @@ describe("ModelOverridesAccordion", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps a series' own refusal list under another translation provider", () => {
+    render(
+      <Harness
+        inherited={{
+          tlProvider: "openrouter",
+          tlRefusalFallbackModels: ["series-alt"],
+          tlRefusalFallbackModelsFromSeries: true,
+        }}
+        initialValue={{ tlProvider: "gemini" }}
+      />,
+    );
+    expect(screen.getByText("Inherited: series-alt")).toBeInTheDocument();
+  });
+
   it("hides the refusal list when asked (archive import)", () => {
     render(
       <ModelOverridesAccordion

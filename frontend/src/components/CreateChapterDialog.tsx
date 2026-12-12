@@ -375,6 +375,8 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
               selectedSeries.tlProvider === settings?.tlProvider
                 ? settings?.tlRefusalFallbackModels
                 : undefined),
+            tlRefusalFallbackModelsFromSeries:
+              selectedSeries?.tlRefusalFallbackModels != null,
           }}
         />
       </DialogContent>
