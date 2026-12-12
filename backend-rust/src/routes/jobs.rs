@@ -106,6 +106,24 @@ pub async fn review_pages(pool: &sqlx::PgPool) -> Result<Vec<Value>, sqlx::Error
         .collect())
 }
 
+/// The SSE event that tells every open tab a page's review rows may have changed.
+pub const REVIEW_CHANGED_EVENT: &str = "review_changed";
+
+/// Tell every open tab that a page's review state may have changed: a region accepted, rejected,
+/// masked, deleted, merged or retyped, or the page removed. Sent after the change commits. A job
+/// settling already says so through `job_update`; this covers the edits a person makes, so the
+/// Queue's "Needs review" rows in another tab (or on another device) refetch without a reopen.
+///
+/// Every connected user gets it, because the review rows are not filtered per user
+/// ([`review_pages`]). Live only, never queued: a tab that connects later fetches anyway. The
+/// payload is the page ID and nothing else.
+pub fn announce_review_change(state: &AppState, page_id: uuid::Uuid) {
+    state.sse.emit_event_to_all_users(
+        REVIEW_CHANGED_EVENT,
+        &json!({ "pageId": page_id }).to_string(),
+    );
+}
+
 /// POST /api/jobs/pause
 pub async fn pause_queue(State(state): State<AppState>, _user: AuthUser) -> Response {
     if let Some(r) = redis(&state).await {
