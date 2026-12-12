@@ -212,10 +212,12 @@ describe("SettingsModal", () => {
       json: async () => mockSettings,
     });
 
+    const onSaved = vi.fn();
     render(
       <SettingsModal
         isOpen={true}
         onClose={mockOnClose}
+        onSaved={onSaved}
         token="mock-token"
       />,
     );
@@ -275,6 +277,8 @@ describe("SettingsModal", () => {
       );
       expect(mockOnClose).toHaveBeenCalled();
     });
+    // The open chapter refetches its retry settings off this.
+    expect(onSaved).toHaveBeenCalledTimes(1);
   });
 
   it("shows error toast when fetch fails", async () => {
@@ -307,10 +311,12 @@ describe("SettingsModal", () => {
       json: async () => mockSettings,
     });
 
+    const onSaved = vi.fn();
     render(
       <SettingsModal
         isOpen={true}
         onClose={mockOnClose}
+        onSaved={onSaved}
         token="mock-token"
       />,
     );
@@ -338,6 +344,7 @@ describe("SettingsModal", () => {
         "error",
       );
     });
+    expect(onSaved).not.toHaveBeenCalled();
   });
 
   it(

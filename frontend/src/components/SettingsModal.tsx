@@ -32,6 +32,8 @@ import { useToast } from "./ToastContext";
 export interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Called once a save succeeds, before the dialog closes. */
+  onSaved?: () => void;
   token?: string;
 }
 
@@ -89,6 +91,7 @@ const isCapabilityMissing = (
 const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
+  onSaved,
   token,
 }) => {
   const [settings, setSettings] = useState<SystemSettingsDto | null>(null);
@@ -226,6 +229,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       setSettings(updated);
       setSavedProviders({ tl: updated?.tlProvider, qa: updated?.qaProvider });
       showToast("Settings saved successfully", "success");
+      onSaved?.();
       onClose();
     } catch (err) {
       console.error(err);

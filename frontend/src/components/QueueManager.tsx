@@ -385,10 +385,14 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
 
   const fetchJobs = useCallback(async () => {
     if (!token) return;
+    // A request that fails says nothing about review work: keep the last pages and say so.
+    const reviewUnavailable = () =>
+      setReview((prev) => ({ pages: prev.pages, failed: true }));
     try {
       const res = await safeFetch("/api/jobs", {
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (!res.ok) reviewUnavailable();
       if (res.ok) {
         const data = await res.json();
         setIsPaused(data.isPaused);
@@ -445,6 +449,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
         });
       }
     } catch (err) {
+      reviewUnavailable();
       console.error("Failed to fetch jobs", err);
     }
   }, [token, sortJobs]);
