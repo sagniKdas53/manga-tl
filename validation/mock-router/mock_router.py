@@ -45,9 +45,11 @@ PROFILE_ENV = "MOCK_ROUTER_PROFILE"
 REQUIRED_PROFILE = "validation"
 SCENARIO_DIR = Path(__file__).resolve().parent / "scenarios"
 
-# The longest a held reply waits for its release event. A gate that forgets to release must fail
-# on its own deadline, not hang the stack.
+# How long a held reply waits for its release event by default, and the most a rule's
+# ``holdSeconds`` may ask for. A gate that forgets to release must fail on its own deadline, not
+# hang the stack.
 MAX_HOLD_SECONDS = 30.0
+HOLD_SECONDS_CAP = 120.0
 
 # Text that only appears when the worker sent context beyond the target itself. The batch prompt
 # carries a manifest of the page's targets and the series/page summary; a redo with context
@@ -630,6 +632,17 @@ def render_override(view: RequestView, rule: dict, scenario: Scenario) -> tuple[
     return 200, headers, envelope(view, composed, finish=str(spec.get("finish") or "stop")), composed.outcomes
 
 
+def hold_timeout(reply: dict) -> float:
+    """Seconds a held reply waits for its release: ``holdSeconds``, within (0, cap], else the default."""
+    try:
+        seconds = float(reply.get("holdSeconds", MAX_HOLD_SECONDS))
+    except (TypeError, ValueError):
+        return MAX_HOLD_SECONDS
+    if seconds <= 0:
+        return MAX_HOLD_SECONDS
+    return min(seconds, HOLD_SECONDS_CAP)
+
+
 # --- server -------------------------------------------------------------------------------------
 
 
@@ -682,9 +695,11 @@ class Router:
                 rule = scenario.override_for(view)
                 if rule is not None:
                     hold = rule.get("hold")
+                    hold_seconds = hold_timeout(rule)
                     status, reply_headers, reply, outcomes = render_override(view, rule, scenario)
                 else:
                     hold = None
+                    hold_seconds = MAX_HOLD_SECONDS
                     composed = compose(view, scenario)
                     status, reply_headers, reply, outcomes = 200, {}, envelope(view, composed), composed.outcomes
             except FixtureMiss as miss:
@@ -705,7 +720,7 @@ class Router:
                 entry["finish"] = reply["stop_reason"]
             self.journal.append(entry)
         if hold:
-            released = self.event(str(hold)).wait(MAX_HOLD_SECONDS)
+            released = self.event(str(hold)).wait(hold_seconds)
             with self.lock:
                 entry["held"] = str(hold)
                 entry["released"] = released

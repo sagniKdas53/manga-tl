@@ -319,6 +319,36 @@ def test_a_held_reply_waits_for_its_release_event(router):
     assert entry["held"] == "release-late" and entry["released"] is True
 
 
+@pytest.mark.parametrize(
+    ("reply", "seconds"),
+    [
+        ({}, mr.MAX_HOLD_SECONDS),
+        ({"holdSeconds": 90}, 90.0),
+        ({"holdSeconds": 9999}, mr.HOLD_SECONDS_CAP),
+        ({"holdSeconds": 0}, mr.MAX_HOLD_SECONDS),
+        ({"holdSeconds": "soon"}, mr.MAX_HOLD_SECONDS),
+    ],
+)
+def test_a_rule_sets_how_long_its_reply_is_held(reply, seconds):
+    assert mr.hold_timeout(reply) == seconds
+
+
+def test_a_held_reply_goes_out_unreleased_after_its_own_timeout(router):
+    _, base = router
+    spec = {
+        "name": "short-hold",
+        "targets": {"A": {"source": SOURCES["A"]}},
+        "behaviors": {"fixture/primary-p": {"translate": {"*": {"A": {"translate": "Line A"}}}}},
+        "responses": [
+            {"match": {"model": "fixture/primary-p"}, "reply": {"compose": True, "hold": "never", "holdSeconds": 0.2}}
+        ],
+    }
+    call(base, "/__control", {"action": "load", "scenario": spec})
+    assert call(base, "/v1/chat/completions", batch_request("fixture/primary-p", ["A"], SOURCES))[0] == 200
+    entry = call(base, "/__requests")[2]["requests"][0]
+    assert entry["held"] == "never" and entry["released"] is False
+
+
 def test_qa_echoes_the_region_labels_it_was_given(router):
     _, base = router
     load(base, "happy-path.json")

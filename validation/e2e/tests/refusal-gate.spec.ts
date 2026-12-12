@@ -8,35 +8,19 @@
  * The assertions read the mock router's journal (what actually went on the wire) and the app's
  * durable state, then check the Queue and the Reader show the outcome.
  */
-import { expect, request as apiRequest, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import {
-  App,
-  BASE_URL,
-  PAGES_DIR,
   clearJournal,
   evidencePath,
   mockControl,
   mockJournal,
-  registerAdmin,
   saveEvidence,
   shape,
-  sleep,
   translationCalls,
   type Journal,
-  type Region,
-  type Session,
 } from "./gate";
-
-const P = "fixture/primary-p";
-const F = "fixture/alternate-f";
-const SOURCES: Record<string, string> = {
-  A: "あいうえお",
-  B: "かきくけこ",
-  C: "さしすせそ",
-  D: "たちつてと",
-};
+import { F, Gate, P } from "./harness";
 
 interface GateCase {
   name: string;
@@ -95,88 +79,18 @@ function observedTrace(journal: Journal, expected: GateCase["trace"]) {
   return out;
 }
 
-const targetOf = (region: Region) =>
-  Object.keys(SOURCES).find((t) => SOURCES[t] === (region.text ?? "").trim());
-
-let api: APIRequestContext;
-let session: Session;
-let app: App;
-let seriesId: string;
-let variant = 0;
+let gate: Gate;
+let chapterNumber = 0;
 
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
-  // One API context for the whole run: the app's REST calls and the mock router's journal.
-  api = await apiRequest.newContext({ baseURL: BASE_URL });
-  session = await registerAdmin(api);
-  app = new App(api, session);
-  const settings = await app.updateSettings({
-    ocrProvider: "openrouter",
-    ocrModel: "fixture/ocr",
-    tlProvider: "openrouter",
-    tlModel: P,
-    qaProvider: "openrouter",
-    qaLlmModel: P,
-    qaVlmModel: P,
-    qaMode: "hybrid",
-    disableLocalOcr: true,
-    disableLocalLlm: true,
-    useFallbackModels: true,
-  });
-  saveEvidence("setup", "settings.json", settings);
-  const series = await app.send<{ id: string }>("POST", "series", {
-    title: "Refusal gate",
-    readingDirection: "rightToLeft",
-  });
-  seriesId = series.id;
+  gate = await Gate.open("Refusal gate", "setup");
 });
-
-async function signIn(page: Page) {
-  await page.addInitScript((user) => {
-    window.localStorage.setItem("manga_user", JSON.stringify(user));
-  }, session);
-}
-
-/** Wait until the page's pipeline has gone quiet: no pending or running job for its image. */
-interface ListedPage {
-  id: string;
-  imageId: string;
-  renderStatus: string;
-}
-
-async function chapterPages(chapterId: string): Promise<ListedPage[]> {
-  const listed = await app.get<{ content?: ListedPage[] } | ListedPage[]>(`chapters/${chapterId}/pages`);
-  return Array.isArray(listed) ? listed : (listed.content ?? []);
-}
 
 test.afterAll(async () => {
-  await api?.dispose();
+  await gate?.close();
 });
-
-async function waitForPipeline(imageId: string, minTranslations: number, request: APIRequestContext) {
-  const deadline = Date.now() + Number(process.env.GATE_PIPELINE_TIMEOUT_S ?? 600) * 1000;
-  let quietSince = 0;
-  for (;;) {
-    const { jobs } = await app.activeJobs();
-    const mine = jobs.filter((j) => j.imageId === imageId);
-    const running = mine.filter((j) => j.status === "PENDING" || j.status === "PROCESSING");
-    const journal = await mockJournal(request);
-    const enough = translationCalls(journal).length >= minTranslations;
-    if (running.length === 0 && enough) {
-      quietSince ||= Date.now();
-      if (Date.now() - quietSince > 8000) return mine;
-    } else {
-      quietSince = 0;
-    }
-    if (Date.now() > deadline) {
-      throw new Error(
-        `pipeline did not settle: ${JSON.stringify(mine)}; ${translationCalls(journal).length} translation calls`,
-      );
-    }
-    await sleep(1500);
-  }
-}
 
 for (const refusalFields of [true, false]) {
   for (const gateCase of CASES) {
@@ -184,8 +98,8 @@ for (const refusalFields of [true, false]) {
     const dir = `${gateCase.name}-reasons-${refusalFields ? "on" : "off"}`;
 
     test(label, async ({ page }) => {
-      const request = api;
-      variant += 1;
+      const { api: request, app, session } = gate;
+      chapterNumber += 1;
       await mockControl(request, { action: "load", file: "refusal-gate.json", case: gateCase.name });
       await clearJournal(request);
       const settings = await app.updateSettings({
@@ -199,30 +113,11 @@ for (const refusalFields of [true, false]) {
       expect(settings.tlRefusalFallbackModels).toEqual(gateCase.alternates);
       expect(settings.refusalFields).toBe(refusalFields);
 
-      const chapter = await app.send<{ id: string }>("POST", `series/${seriesId}/chapters`, {
-        chapterNumber: variant,
-        title: label,
-      });
-
-      // Upload through the chapter page, as a person would.
-      await signIn(page);
-      await page.goto(`chapters/${chapter.id}`);
-      await page.locator("#file-upload").setInputFiles(join(PAGES_DIR, `page-${variant}.png`));
-      let pageId = "";
-      let imageId = "";
-      await expect
-        .poll(
-          async () => {
-            const pages = await chapterPages(chapter.id);
-            if (pages[0]) ({ id: pageId, imageId } = pages[0]);
-            return pages.length;
-          },
-          { timeout: 60_000 },
-        )
-        .toBe(1);
+      // Upload through the chapter page, as a person would; a fresh image every case.
+      const { chapterId, pageId, imageId } = await gate.uploadPage(page, chapterNumber, label, chapterNumber);
 
       const expectedCalls = flattenTrace(gateCase.trace).length;
-      const leftover = await waitForPipeline(imageId, expectedCalls, request);
+      const leftover = await gate.waitForQuiet(imageId, expectedCalls);
       const journal = await mockJournal(request);
       const detail = await app.page(pageId);
       saveEvidence(dir, "journal.json", journal);
@@ -244,8 +139,7 @@ for (const refusalFields of [true, false]) {
       expect(journal.requests.some((r) => r.task === "qa_vision"), "vision QA call").toBeTruthy();
 
       // Durable state: each region's final text, and declines kept out of the text.
-      const regions = detail.ocrRegions ?? [];
-      const byTarget = Object.fromEntries(regions.map((r) => [targetOf(r), r]));
+      const byTarget = await gate.regions(pageId);
       expect(Object.keys(byTarget).sort()).toEqual(["A", "B", "C", "D"]);
       for (const [target, text] of Object.entries(gateCase.outcome)) {
         const region = byTarget[target];
@@ -259,10 +153,7 @@ for (const refusalFields of [true, false]) {
       }
 
       // The final render.
-      // The chapter's page list carries the render state ("ready" once the artifact exists).
-      await expect
-        .poll(async () => (await chapterPages(chapter.id))[0]?.renderStatus, { timeout: 120_000 })
-        .toBe("ready");
+      await gate.waitForRender(chapterId);
       const rendered = await request.get(`api/pages/${pageId}/rendered`, {
         headers: { Authorization: `Bearer ${session.token}` },
       });
@@ -273,25 +164,16 @@ for (const refusalFields of [true, false]) {
       writeFileSync(evidencePath(dir, "rendered.png"), png);
 
       // The Queue, and from it the Reader for a page with an open decline.
-      await page.goto(`chapters/${chapter.id}`);
-      await page.getByRole("button", { name: "Queue Manager" }).click();
-      await page.screenshot({ path: evidencePath(dir, "queue.png") });
       const open = Object.values(gateCase.outcome).some((v) => v === null);
-      if (open) {
-        // This case's row: earlier cases' pages keep their open declines, so pick by chapter title.
-        const review = page.getByRole("button", {
-          name: new RegExp(`^Open page 1 of .* · ${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} in Reader$`),
-        });
-        await expect(review).toBeVisible();
-        await review.click();
-        await expect(page).toHaveURL(/reader/);
-        await page.waitForLoadState("networkidle");
+      if (!open) {
+        await gate.openQueue(page, chapterId);
+        await page.screenshot({ path: evidencePath(dir, "queue.png") });
+      } else {
+        await gate.openReaderFromQueue(page, chapterId, label, evidencePath(dir, "queue.png"));
         // With nothing selected the inspector's Review tab lists the page's issues, one per open
         // decline (its tab badge counts them).
         const openCount = Object.values(gateCase.outcome).filter((v) => v === null).length;
-        await page.getByRole("tab", { name: new RegExp(`^Review\\s*${openCount}$`) }).click();
-        const issues = page.getByRole("list", { name: "Issues on this page" }).getByRole("button");
-        await expect(issues).toHaveCount(openCount);
+        const issues = await gate.reviewList(page, openCount);
         await page.screenshot({ path: evidencePath(dir, "reader.png") });
         // Select a declined bubble from the list (it has no element: nothing was translated), and
         // its card offers "Try another model", or says why it can't.

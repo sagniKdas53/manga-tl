@@ -27,8 +27,13 @@ export interface JournalEntry {
   image: boolean;
   refusalFields: boolean;
   status?: number;
+  /** The reply's finish reason as sent (`length` for a cut-off reply). */
+  finish?: string;
   unexpected?: boolean;
   outcomes?: Record<string, string>;
+  /** The release event a held reply waited on, and whether it came before the hold timed out. */
+  held?: string;
+  released?: boolean;
 }
 
 export interface Journal {
@@ -45,6 +50,8 @@ export interface Region {
   translationFailed: boolean | null;
   translationFailureReason: string | null;
   qaStatus: string | null;
+  qaFeedback: string | null;
+  bubbleReadingOrder: number | null;
   bboxX: number;
   bboxY: number;
   bboxW: number;
@@ -82,6 +89,11 @@ export class App {
     return (await res.json()) as T;
   }
 
+  /** A GET whose status the caller judges (a 409 is an answer here, not a failure). */
+  async fetch(path: string) {
+    return this.request.get(`api/${path}`, { headers: this.headers() });
+  }
+
   async send<T>(method: "POST" | "PUT", path: string, data: unknown): Promise<T> {
     const res = await this.request.fetch(`api/${path}`, {
       method,
@@ -113,23 +125,6 @@ export class App {
       reviewPages: unknown;
     }>("jobs");
   }
-}
-
-/** Register the run's throwaway admin (the first account on a fresh stack becomes admin). */
-export async function registerAdmin(request: APIRequestContext): Promise<Session> {
-  const stamp = Date.now().toString(36);
-  const res = await request.post("api/auth/register", {
-    data: {
-      email: `gate-${stamp}@gate.invalid`,
-      password: `gate-${stamp}-${Math.random().toString(36).slice(2)}`,
-      displayName: "Gate",
-      role: "admin",
-    },
-  });
-  expect(res.ok(), `register: ${res.status()} ${await res.text()}`).toBeTruthy();
-  const session = (await res.json()) as Session;
-  expect(session.role.toLowerCase()).toBe("admin");
-  return session;
 }
 
 export async function mockControl(request: APIRequestContext, body: unknown) {

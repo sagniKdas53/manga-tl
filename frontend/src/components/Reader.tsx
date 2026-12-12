@@ -185,6 +185,43 @@ type SelectedItemType =
   | (LayerElement & Partial<Omit<RenderItem, keyof LayerElement>>)
   | null;
 
+/** The inspector's selection for one OCR region on its own, as the review list opens it. */
+function regionSelection(r: OcrRegion): SelectedItemType {
+  return {
+    id: `region-${r.id}`,
+    isConversation: false,
+    regions: [r],
+    bboxX: r.bboxX,
+    bboxY: r.bboxY,
+    bboxW: r.bboxW,
+    bboxH: r.bboxH,
+    approved: r.approved === true,
+    sceneType: "speech",
+    originalRegion: r,
+  };
+}
+
+/**
+ * The selection to keep when the open page is re-read in place (a job finished for it): a
+ * selected region that a redo is still waiting on, rebound to its fresh row, so the wait stays on
+ * screen when another tab's job finishes on the same page. Anything else is dropped as before.
+ */
+function selectionAfterReload(
+  prev: SelectedItemType,
+  waitingOn: (regionId: string) => boolean,
+  regions?: OcrRegion[],
+): SelectedItemType {
+  const id =
+    typeof prev?.id === "string" && prev.id.startsWith("region-")
+      ? prev.id.slice("region-".length)
+      : null;
+  if (!id || !waitingOn(id)) return null;
+  // No fresh copy yet: hold the selection as it is until one arrives.
+  if (!regions) return prev;
+  const fresh = regions.find((r) => r.id === id);
+  return fresh ? regionSelection(fresh) : null;
+}
+
 /**
  * "gone": the server has no such element any more (404) -- its layer or the element itself was
  * deleted -- so saving it again can never work.
@@ -534,6 +571,8 @@ export const Reader: React.FC<ReaderProps> = ({
   // Page id of the most recent request made by the page-details effect, so a
   // late response for a page we already navigated away from is discarded.
   const requestedPageIdRef = useRef<string | null>(null);
+  // The page whose details are on screen, so a re-read of that same page can keep the selection.
+  const shownPageIdRef = useRef<string | null>(null);
   const [zoom, setZoom] = usePersistedState("manga_zoom", 1.0);
 
   // Phase 4 Layer System states
@@ -1030,6 +1069,11 @@ export const Reader: React.FC<ReaderProps> = ({
   // Every region redo the Reader is waiting on, each with its own job. The busy flags are derived
   // so one redo finishing cannot clear another's spinner.
   const [pendingRedos, setPendingRedos] = useState<PendingRedo[]>([]);
+  // Read by the page re-read, which must not re-run (and re-fetch) each time a redo starts or ends.
+  const pendingRedosRef = useRef<PendingRedo[]>([]);
+  useEffect(() => {
+    pendingRedosRef.current = pendingRedos;
+  }, [pendingRedos]);
   const isRedoingRegionOcr = pendingRedos.some((p) => p.type === "ocr");
   const isRedoingRegionTl = pendingRedos.some((p) => p.type === "translation");
 
@@ -1297,18 +1341,7 @@ export const Reader: React.FC<ReaderProps> = ({
 
   const selectRegionForReview = useCallback(
     (r: OcrRegion) => {
-      setSelectedItem({
-        id: `region-${r.id}`,
-        isConversation: false,
-        regions: [r],
-        bboxX: r.bboxX,
-        bboxY: r.bboxY,
-        bboxW: r.bboxW,
-        bboxH: r.bboxH,
-        approved: r.approved === true,
-        sceneType: "speech",
-        originalRegion: r,
-      });
+      setSelectedItem(regionSelection(r));
       setActiveRegion(r);
       setShowRightSidebar(true);
     },
@@ -1513,6 +1546,9 @@ export const Reader: React.FC<ReaderProps> = ({
     if (selectedPage && loadedImageId !== selectedPage.id) {
       const currentPageId = selectedPage.id;
       const currentImageId = selectedPage.imageId;
+      const reloadingShownPage = shownPageIdRef.current === currentPageId;
+      const isWaitingOn = (regionId: string) =>
+        pendingRedosRef.current.some((p) => p.regionId === regionId);
       const currentPageIndex = pages.findIndex((p) => p.id === currentPageId);
 
       // --- SYNCHRONOUS CACHE HIT ---
@@ -1532,20 +1568,32 @@ export const Reader: React.FC<ReaderProps> = ({
         } else {
           setActiveLayerId(null);
         }
-        setSelectedItem(null);
+        setSelectedItem((prev) =>
+          reloadingShownPage
+            ? selectionAfterReload(prev, isWaitingOn, cached.ocrRegions)
+            : null,
+        );
+        shownPageIdRef.current = currentPageId;
         setLoadedImageId(currentPageId);
         setIsLoadingPageDetails(false);
         // Mark most-recently-used now that the page is actually on screen.
         touchDetailsCache(currentPageId);
         touchDetailsCache(currentImageId);
       } else {
-        // Clear stale data immediately so old chapter's overlays don't flash
-        // on the new image while the fetch is in-flight.
-        setPanels([]);
-        setOcrRegions([]);
-        setConversations([]);
-        setLayers([]);
-        setSelectedItem(null);
+        // Re-reading the page already on screen (a job finished for it) keeps what is shown, and
+        // a selected region, until the fresh copy lands: dropping the selection hid a redo still
+        // waiting on that region whenever another tab's job finished on the same page.
+        if (reloadingShownPage) {
+          setSelectedItem((prev) => selectionAfterReload(prev, isWaitingOn));
+        } else {
+          // Clear stale data immediately so old chapter's overlays don't flash
+          // on the new image while the fetch is in-flight.
+          setPanels([]);
+          setOcrRegions([]);
+          setConversations([]);
+          setLayers([]);
+          setSelectedItem(null);
+        }
         setIsLoadingPageDetails(true);
 
         // Snapshot what this request is for. A response is only applied if the
@@ -1570,7 +1618,21 @@ export const Reader: React.FC<ReaderProps> = ({
               } else {
                 setActiveLayerId(null);
               }
-              setSelectedItem(null);
+              if (reloadingShownPage) {
+                setSelectedItem((prev) =>
+                  selectionAfterReload(prev, isWaitingOn, data.ocrRegions),
+                );
+                setActiveRegion((prev) =>
+                  prev
+                    ? (data.ocrRegions.find(
+                        (r: OcrRegion) => r.id === prev.id,
+                      ) ?? null)
+                    : prev,
+                );
+              } else {
+                setSelectedItem(null);
+              }
+              shownPageIdRef.current = currentPageId;
               setLoadedImageId(currentPageId);
               setIsLoadingPageDetails(false);
             }
@@ -4279,7 +4341,14 @@ export const Reader: React.FC<ReaderProps> = ({
           !!freshRegion &&
           (type === "ocr" ||
             (!freshRegion.translationFailed && notice === null));
-        if (worked) markRegionSettled(r.id);
+        if (worked) {
+          markRegionSettled(r.id);
+          // Settled: back to the issue list, as the other resolutions do, rather than leaving the
+          // finished region open (the page re-read keeps a region only while a redo waits on it).
+          setSelectedItem((prev) =>
+            prev?.id === `region-${r.id}` ? null : prev,
+          );
+        }
       }
     } catch (refreshErr) {
       console.error("Error refreshing after redo:", refreshErr);

@@ -82,7 +82,7 @@ done
 # --- synthetic pages: one fresh image per scenario run ------------------------------------------
 font_args=()
 [ -n "${GATE_FONT:-}" ] && font_args=(--font "$GATE_FONT")
-for variant in 1 2 3 4 5 6 7 8 9 10 11 12; do
+for variant in $(seq 1 40); do
   python3 "$here/fixtures/synthetic_page.py" --out "$run_dir/pages/page-$variant.png" --variant "$variant" "${font_args[@]}"
 done
 
@@ -104,6 +104,7 @@ GATE_BASE_URL="http://127.0.0.1:$GATE_HTTP_PORT/tlhub" \
   GATE_MOCK_URL="http://127.0.0.1:$GATE_MOCK_PORT" \
   GATE_EVIDENCE_DIR="$evidence" \
   GATE_PAGES_DIR="$run_dir/pages" \
+  GATE_RUN_DIR="$run_dir" \
   npx playwright test || {
   status=$?
   # The page's accessibility snapshot at each failure, so a CI log alone shows what was on screen.
