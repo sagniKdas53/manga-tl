@@ -99,6 +99,8 @@ fn no_env() -> PipelineDefaults {
         qa_vlm_model: String::new(),
         qa_vlm_model_list: Vec::new(),
         paddle_rec_model: String::new(),
+        tl_refusal_fallback_models: Vec::new(),
+        qa_vlm_fallback_models: Vec::new(),
     }
 }
 

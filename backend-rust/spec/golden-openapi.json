@@ -1312,6 +1312,20 @@
             "items": {
               "$ref": "#/components/schemas/CustomModel"
             }
+          },
+          "tlRefusalFallbackModels": {
+            "description": "Models to try, in order, when a translation model declines a region, for tlProvider. Exact catalog IDs. Omitted on a PUT leaves the list alone; an empty array saves no alternates.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "qaVlmFallbackModels": {
+            "description": "Vision QA alternates, in order, for qaProvider. Same rules as tlRefusalFallbackModels.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -1551,6 +1565,81 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "RegionRedoReceipt": {
+        "properties": {
+          "jobId": {
+            "description": "The persisted job's ID; wait for this job, not the latest one.",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "status"
+        ],
+        "type": "object"
+      },
+      "JobReceipt": {
+        "description": "Minimal receipt of one job, terminal ones included. Never the payload or lease fields.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "pageId": {
+            "format": "uuid",
+            "type": "string",
+            "nullable": true
+          },
+          "imageId": {
+            "format": "uuid",
+            "type": "string",
+            "nullable": true
+          },
+          "regionId": {
+            "format": "uuid",
+            "type": "string",
+            "nullable": true
+          },
+          "attempt": {
+            "format": "int32",
+            "type": "integer",
+            "nullable": true
+          },
+          "maxAttempts": {
+            "format": "int32",
+            "type": "integer",
+            "nullable": true
+          },
+          "error": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string",
+            "nullable": true
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "status"
+        ],
         "type": "object"
       }
     }
@@ -3376,6 +3465,37 @@
         "tags": [
           "job-controller"
         ]
+      },
+      "get": {
+        "operationId": "getJobReceipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such job"
+          }
+        },
+        "tags": [
+          "job-controller"
+        ]
       }
     },
     "/api/jobs/{id}/pause": {
@@ -3853,7 +3973,7 @@
             "content": {
               "*/*": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/RegionRedoReceipt"
                 }
               }
             },

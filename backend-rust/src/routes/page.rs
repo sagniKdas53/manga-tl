@@ -2414,13 +2414,14 @@ pub async fn redo_ocr_region(
         start_at_fallback: flag("startAtFallback"),
     };
 
-    match crate::jobs::coordinator::trigger_redo(&state, id, redo_type, options).await {
-        Ok(()) => {}
+    let job_id = match crate::jobs::coordinator::trigger_redo(&state, id, redo_type, options).await
+    {
+        Ok(job_id) => job_id,
         Err(err) => {
             tracing::error!("Failed to trigger region redo: {err}");
             return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
         }
-    }
+    };
 
     // Look up image ID to map it to the requesting user (SSE audience).
     if let Ok(Some((image_id,))) = sqlx::query_as::<_, (Uuid,)>(
@@ -2432,7 +2433,9 @@ pub async fn redo_ocr_region(
     {
         state.sse.map_image_to_user(image_id, user.id).await;
     }
-    Json(serde_json::json!({ "status": "enqueued" })).into_response()
+    // The receipt: the persisted job's ID, so the client waits for exactly this job (its SSE
+    // event or `GET /api/jobs/{id}`) rather than guessing from the latest job or a text diff.
+    Json(serde_json::json!({ "status": "enqueued", "jobId": job_id })).into_response()
 }
 
 /// POST /api/images/{imageId}/redo?type=&chapterId= — ADMIN/TRANSLATOR.

@@ -129,6 +129,7 @@ PORTED = {
     "POST /api/jobs/{id}/pause",
     "POST /api/jobs/{id}/resume",
     "DELETE /api/jobs/{id}",
+    "GET /api/jobs/{id}",
 }
 
 

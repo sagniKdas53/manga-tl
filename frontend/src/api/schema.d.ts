@@ -580,7 +580,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["getJobReceipt"];
         put?: never;
         post?: never;
         delete: operations["deleteJob"];
@@ -1814,6 +1814,10 @@ export interface components {
             textBoxPaddingMinPx?: number;
             /** @description Model IDs typed in rather than picked from the catalog. Read-only on PUT /api/settings; replaced via PUT /api/settings/custom-models. */
             customModels?: components["schemas"]["CustomModel"][];
+            /** @description Models to try, in order, when a translation model declines a region, for tlProvider. Exact catalog IDs. Omitted on a PUT leaves the list alone; an empty array saves no alternates. */
+            tlRefusalFallbackModels?: string[];
+            /** @description Vision QA alternates, in order, for qaProvider. Same rules as tlRefusalFallbackModels. */
+            qaVlmFallbackModels?: string[];
         };
         UploadResponse: {
             /** Format: uuid */
@@ -1901,6 +1905,32 @@ export interface components {
             series?: components["schemas"]["SeriesDto"];
             /** @description Settings keepSettings could not keep, by API name: the chapter resolved them to nothing and the new series sets them (#308). Empty without keepSettings. */
             unkeptSettings?: string[];
+        };
+        RegionRedoReceipt: {
+            /** @description The persisted job's ID; wait for this job, not the latest one. */
+            jobId: string;
+            status: string;
+        };
+        /** @description Minimal receipt of one job, terminal ones included. Never the payload or lease fields. */
+        JobReceipt: {
+            id: string;
+            type: string;
+            status: string;
+            /** Format: uuid */
+            pageId?: string | null;
+            /** Format: uuid */
+            imageId?: string | null;
+            /** Format: uuid */
+            regionId?: string | null;
+            /** Format: int32 */
+            attempt?: number | null;
+            /** Format: int32 */
+            maxAttempts?: number | null;
+            error?: string | null;
+            /** Format: date-time */
+            createdAt?: string | null;
+            /** Format: date-time */
+            updatedAt?: string | null;
         };
     };
     responses: never;
@@ -3025,6 +3055,35 @@ export interface operations {
             };
         };
     };
+    getJobReceipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["JobReceipt"];
+                };
+            };
+            /** @description No such job */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     deleteJob: {
         parameters: {
             query?: never;
@@ -3374,7 +3433,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": Record<string, never>;
+                    "*/*": components["schemas"]["RegionRedoReceipt"];
                 };
             };
         };

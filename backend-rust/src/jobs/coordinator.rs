@@ -774,6 +774,27 @@ pub async fn enqueue_job_with_ledger(
     customize: impl FnOnce(&mut serde_json::Map<String, Value>),
     ledger: Option<RenderLedger>,
 ) -> bool {
+    enqueue_job_returning_id(
+        state, job_type, image_id, page_id, chapter_id, priority, customize, ledger,
+    )
+    .await
+    .is_some()
+}
+
+/// [`enqueue_job_with_ledger`], answering with the persisted job's ID once its row (and ledger
+/// row) committed, or None when nothing was persisted. A caller that hands the ID out -- the
+/// region redo receipt -- therefore never names a job that does not exist.
+#[allow(clippy::too_many_arguments)]
+pub async fn enqueue_job_returning_id(
+    state: &AppState,
+    job_type: &str,
+    image_id: Uuid,
+    page_id: Option<Uuid>,
+    chapter_id: Option<Uuid>,
+    priority: &str,
+    customize: impl FnOnce(&mut serde_json::Map<String, Value>),
+    ledger: Option<RenderLedger>,
+) -> Option<String> {
     // Trace id: read or create, refreshing the TTL on every hand-off (AUDIT-P8).
     let trace_id = match &state.redis {
         Some(redis) => match redis.get(&format!("pipeline:trace:{image_id}")).await {
@@ -1009,6 +1030,39 @@ pub async fn enqueue_job_with_ledger(
                     .unwrap_or(settings.use_fallback_models);
                 job.insert("useFallbackModels".into(), json!(resolved_fallback));
 
+                // Refusal plan §4: the ordered alternate lists of the job's *resolved* providers,
+                // snapshotted at queue time like every switch above, so a Settings edit affects
+                // the next job and never one in flight. Always written (an empty array included):
+                // the worker reads its environment only for a job queued without the key.
+                let tl_refusal_list =
+                    if resolved_tl_provider.eq_ignore_ascii_case(&settings.tl_provider) {
+                        settings.tl_refusal_fallback_models.clone()
+                    } else {
+                        crate::settings::model_list_setting(
+                            &state.pool,
+                            crate::settings::TL_REFUSAL_FALLBACK_MODELS,
+                            &resolved_tl_provider,
+                            &defaults.env_tl_provider(),
+                            &defaults.tl_refusal_fallback_models,
+                        )
+                        .await
+                    };
+                job.insert("tlRefusalFallbackModels".into(), json!(tl_refusal_list));
+                let qa_vlm_list =
+                    if resolved_qa_provider.eq_ignore_ascii_case(&settings.qa_provider) {
+                        settings.qa_vlm_fallback_models.clone()
+                    } else {
+                        crate::settings::model_list_setting(
+                            &state.pool,
+                            crate::settings::QA_VLM_FALLBACK_MODELS,
+                            &resolved_qa_provider,
+                            &defaults.env_qa_provider(),
+                            &defaults.qa_vlm_fallback_models,
+                        )
+                        .await
+                    };
+                job.insert("qaVlmFallbackModels".into(), json!(qa_vlm_list));
+
                 job.insert(
                     "cleanupMode".into(),
                     json!(crate::settings::cleanup_mode(&resolve_model(
@@ -1161,11 +1215,11 @@ pub async fn enqueue_job_with_ledger(
                 )
                 .await;
             push_persisted_job_if_queue_running(state, &job_row_id, job_type, &payload).await;
-            true
+            Some(job_row_id)
         }
         Err(err) => {
             tracing::error!("Failed to enqueue {job_type} job for image {image_id}: {err}");
-            false
+            None
         }
     }
 }
@@ -1375,12 +1429,14 @@ pub struct RedoOptions {
     pub start_at_fallback: bool,
 }
 
+/// Enqueues the redo and answers with the persisted job's ID (the redo receipt), or an error when
+/// no job row was written.
 pub async fn trigger_redo(
     state: &AppState,
     region_id: Uuid,
     redo_type: &str,
     options: RedoOptions,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let region: OcrRegion = sqlx::query_as("SELECT * FROM ocr_regions WHERE id = $1")
         .bind(region_id)
         .fetch_optional(&state.pool)
@@ -1409,7 +1465,7 @@ pub async fn trigger_redo(
 
     let region_str = region_id.to_string();
     let redo = redo_type.to_string();
-    enqueue_job_directly(
+    enqueue_job_returning_id(
         state,
         job_type,
         image_id,
@@ -1424,9 +1480,10 @@ pub async fn trigger_redo(
             job.insert("bareContext".into(), json!(options.bare_context));
             job.insert("startAtFallback".into(), json!(options.start_at_fallback));
         },
+        None,
     )
-    .await;
-    Ok(())
+    .await
+    .ok_or_else(|| format!("Could not enqueue {job_type} for region {region_id}"))
 }
 
 /// Which redo kinds replace a page's *source* geometry rather than only its scene.
