@@ -203,18 +203,19 @@ function regionSelection(r: OcrRegion): SelectedItemType {
 
 /**
  * The selection to keep when the open page is re-read in place (a job finished for it): a
- * selected region, rebound to its fresh row, so a redo still waiting on it stays on screen. Any
- * other selection, or a region that is gone, is dropped as before.
+ * selected region that a redo is still waiting on, rebound to its fresh row, so the wait stays on
+ * screen when another tab's job finishes on the same page. Anything else is dropped as before.
  */
 function selectionAfterReload(
   prev: SelectedItemType,
+  waitingOn: (regionId: string) => boolean,
   regions?: OcrRegion[],
 ): SelectedItemType {
   const id =
     typeof prev?.id === "string" && prev.id.startsWith("region-")
       ? prev.id.slice("region-".length)
       : null;
-  if (!id) return null;
+  if (!id || !waitingOn(id)) return null;
   // No fresh copy yet: hold the selection as it is until one arrives.
   if (!regions) return prev;
   const fresh = regions.find((r) => r.id === id);
@@ -1068,6 +1069,11 @@ export const Reader: React.FC<ReaderProps> = ({
   // Every region redo the Reader is waiting on, each with its own job. The busy flags are derived
   // so one redo finishing cannot clear another's spinner.
   const [pendingRedos, setPendingRedos] = useState<PendingRedo[]>([]);
+  // Read by the page re-read, which must not re-run (and re-fetch) each time a redo starts or ends.
+  const pendingRedosRef = useRef<PendingRedo[]>([]);
+  useEffect(() => {
+    pendingRedosRef.current = pendingRedos;
+  }, [pendingRedos]);
   const isRedoingRegionOcr = pendingRedos.some((p) => p.type === "ocr");
   const isRedoingRegionTl = pendingRedos.some((p) => p.type === "translation");
 
@@ -1541,6 +1547,8 @@ export const Reader: React.FC<ReaderProps> = ({
       const currentPageId = selectedPage.id;
       const currentImageId = selectedPage.imageId;
       const reloadingShownPage = shownPageIdRef.current === currentPageId;
+      const isWaitingOn = (regionId: string) =>
+        pendingRedosRef.current.some((p) => p.regionId === regionId);
       const currentPageIndex = pages.findIndex((p) => p.id === currentPageId);
 
       // --- SYNCHRONOUS CACHE HIT ---
@@ -1562,7 +1570,7 @@ export const Reader: React.FC<ReaderProps> = ({
         }
         setSelectedItem((prev) =>
           reloadingShownPage
-            ? selectionAfterReload(prev, cached.ocrRegions)
+            ? selectionAfterReload(prev, isWaitingOn, cached.ocrRegions)
             : null,
         );
         shownPageIdRef.current = currentPageId;
@@ -1576,7 +1584,7 @@ export const Reader: React.FC<ReaderProps> = ({
         // a selected region, until the fresh copy lands: dropping the selection hid a redo still
         // waiting on that region whenever another tab's job finished on the same page.
         if (reloadingShownPage) {
-          setSelectedItem((prev) => selectionAfterReload(prev));
+          setSelectedItem((prev) => selectionAfterReload(prev, isWaitingOn));
         } else {
           // Clear stale data immediately so old chapter's overlays don't flash
           // on the new image while the fetch is in-flight.
@@ -1612,7 +1620,7 @@ export const Reader: React.FC<ReaderProps> = ({
               }
               if (reloadingShownPage) {
                 setSelectedItem((prev) =>
-                  selectionAfterReload(prev, data.ocrRegions),
+                  selectionAfterReload(prev, isWaitingOn, data.ocrRegions),
                 );
                 setActiveRegion((prev) =>
                   prev
@@ -4333,7 +4341,14 @@ export const Reader: React.FC<ReaderProps> = ({
           !!freshRegion &&
           (type === "ocr" ||
             (!freshRegion.translationFailed && notice === null));
-        if (worked) markRegionSettled(r.id);
+        if (worked) {
+          markRegionSettled(r.id);
+          // Settled: back to the issue list, as the other resolutions do, rather than leaving the
+          // finished region open (the page re-read keeps a region only while a redo waits on it).
+          setSelectedItem((prev) =>
+            prev?.id === `region-${r.id}` ? null : prev,
+          );
+        }
       }
     } catch (refreshErr) {
       console.error("Error refreshing after redo:", refreshErr);

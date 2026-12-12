@@ -907,9 +907,9 @@ describe("Reader Component", () => {
     });
   });
 
-  it("keeps a selected region open when the page is re-read for a finished job", async () => {
+  it("keeps a region whose redo is waiting selected when another job re-reads the page", async () => {
     // A redo of another region (say from a second tab) finishing on this page re-reads it. That
-    // used to drop the selection, hiding the open region's card and any redo still waiting on it.
+    // used to drop the selection, hiding the open region's card and the redo still waiting on it.
     const declined = (
       id: string,
       order: number,
@@ -953,7 +953,16 @@ describe("Reader Component", () => {
     mockSafeFetch.mockImplementation((url: string) =>
       Promise.resolve({
         ok: true,
-        json: () => Promise.resolve(url === "/api/pages/p1" ? details() : []),
+        json: () =>
+          Promise.resolve(
+            url === "/api/pages/p1"
+              ? details()
+              : url.startsWith("/api/ocr-regions/rB/redo")
+                ? { status: "enqueued", jobId: "jobB" }
+                : url === "/api/jobs/jobB"
+                  ? { id: "jobB", type: "region-redo-tl", status: "PROCESSING" }
+                  : [],
+          ),
         blob: () => Promise.resolve(new Blob(["img"])),
       }),
     );
@@ -978,9 +987,16 @@ describe("Reader Component", () => {
       }),
     );
     const inspector = screen.getByRole("complementary", { name: "Inspector" });
-    await within(inspector).findByRole("button", { name: "Keep original" });
+    // B's redo starts and its job keeps running.
+    fireEvent.click(
+      await within(inspector).findByRole("button", {
+        name: "Redo translation",
+      }),
+    );
+    await within(inspector).findByText("Redoing translation on #2…");
 
-    // C is settled elsewhere and the page re-read; B stays selected, rebound to its fresh row.
+    // C's redo, from another tab, finishes and the page is re-read; B stays selected, rebound to
+    // its fresh row, and its wait stays on screen.
     regions = [
       { ...regions[0], text: "かきくけこさ" },
       { ...regions[1], translationFailed: false, translatedText: "Line C" },
@@ -998,6 +1014,8 @@ describe("Reader Component", () => {
         imageId: "img1",
         pageId: "p1",
         type: "region-redo-tl",
+        jobId: "jobC",
+        id: "jobC",
       }),
     });
     await waitFor(() => {
@@ -1008,7 +1026,7 @@ describe("Reader Component", () => {
       expect(within(inspector).getByText("かきくけこさ")).toBeInTheDocument(),
     );
     expect(
-      within(inspector).getByRole("button", { name: "Keep original" }),
+      within(inspector).getByText("Redoing translation on #2…"),
     ).toBeInTheDocument();
   });
 });
