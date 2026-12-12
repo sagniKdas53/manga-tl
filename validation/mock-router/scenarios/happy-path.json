@@ -1,0 +1,19 @@
+{
+  "name": "happy-path",
+  "description": "Every target translates on the first call, QA passes every region, OCR reads every crop. Source texts are invented filler.",
+  "targets": {
+    "A": {"source": "あいうえお"},
+    "B": {"source": "かきくけこ"}
+  },
+  "behaviors": {
+    "fixture/primary-p": {
+      "translate": {"*": {"A": {"translate": "Line A"}, "B": {"translate": "Line B"}}},
+      "qa_text": {"*": {"A": {"verdict": "passed"}, "B": {"verdict": "passed"}}},
+      "qa_vision": {"*": {"A": {"verdict": "passed"}, "B": {"verdict": "passed"}}}
+    },
+    "fixture/ocr": {
+      "ocr_batch": {"*": {"region_0": {"text": "あいうえお"}, "region_1": {"text": "かきくけこ"}}},
+      "ocr_crop": {"*": {"crop": {"text": "あいうえお"}}}
+    }
+  }
+}

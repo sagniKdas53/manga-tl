@@ -1,0 +1,42 @@
+name: CI - Validation
+
+# The validation stack's own tests: the mock router, and a real-socket smoke test of the worker's
+# provider client against it. No secrets, no model calls, no page images.
+on:
+  pull_request:
+    paths:
+      - "validation/**"
+      - "worker"
+      - ".github/workflows/ci-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mock-router:
+    name: Mock router and worker smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Check out the worker submodule only
+        # The corpus submodule is private and not needed here.
+        run: git submodule update --init --depth 1 worker
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install test dependencies
+        run: pip install -r validation/mock-router/requirements-test.txt ruff
+      - name: Lint and format
+        working-directory: validation/mock-router
+        run: ruff check . && ruff format --check .
+      - name: Test
+        working-directory: validation/mock-router
+        run: python -m pytest -q tests
+      - name: The image refuses to start outside the validation profile
+        working-directory: validation/mock-router
+        run: |
+          docker build -q -t mock-router:ci .
+          if docker run --rm mock-router:ci; then echo "started without the profile" >&2; exit 1; fi

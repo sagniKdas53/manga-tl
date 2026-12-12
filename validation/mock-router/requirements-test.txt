@@ -1,0 +1,7 @@
+# The router itself is standard library only. These run its tests and the real-socket smoke test,
+# which imports the worker's provider client (and what its config module imports) from worker/src.
+pytest
+requests
+tenacity
+redis
+minio

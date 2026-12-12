@@ -1,0 +1,85 @@
+{
+  "name": "refusal-ladder",
+  "description": "The four request traces of the refusal plan, section 1. Primary P translates A and D in context, declines B (structured) and C (prose). Each case scripts what the alternate F, or P itself when no alternate is eligible, answers next. Source texts are invented filler.",
+  "targets": {
+    "A": {"source": "あいうえお"},
+    "B": {"source": "かきくけこ"},
+    "C": {"source": "さしすせそ"},
+    "D": {"source": "たちつてと"}
+  },
+  "cases": {
+    "alternate-answers-both": {
+      "behaviors": {
+        "fixture/primary-p": {"translate": {"full": {
+          "A": {"translate": "Line A"},
+          "B": {"decline": "structured", "reason": "fixture decline"},
+          "C": {"decline": "prose"},
+          "D": {"translate": "Line D"}
+        }}},
+        "fixture/alternate-f": {"translate": {"full": {
+          "B": {"translate": "Line B from F"},
+          "C": {"translate": "Line C from F"}
+        }}}
+      },
+      "expect": {"translationCalls": 2}
+    },
+    "alternate-answers-b-declines-c": {
+      "behaviors": {
+        "fixture/primary-p": {"translate": {"full": {
+          "A": {"translate": "Line A"},
+          "B": {"decline": "structured", "reason": "fixture decline"},
+          "C": {"decline": "prose"},
+          "D": {"translate": "Line D"}
+        }}},
+        "fixture/alternate-f": {"translate": {
+          "full": {
+            "B": {"translate": "Line B from F"},
+            "C": {"decline": "structured", "reason": "fixture decline"}
+          },
+          "bare": {
+            "C": [{"translate": "Line C bare from F"}]
+          }
+        }}
+      },
+      "expect": {"translationCalls": 3}
+    },
+    "alternate-declines-both": {
+      "behaviors": {
+        "fixture/primary-p": {"translate": {"full": {
+          "A": {"translate": "Line A"},
+          "B": {"decline": "structured", "reason": "fixture decline"},
+          "C": {"decline": "prose"},
+          "D": {"translate": "Line D"}
+        }}},
+        "fixture/alternate-f": {"translate": {
+          "full": {
+            "B": {"decline": "structured", "reason": "fixture decline"},
+            "C": {"decline": "prose"}
+          },
+          "bare": {
+            "B": [{"decline": "structured", "reason": "fixture decline"}],
+            "C": [{"decline": "prose"}]
+          }
+        }}
+      },
+      "expect": {"translationCalls": 4}
+    },
+    "no-eligible-alternate": {
+      "behaviors": {
+        "fixture/primary-p": {"translate": {
+          "full": {
+            "A": {"translate": "Line A"},
+            "B": {"decline": "structured", "reason": "fixture decline"},
+            "C": {"decline": "prose"},
+            "D": {"translate": "Line D"}
+          },
+          "bare": {
+            "B": [{"translate": "Line B bare from P"}],
+            "C": [{"decline": "prose"}]
+          }
+        }}
+      },
+      "expect": {"translationCalls": 3}
+    }
+  }
+}
