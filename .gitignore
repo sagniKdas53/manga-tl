@@ -93,3 +93,8 @@ docs/quality-evidence/**/source-served
 docs/quality-runs/r3-20260920-sanity/a04-exports/sample83/suggest.xcf
 docs/quality-runs/glyph-erasure-candidates/glyph-erasure-results-torii/images/*
 .playwright-mcp/
+
+# Refusal browser gate: per-run secrets, models, pages and evidence; Playwright's install.
+/validation/.runs/
+/validation/e2e/node_modules/
+/validation/e2e/test-results/

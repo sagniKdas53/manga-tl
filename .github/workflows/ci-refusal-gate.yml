@@ -1,0 +1,130 @@
+name: CI - Refusal browser gate
+
+# The browser release gate (refusal plan §8): validation/run-refusal-e2e.sh on the isolated stack.
+# No secrets: credentials are dummies made per run and the only model provider is the mock router.
+# No corpus image: the page is drawn by validation/fixtures/synthetic_page.py.
+#
+# The worker's local models are built from their public sources by the worker's
+# scripts/build_model_assets.sh and kept in this repository's Actions cache only; they are never
+# uploaded as an artifact or released (their licenses are under review).
+on:
+  pull_request:
+    paths:
+      - "validation/**"
+      - "worker"
+      - "backend-rust/**"
+      - "frontend/**"
+      - "services/page-renderer/**"
+      - "database/init.sql"
+      - ".github/workflows/ci-refusal-gate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refusal-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Refusal browser gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Free disk space
+        # The worker image (PaddleOCR, ONNX Runtime) and the Rust build need more than the
+        # runner's default free space.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check out the worker submodule only
+        # The corpus submodule is private and not needed here.
+        run: git submodule update --init --depth 1 worker
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore the local models
+        id: models
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/models
+          key: gate-models-${{ hashFiles('worker/scripts/build_model_assets.sh', 'worker/src/worker/config.py') }}
+
+      - name: Build the local models from their public sources
+        if: steps.models.outputs.cache-hit != 'true'
+        run: |
+          python -m venv "$RUNNER_TEMP/model-venv"
+          . "$RUNNER_TEMP/model-venv/bin/activate"
+          worker/scripts/build_model_assets.sh --install --allow-yolo-drift "$RUNNER_TEMP/models"
+          rm -rf "$RUNNER_TEMP/model-venv"
+
+      - name: Page drawing tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+          # Pillow in its own venv, first on PATH for the run script's python3; never the
+          # runner's Python.
+          python -m venv "$RUNNER_TEMP/page-venv"
+          "$RUNNER_TEMP/page-venv/bin/python" -m pip install pillow
+          echo "$RUNNER_TEMP/page-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the stack's images
+        uses: docker/bake-action@v6
+        with:
+          source: .
+          # Bake resolves the compose file's build contexts from its working directory, so run
+          # it where `..`, `../worker` and `./mock-router` mean what they mean to Compose.
+          workdir: validation
+          files: compose.yml
+          targets: backend,worker,page-renderer,mock-router
+          load: true
+          set: |
+            backend.cache-from=type=gha,scope=gate-backend
+            backend.cache-to=type=gha,scope=gate-backend,mode=max
+            worker.cache-from=type=gha,scope=gate-worker
+            worker.cache-to=type=gha,scope=gate-worker,mode=max
+            page-renderer.cache-from=type=gha,scope=gate-renderer
+            page-renderer.cache-to=type=gha,scope=gate-renderer,mode=max
+            mock-router.cache-from=type=gha,scope=gate-mock
+            mock-router.cache-to=type=gha,scope=gate-mock,mode=max
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: validation/e2e/package-lock.json
+
+      - name: Install Playwright
+        working-directory: validation/e2e
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Run the gate
+        env:
+          GATE_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          GATE_MODELS_DIR: ${{ runner.temp }}/models
+          GATE_SKIP_BUILD: "1"
+        run: validation/run-refusal-e2e.sh
+
+      - name: Upload the evidence
+        # Synthetic page, scenario, journal (metadata only), receipts, screenshots, renders, logs.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: refusal-gate-evidence
+          path: validation/.runs/ci-${{ github.run_id }}-${{ github.run_attempt }}/evidence
+          retention-days: 14
+          if-no-files-found: warn

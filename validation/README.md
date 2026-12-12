@@ -6,6 +6,34 @@ Test-only. Nothing in this directory is shipped or mounted in a real deployment.
 |---|---|
 | `mock-router/` | A scripted model provider. The worker's real `LLMClient` sends it real HTTP; it answers from a scenario and journals what was sent. |
 | `catalog/providers.json` | The provider catalog the validation stack mounts. Every cloud provider points at the mock router; the models are fixture names. |
+| `run-refusal-e2e.sh`, `compose.yml`, `e2e/` | The browser release gate (refusal plan §8): the isolated stack and its Playwright scenarios. |
+| `fixtures/synthetic_page.py` | Draws the gate's page: four bubbles of invented filler. No corpus image is used. |
+
+## Browser release gate
+
+```bash
+validation/run-refusal-e2e.sh
+```
+
+Builds the stack from this checkout under a run-scoped Compose project, starts it, runs the
+four refusal-plan §1 traces through the browser with refusal reasons on and off, saves the
+evidence under `validation/.runs/<run id>/evidence`, then removes only that run's containers,
+networks and volumes (`GATE_KEEP=1` leaves them up). CI runs it as `ci-refusal-gate.yml`.
+
+- **Isolation.** Every service but the backend and the mock router sits on an internal network
+  with no route out, so a request the mock does not expect fails instead of reaching a real
+  provider. The one exception is `warm-ocr`, a one-shot that fetches the text-detection model
+  before the worker starts; it sends no page and calls no model.
+- **No secrets.** Credentials are dummies written for the run.
+- **No corpus images.** The page is drawn by `fixtures/synthetic_page.py`; each case uploads a
+  fresh variant, since the app clones a byte-identical upload instead of processing it.
+- **Local models.** The worker's YOLO, CTD and AOT models are built from their public sources by
+  `worker/scripts/build_model_assets.sh` (or taken from `GATE_MODELS_DIR`). They stay on the
+  machine (in CI, the Actions cache); they are not published.
+- **Assertions** read the mock router's journal and the app's own API: translation calls counted
+  apart from OCR and QA in the §1 order, no unscripted or exhausted fixture, each region's final
+  text, declines kept out of text, hybrid QA run, the render, and the Queue and Reader showing the
+  open declines.
 
 ## Mock router
 
