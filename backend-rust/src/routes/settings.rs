@@ -93,6 +93,14 @@ pub struct SystemSettingsDto {
     /// instead of sending the whole page. Global only, off by default.
     #[serde(default)]
     pub qaSkipUncroppable: Option<bool>,
+    /// Models to try, in order, when a translation model declines a region, for `tlProvider`.
+    /// Exact catalog IDs (custom models included). `None` on a PUT leaves the list alone; an
+    /// empty array saves "no alternates" and is not refilled from the environment.
+    #[serde(default)]
+    pub tlRefusalFallbackModels: Option<Vec<String>>,
+    /// Vision-QA alternates, in order, for `qaProvider`. Same rules as the refusal list.
+    #[serde(default)]
+    pub qaVlmFallbackModels: Option<Vec<String>>,
     /// Model IDs typed in rather than picked from the catalog. Read-only here: a PUT of the whole
     /// settings object ignores it, and `PUT /api/settings/custom-models` replaces the list.
     #[serde(default)]
@@ -165,7 +173,113 @@ async fn build_dto(state: &AppState) -> SystemSettingsDto {
         qaVisionCrops: Some(global.qa_vision_crops),
         qaSkipUncroppable: Some(global.qa_skip_uncroppable),
         customModels: Some(state.providers.custom_models()),
+        tlRefusalFallbackModels: Some(global.tl_refusal_fallback_models),
+        qaVlmFallbackModels: Some(global.qa_vlm_fallback_models),
     }
+}
+
+/// Checks an ordered model list before anything is saved: every entry must be an exact model ID
+/// the provider's catalog (or the owner's custom models) offers for `task`.
+///
+/// With no catalog yet (the worker publishes it), nothing new can be checked, so only entries
+/// already saved for that provider are accepted: a save made during a catalog outage keeps the
+/// operator's choices but cannot add unvalidated ones. Returns the offending IDs.
+async fn invalid_list_entries(
+    state: &AppState,
+    key: &str,
+    provider: &str,
+    task: &str,
+    models: &[String],
+) -> Vec<String> {
+    let models = crate::settings::normalize_model_list(models);
+    let catalog_loaded = !state.providers.get_providers_for_task(task).is_empty();
+    let saved = if catalog_loaded {
+        Vec::new()
+    } else {
+        let raw = setting_value(
+            &state.pool,
+            &crate::settings::model_list_key(key, provider),
+            "[]",
+        )
+        .await;
+        serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default()
+    };
+    models
+        .into_iter()
+        .filter(|model| {
+            if catalog_loaded {
+                !state
+                    .providers
+                    .is_valid_provider_model(provider, model, task)
+            } else {
+                !saved.iter().any(|s| s.trim() == model)
+            }
+        })
+        .collect()
+}
+
+/// Drops a list sent in the same update that switches its provider.
+///
+/// The list a client holds was read for the provider in force when it loaded Settings. Sent back
+/// with a different provider, it would be checked against -- and saved under -- a provider it was
+/// never meant for: a valid switch would be refused over the old provider's IDs, or a carried
+/// empty list would wipe the new provider's saved one. A list is applied only to the provider it
+/// was read for; after a switch, the new provider's list is edited in the next save.
+async fn drop_lists_on_provider_switch(state: &AppState, dto: &mut SystemSettingsDto) {
+    let defaults = PipelineDefaults::from_env();
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    let saved_tl = setting_value(&state.pool, "tlProvider", &defaults.env_tl_provider()).await;
+    if !same(&saved_tl, &dto.tlProvider) {
+        dto.tlRefusalFallbackModels = None;
+    }
+    let saved_qa = setting_value(&state.pool, "qaProvider", &defaults.env_qa_provider()).await;
+    if !same(&saved_qa, &dto.qaProvider) {
+        dto.qaVlmFallbackModels = None;
+    }
+}
+
+/// Validates the two ordered lists of a settings update; a 400 naming each bad ID, or None.
+async fn reject_invalid_lists(state: &AppState, dto: &SystemSettingsDto) -> Option<Response> {
+    let mut errors: Vec<(&str, String)> = Vec::new();
+    let checks = [
+        (
+            "tlRefusalFallbackModels",
+            crate::settings::TL_REFUSAL_FALLBACK_MODELS,
+            &dto.tlRefusalFallbackModels,
+            dto.tlProvider.as_str(),
+            "tl",
+            "translation",
+        ),
+        (
+            "qaVlmFallbackModels",
+            crate::settings::QA_VLM_FALLBACK_MODELS,
+            &dto.qaVlmFallbackModels,
+            dto.qaProvider.as_str(),
+            "qaVLM",
+            "vision QA",
+        ),
+    ];
+    for (field, key, list, provider, task, what) in checks {
+        let Some(list) = list else {
+            continue;
+        };
+        let bad = invalid_list_entries(state, key, provider, task, list).await;
+        if !bad.is_empty() {
+            let names: Vec<String> = bad.iter().map(|m| format!("'{m}'")).collect();
+            errors.push((
+                field,
+                format!(
+                    "Not a {what} model offered by {provider}: {}",
+                    names.join(", ")
+                ),
+            ));
+        }
+    }
+    if errors.is_empty() {
+        return None;
+    }
+    let fields: Vec<(&str, &str)> = errors.iter().map(|(f, m)| (*f, m.as_str())).collect();
+    Some(crate::error::validation_failed("/api/settings", fields))
 }
 
 /// Saves the text-box geometry. Like the cleanup mode, it applies from now on: the next scene
@@ -263,6 +377,26 @@ async fn save_dto_settings(
         )
         .await?;
     }
+    // Saved under the provider the update names, which is the provider the IDs were checked
+    // against. Each job carries the list of its own resolved provider, as queued.
+    if let Some(list) = &dto.tlRefusalFallbackModels {
+        crate::settings::save_model_list(
+            pool,
+            crate::settings::TL_REFUSAL_FALLBACK_MODELS,
+            &dto.tlProvider,
+            list,
+        )
+        .await?;
+    }
+    if let Some(list) = &dto.qaVlmFallbackModels {
+        crate::settings::save_model_list(
+            pool,
+            crate::settings::QA_VLM_FALLBACK_MODELS,
+            &dto.qaProvider,
+            list,
+        )
+        .await?;
+    }
     // These three apply to jobs queued from now on: each job carries the value it was queued with.
     for (key, value) in [
         ("refusalFields", dto.refusalFields),
@@ -290,9 +424,14 @@ pub async fn update_settings(
     if !may_write_settings(&user) {
         return crate::error::access_denied("/api/settings");
     }
-    let Ok(Json(dto)) = body else {
+    let Ok(Json(mut dto)) = body else {
         return crate::error::unreadable_body("/api/settings");
     };
+    drop_lists_on_provider_switch(&state, &mut dto).await;
+    // Checked before anything is written, so a bad ID leaves every setting as it was.
+    if let Some(rejection) = reject_invalid_lists(&state, &dto).await {
+        return rejection;
+    }
 
     if let Err(err) = save_dto_settings(&state.pool, &dto).await {
         tracing::error!("Could not persist settings: {err}");

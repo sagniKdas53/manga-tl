@@ -257,6 +257,57 @@ pub async fn delete_job(
     }
 }
 
+/// GET /api/jobs/{id} — the minimal receipt of one job, terminal ones included.
+///
+/// What a client that started a job (a region redo answers with its `jobId`) needs to wait for
+/// exactly that job: its type, page, region and status. Never the payload, lease token or
+/// heartbeat fields. Visible to the same users as `GET /api/jobs`.
+pub async fn get_job_receipt(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Path(id): Path<String>,
+) -> Response {
+    let job: Option<Job> = sqlx::query_as("SELECT * FROM jobs WHERE id = $1")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+    let Some(job) = job else {
+        return crate::error::not_found(
+            &format!("Job not found: {id}"),
+            &format!("/api/jobs/{id}"),
+        );
+    };
+    Json(job_receipt(&job)).into_response()
+}
+
+/// The receipt fields of a job row; see [`get_job_receipt`].
+pub fn job_receipt(job: &Job) -> serde_json::Value {
+    let payload = job
+        .payload
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+    let region_id = payload
+        .as_ref()
+        .and_then(|p| p.get("regionId"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    json!({
+        "id": job.id,
+        "type": job.job_type,
+        "status": job.status,
+        "pageId": job.page_id,
+        "imageId": job.image_id,
+        "regionId": region_id,
+        "attempt": job.attempt,
+        "maxAttempts": job.max_attempts,
+        "error": job.error,
+        "createdAt": job.created_at,
+        "updatedAt": job.updated_at,
+    })
+}
+
 /// Sub-router mounted under `/api/jobs`.
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -267,7 +318,10 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/retry", post(retry_job))
         .route("/{id}/pause", post(pause_job))
         .route("/{id}/resume", post(resume_job))
-        .route("/{id}", axum::routing::delete(delete_job))
+        .route(
+            "/{id}",
+            axum::routing::get(get_job_receipt).delete(delete_job),
+        )
 }
 
 fn get_jobs_route() -> axum::routing::MethodRouter<AppState> {

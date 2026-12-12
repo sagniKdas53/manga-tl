@@ -29,6 +29,11 @@ pub struct PipelineDefaults {
     pub qa_vlm_model_list: Vec<String>,
     /// PADDLEOCR_REC_MODEL fallback for the local OCR pair display value.
     pub paddle_rec_model: String,
+    /// `TL_REFUSAL_FALLBACK_MODELS`: seeds the models to try when a translation model declines,
+    /// for the deployment's translation provider, until a list is saved in Settings.
+    pub tl_refusal_fallback_models: Vec<String>,
+    /// `QA_VLM_FALLBACK_MODELS`: seeds the vision-QA alternates for the deployment's QA provider.
+    pub qa_vlm_fallback_models: Vec<String>,
 }
 
 impl PipelineDefaults {
@@ -47,7 +52,25 @@ impl PipelineDefaults {
             qa_vlm_model_list: parse_list(&std::env::var("QA_VLM_MODEL_LIST").unwrap_or_default()),
             paddle_rec_model: std::env::var("PADDLEOCR_REC_MODEL")
                 .unwrap_or_else(|_| "PP-OCRv6_medium_rec".into()),
+            tl_refusal_fallback_models: parse_list(
+                &std::env::var("TL_REFUSAL_FALLBACK_MODELS").unwrap_or_default(),
+            ),
+            qa_vlm_fallback_models: parse_list(
+                &std::env::var("QA_VLM_FALLBACK_MODELS").unwrap_or_default(),
+            ),
         }
+    }
+}
+
+impl PipelineDefaults {
+    /// The deployment's translation provider: `TL_MODEL_PROVIDER`, else `openrouter`.
+    pub fn env_tl_provider(&self) -> String {
+        or_default(self.tl_provider.clone(), "openrouter")
+    }
+
+    /// The deployment's QA provider: `QA_MODEL_PROVIDER`, else `openrouter`.
+    pub fn env_qa_provider(&self) -> String {
+        or_default(self.qa_provider.clone(), "openrouter")
     }
 }
 
@@ -111,6 +134,92 @@ pub struct GlobalSettings {
     /// ProviderConfigCache.getDefaultModel("local","ocr") once Phase 3 lands; until then
     /// only the PADDLEOCR_REC_MODEL fallback path exists (documented deviation).
     pub local_ocr_model: String,
+    /// Models to try, in order, when a translation model declines a region (refusal plan §1),
+    /// for `tl_provider`. Only the first distinct eligible one is ever used for a region.
+    pub tl_refusal_fallback_models: Vec<String>,
+    /// Vision-QA alternates, in order, for `qa_provider`.
+    pub qa_vlm_fallback_models: Vec<String>,
+}
+
+/// Settings keys of the two ordered model lists. Each is saved per provider (the key, a dot,
+/// then the provider), because the IDs in it are that provider's catalog IDs: a job pinned to
+/// another provider must not be handed them.
+pub const TL_REFUSAL_FALLBACK_MODELS: &str = "tlRefusalFallbackModels";
+pub const QA_VLM_FALLBACK_MODELS: &str = "qaVlmFallbackModels";
+
+/// The storage key of a per-provider model list.
+pub fn model_list_key(key: &str, provider: &str) -> String {
+    format!("{key}.{}", provider.trim().to_lowercase())
+}
+
+/// Trimmed, de-duplicated (first occurrence wins), blanks dropped; order kept.
+pub fn normalize_model_list(models: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for model in models {
+        let model = model.trim();
+        if !model.is_empty() && !out.iter().any(|m| m == model) {
+            out.push(model.to_string());
+        }
+    }
+    out
+}
+
+/// An ordered model list for `provider`.
+///
+/// A saved row wins, including a saved empty list: "saved empty" means the operator turned the
+/// list off and must not be refilled from the environment. Only a provider with no row at all
+/// is seeded, and only from the environment list of the deployment's own provider
+/// (`env_provider`), since those IDs name that provider's models. An unreadable row counts as
+/// unset.
+pub async fn model_list_setting(
+    pool: &PgPool,
+    key: &str,
+    provider: &str,
+    env_provider: &str,
+    env_seed: &[String],
+) -> Vec<String> {
+    let saved = sqlx::query_scalar::<_, String>(
+        "SELECT setting_value FROM system_settings WHERE setting_key = $1",
+    )
+    .bind(model_list_key(key, provider))
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    if let Some(raw) = saved
+        && let Ok(list) = serde_json::from_str::<Vec<String>>(&raw)
+    {
+        return normalize_model_list(&list);
+    }
+    if provider.trim().eq_ignore_ascii_case(env_provider.trim()) {
+        normalize_model_list(env_seed)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether a list has been saved for `provider` (an explicit empty list counts).
+pub async fn model_list_saved(pool: &PgPool, key: &str, provider: &str) -> bool {
+    sqlx::query_scalar::<_, String>(
+        "SELECT setting_value FROM system_settings WHERE setting_key = $1",
+    )
+    .bind(model_list_key(key, provider))
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .is_some_and(|raw| serde_json::from_str::<Vec<String>>(&raw).is_ok())
+}
+
+/// Saves an ordered model list for `provider` as a JSON array (normalized first).
+pub async fn save_model_list(
+    pool: &PgPool,
+    key: &str,
+    provider: &str,
+    models: &[String],
+) -> Result<(), sqlx::Error> {
+    let json = serde_json::to_string(&normalize_model_list(models)).unwrap_or_else(|_| "[]".into());
+    save_setting(pool, &model_list_key(key, provider), &json).await
 }
 
 /// Cleanup reconstruction modes the worker understands (`cleanup_reconstruct.py`):
@@ -285,13 +394,17 @@ pub async fn load_global_settings(
     // Compose ships these two env vars with real values; application.yml defaults are
     // openrouter/auto. Empty env falls back to those same constants.
     let ocr_provider = or_default(defaults.ocr_provider.clone(), "openrouter");
-    let tl_provider = or_default(defaults.tl_provider.clone(), "openrouter");
-    let qa_provider = or_default(defaults.qa_provider.clone(), "openrouter");
+    let tl_provider = defaults.env_tl_provider();
+    let qa_provider = defaults.env_qa_provider();
 
     // The providers come first: an unset model takes the default of the provider in force.
+    let env_tl_provider = tl_provider.clone();
+    let env_qa_provider = qa_provider.clone();
     let ocr_provider = setting_value(pool, "ocrProvider", &ocr_provider).await;
     let tl_provider = setting_value(pool, "tlProvider", &tl_provider).await;
     let qa_provider = setting_value(pool, "qaProvider", &qa_provider).await;
+    let tl_provider_for_lists = tl_provider.clone();
+    let qa_provider_for_lists = qa_provider.clone();
 
     GlobalSettings {
         ocr_model: model_setting(
@@ -353,6 +466,22 @@ pub async fn load_global_settings(
             .trim()
             == "true",
         local_ocr_model: defaults.paddle_rec_model.clone(),
+        tl_refusal_fallback_models: model_list_setting(
+            pool,
+            TL_REFUSAL_FALLBACK_MODELS,
+            &tl_provider_for_lists,
+            &env_tl_provider,
+            &defaults.tl_refusal_fallback_models,
+        )
+        .await,
+        qa_vlm_fallback_models: model_list_setting(
+            pool,
+            QA_VLM_FALLBACK_MODELS,
+            &qa_provider_for_lists,
+            &env_qa_provider,
+            &defaults.qa_vlm_fallback_models,
+        )
+        .await,
     }
 }
 
