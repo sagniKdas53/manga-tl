@@ -274,7 +274,10 @@ for (const refusalFields of [true, false]) {
       await page.screenshot({ path: evidencePath(dir, "queue.png") });
       const open = Object.values(gateCase.outcome).some((v) => v === null);
       if (open) {
-        const review = page.getByRole("button", { name: /^Open page 1 of .* in Reader$/ }).first();
+        // This case's row: earlier cases' pages keep their open declines, so pick by chapter title.
+        const review = page.getByRole("button", {
+          name: new RegExp(`^Open page 1 of .* · ${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} in Reader$`),
+        });
         await expect(review).toBeVisible();
         await review.click();
         await expect(page).toHaveURL(/reader/);

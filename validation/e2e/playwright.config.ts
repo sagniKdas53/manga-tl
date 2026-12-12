@@ -20,5 +20,8 @@ export default defineConfig({
     viewport: { width: 1440, height: 1000 },
     screenshot: "only-on-failure",
     trace: "off",
+    // Fail an action on its own clock, so the failure keeps a page snapshot (a test timeout does not).
+    actionTimeout: 30_000,
+    navigationTimeout: 60_000,
   },
 });
