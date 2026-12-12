@@ -217,7 +217,9 @@ def analyze(path: str, body: dict, headers: dict[str, str], sources: dict[str, s
         else:
             match = re.search(r"(?ms)^Text: (.*)\Z", joined)
             source = match.group(1).strip() if match else ""
-            target = sources.get(source, f"?{source[:16]}")
+            # An unknown source gets an opaque id: the journal is metadata only, so no part of
+            # the request's text may reach it, not even on a fixture miss.
+            target = sources.get(source, UNMATCHED_TARGET)
             targets = [target]
             labels = {target: target}
     elif task in ("qa_text", "qa_vision"):
@@ -270,6 +272,9 @@ def analyze(path: str, body: dict, headers: dict[str, str], sources: dict[str, s
 
 
 # --- scenario state -----------------------------------------------------------------------------
+
+
+UNMATCHED_TARGET = "?unmatched"
 
 
 class FixtureMiss(Exception):
@@ -431,6 +436,12 @@ class Composed:
 def compose(view: RequestView, scenario: Scenario) -> Composed:
     """Build the model's answer from each target's behaviour."""
     outcomes: dict[str, str] = {}
+    if view.task in ("translate", "ocr_batch") and not view.targets:
+        # Nothing to look a behaviour up for: an empty or unrecognised target set is an
+        # unscripted request, never an empty success the gate would accept.
+        raise FixtureMiss(f"no targets in a {view.task} request for model {view.model}")
+    if view.task in ("qa_text", "qa_vision") and not view.labels:
+        raise FixtureMiss(f"no regions in a {view.task} request for model {view.model}")
     if view.task == "translate" and not view.structured:
         # A plain-text single translation (the redo path without a schema): the answer is the text.
         (target,) = view.targets

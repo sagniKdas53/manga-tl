@@ -410,3 +410,27 @@ def test_every_case_in_every_scenario_file_loads():
         for case in spec.get("cases") or [None]:
             loaded = mr.load_scenario_file(path.name, case)
             assert mr.Scenario(loaded).name
+
+
+def test_an_unmatched_source_never_reaches_the_journal(router):
+    _, base = router
+    load(base, "refusal-ladder.json", "no-eligible-alternate")
+    bare = {"model": "fixture/primary-p", "messages": [{"role": "user", "content": "Text: なにぬねのはひふへほ"}]}
+    status, _, _ = call(base, "/v1/chat/completions", bare)
+    assert status == 500
+    summary = call(base, "/__requests")[2]
+    assert summary["unexpected"] == 1
+    assert summary["requests"][0]["targets"] == [mr.UNMATCHED_TARGET]
+    assert "なにぬ" not in json.dumps(summary, ensure_ascii=False)
+
+
+def test_a_request_with_no_targets_is_a_fixture_miss_not_an_empty_success(router):
+    _, base = router
+    load(base, "happy-path.json")
+    payload = batch_request("fixture/primary-p", [], SOURCES)
+    status, _, _ = call(base, "/v1/chat/completions", payload)
+    assert status == 500
+    assert call(base, "/__requests")[2]["unexpected"] == 1
+
+    unknown_model = batch_request("not-in-the-fixture", [], SOURCES)
+    assert call(base, "/v1/chat/completions", unknown_model)[0] == 500
