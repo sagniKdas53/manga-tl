@@ -6,8 +6,10 @@
  * are left open for review. From the real Queue the page opens in the Reader, the declined bubble
  * is selected from the issue list (it has no element), and one redo runs from its card. The
  * assertions read what went on the wire (the mock router's journal) and the app's durable state.
- * The last two drive the retry disclosure by keyboard at narrow width, and run two same-kind
- * redos from two tabs, one held at the mock, to show neither ends the other's wait.
+ * After every redo the render must draw what the layers hold (`renderMatchesLayers`). One case
+ * cuts a redo off at the output limit and checks the kept text, its history and the render do not
+ * move. The last two drive the retry disclosure by keyboard at narrow width, and run two
+ * same-kind redos from two tabs, one held at the mock, to show neither ends the other's wait.
  */
 import { expect, test, type Page } from "@playwright/test";
 import {
@@ -50,6 +52,7 @@ async function uploadUnder(
   title: string,
   alternates: string[],
   variant: number,
+  settings: Record<string, unknown> = {},
 ) {
   await mockControl(gate.api, { action: "load", file: SCENARIO, case: scenarioCase });
   await clearJournal(gate.api);
@@ -57,6 +60,7 @@ async function uploadUnder(
     tlRefusalFallbackModels: alternates,
     refusalFields: true,
     useFallbackModels: true,
+    ...settings,
   });
   return gate.uploadPage(page, variant, title, variant);
 }
@@ -205,6 +209,9 @@ for (const [index, redo] of REDOS.entries()) {
       expect(after.C.translationFailed ?? false).toBe(false);
     }
 
+    // The render draws what the layers now hold: C's new text, or still C's original.
+    await gate.renderMatchesLayers(dir, chapterId, pageId);
+
     // After a reload the still-open declines are listed again, and only those.
     await page.reload();
     await page.waitForLoadState("networkidle");
@@ -212,6 +219,73 @@ for (const [index, redo] of REDOS.entries()) {
     await page.screenshot({ path: evidencePath(dir, "after-reload.png") });
   });
 }
+
+test("a redo cut off at the output limit leaves the translation, its history and the render alone", async ({
+  page,
+}) => {
+  const dir = "review-redo-truncated";
+  const title = "review truncated redo";
+  // Fallbacks off: B's decline goes to P bare and stays open, and the redo has no ordinary
+  // alternate to fall to, so the wire is exactly one call.
+  try {
+    const uploaded = await uploadUnder(page, "redo-truncated", title, [], slot(10), { useFallbackModels: false });
+    await gate.waitForQuiet(uploaded.imageId, 2);
+    const initial = await mockJournal(gate.api);
+    saveEvidence(dir, "journal-initial.json", initial);
+    expect(translationCalls(initial).map(shape)).toEqual([`${P} full A+B+C+D`, `${P} bare B`]);
+    const before = await gate.regions(uploaded.pageId);
+    expect(before.C.translatedText).toBe("Line C");
+    expect(before.B.translationFailed).toBe(true);
+    const renderBefore = await gate.renderMatchesLayers(dir, uploaded.chapterId, uploaded.pageId);
+    const elementOf = async (regionId: string) => {
+      const detail = await gate.app.page(uploaded.pageId);
+      const layers = (detail.layers ?? []) as { elements: { id: string; regionId: string | null }[] }[];
+      const element = layers.flatMap((l) => l.elements).find((e) => e.regionId === regionId);
+      expect(element, "C has a translation element").toBeTruthy();
+      return element!.id;
+    };
+    const elementId = await elementOf(before.C.id);
+    const historyBefore = await gate.app.get<unknown>(`layer-elements/${elementId}/history`);
+
+    // The default redo, as the inspector sends it: no body, the type in the query.
+    const since = initial.requests.length;
+    const receipt = await gate.app.send<{ jobId: string }>("POST", `ocr-regions/${before.C.id}/redo?type=translation`, {});
+    expect(receipt.jobId).toBeTruthy();
+    await gate.waitForQuiet(uploaded.imageId, 1, since);
+    const journal = await mockJournal(gate.api);
+    saveEvidence(dir, "journal-redo.json", journal);
+    expect(journal.unexpected).toBe(0);
+    expect(journal.unconsumedRequired).toEqual([]);
+    const redoRequests = journal.requests.slice(since);
+    const redoCalls = translationCalls({ ...journal, requests: redoRequests });
+    // One call, cut off, and nothing re-sent: a truncated reply is not retried on the same model.
+    expect(redoCalls.map(shape)).toEqual([`${P} full C`]);
+    expect(redoCalls[0].finish).toBe("length");
+
+    const after = await gate.regions(uploaded.pageId);
+    saveEvidence(dir, "regions-after.json", after);
+    expect(after.C.translatedText, "the kept translation is untouched").toBe("Line C");
+    expect(after.C.translationFailed ?? false, "a kept translation is not marked failed").toBe(false);
+    expect(after.A.translatedText).toBe(before.A.translatedText);
+    expect(after.D.translatedText).toBe(before.D.translatedText);
+    expect(after.B.translationFailed).toBe(true);
+    expect(await elementOf(before.C.id), "the element is the same one").toBe(elementId);
+    expect(await gate.app.get<unknown>(`layer-elements/${elementId}/history`), "no history entry").toEqual(
+      historyBefore,
+    );
+    // Nothing changed, so there is no new revision and the same pixels.
+    const renderAfter = await gate.renderMatchesLayers(dir, uploaded.chapterId, uploaded.pageId);
+    expect(renderAfter.revision).toBe(renderBefore.revision);
+    expect(renderAfter.pngSha256).toBe(renderBefore.pngSha256);
+
+    // The Reader lists only B: the failed redo did not open an issue on C.
+    await gate.openReaderFromQueue(page, uploaded.chapterId, title);
+    await gate.reviewList(page, 1);
+    await page.screenshot({ path: evidencePath(dir, "reader.png") });
+  } finally {
+    await gate.app.updateSettings({ useFallbackModels: true });
+  }
+});
 
 test("fallback off and an empty list each explain why, and send nothing", async ({ page }) => {
   const dir = "review-unavailable";

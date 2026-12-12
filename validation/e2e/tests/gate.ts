@@ -27,6 +27,8 @@ export interface JournalEntry {
   image: boolean;
   refusalFields: boolean;
   status?: number;
+  /** The reply's finish reason as sent (`length` for a cut-off reply). */
+  finish?: string;
   unexpected?: boolean;
   outcomes?: Record<string, string>;
   /** The release event a held reply waited on, and whether it came before the hold timed out. */
@@ -85,6 +87,11 @@ export class App {
     const res = await this.request.get(`api/${path}`, { headers: this.headers() });
     expect(res.ok(), `GET ${path}: ${res.status()} ${await res.text()}`).toBeTruthy();
     return (await res.json()) as T;
+  }
+
+  /** A GET whose status the caller judges (a 409 is an answer here, not a failure). */
+  async fetch(path: string) {
+    return this.request.get(`api/${path}`, { headers: this.headers() });
   }
 
   async send<T>(method: "POST" | "PUT", path: string, data: unknown): Promise<T> {

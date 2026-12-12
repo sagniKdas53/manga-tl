@@ -9,6 +9,7 @@ import {
   type APIRequestContext,
   type Page,
 } from "@playwright/test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,6 +17,7 @@ import {
   App,
   BASE_URL,
   PAGES_DIR,
+  evidencePath,
   mockJournal,
   saveEvidence,
   sleep,
@@ -80,6 +82,22 @@ export interface ListedPage {
   id: string;
   imageId: string;
   renderStatus: string;
+  renderRevision: number;
+}
+
+/** The current page scene, as far as the gate reads it: what each region's owner draws. */
+interface Scene {
+  fragments?: { fragment_id: string; text: string }[];
+  owners?: { owner_id: string; fragment_ids: string[] }[];
+  objects?: { kind: string; owner_id: string | null; text?: string; visible?: boolean }[];
+}
+
+/** The page as the renderer was asked to draw it: revision, drawn text by fixture target, and the
+ * rendered PNG's digest. */
+export interface RenderedPage {
+  revision: number;
+  drawn: Record<string, string>;
+  pngSha256: string;
 }
 
 export interface UploadedPage {
@@ -193,6 +211,57 @@ export class Gate {
     await expect
       .poll(async () => (await this.chapterPages(chapterId))[0]?.renderStatus, { timeout: 120_000 })
       .toBe("ready");
+  }
+
+  /** What the current scene draws for each fixture target (by the owner's source fragment). */
+  async drawnText(pageId: string): Promise<Record<string, string>> {
+    const scene = await this.app.get<Scene>(`pages/${pageId}/scene`);
+    const source = new Map((scene.fragments ?? []).map((f) => [f.fragment_id, f.text]));
+    const targetOfOwner = new Map(
+      (scene.owners ?? []).map((o) => [
+        o.owner_id,
+        Object.keys(SOURCES).find((t) => o.fragment_ids.some((id) => (source.get(id) ?? "").trim() === SOURCES[t])),
+      ]),
+    );
+    const drawn: Record<string, string> = {};
+    for (const object of scene.objects ?? []) {
+      if (object.visible === false || object.text === undefined || !object.owner_id) continue;
+      const target = targetOfOwner.get(object.owner_id);
+      if (target) drawn[target] = object.text;
+    }
+    return drawn;
+  }
+
+  /**
+   * The render matches the accepted layers (refusal plan §8): the current scene draws exactly the
+   * text each region has settled on, and nothing for a region left open (its original shows); the
+   * ready artifact is that scene's revision and downloads as a PNG. Saves the evidence.
+   */
+  async renderMatchesLayers(dir: string, chapterId: string, pageId: string): Promise<RenderedPage> {
+    const regions = await this.regions(pageId);
+    const expected: Record<string, string> = {};
+    for (const [target, region] of Object.entries(regions)) {
+      const text = (region.translatedText ?? "").trim();
+      if (text) expected[target] = region.translatedText as string;
+    }
+    // The scene is rebuilt after an edit lands, so poll until it has caught up.
+    await expect.poll(() => this.drawnText(pageId), { timeout: 60_000 }).toEqual(expected);
+    await this.waitForRender(chapterId);
+    const [listed] = await this.chapterPages(chapterId);
+    const drawn = await this.drawnText(pageId);
+    expect(drawn, "the scene did not move while the render settled").toEqual(expected);
+    const rendered = await this.app.fetch(`pages/${pageId}/rendered?revision=${listed.renderRevision}`);
+    expect(rendered.status(), "the ready render is the current revision's").toBe(200);
+    const png = await rendered.body();
+    expect(png.subarray(0, 8).toString("hex"), "rendered page is a PNG").toBe("89504e470d0a1a0a");
+    const result = {
+      revision: listed.renderRevision,
+      drawn,
+      pngSha256: createHash("sha256").update(png).digest("hex"),
+    };
+    saveEvidence(dir, `render-r${listed.renderRevision}.json`, { ...result, expected });
+    writeFileSync(evidencePath(dir, `rendered-r${listed.renderRevision}.png`), png);
+    return result;
   }
 
   /** From the Queue's "Needs review" row for this chapter, open its page in the Reader. */

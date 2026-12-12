@@ -1,6 +1,6 @@
 {
   "name": "refusal-redo",
-  "description": "The browser gate's review scenarios (refusal plan section 8, items 2-4). Every case starts from the same page: P translates A and D in context and declines B and C, the alternate F declines both in context and bare, leaving B and C open for review. Each case then scripts what one manual redo of C, or a later page, is answered. In two-tabs, the default redo of B is held until the gate releases it, so the redo of C from a second tab finishes first. Source texts are invented filler.",
+  "description": "The browser gate's review scenarios (refusal plan section 8, items 2-4). Every case starts from the same page: P translates A and D in context and declines B and C, the alternate F declines both in context and bare, leaving B and C open for review. Each case then scripts what one manual redo of C, or a later page, is answered. In two-tabs, the default redo of B is held until the gate releases it, so the redo of C from a second tab finishes first. redo-truncated is the exception: P translates C (B alone is declined, with fallbacks off), and the redo of C comes back cut off at the output limit, so the kept translation, its history and the render must not move. Source texts are invented filler.",
   "targets": {
     "A": {
       "source": "あいうえお"
@@ -509,6 +509,58 @@
             "compose": true,
             "hold": "release-b",
             "holdSeconds": 120
+          }
+        }
+      ]
+    },
+    "redo-truncated": {
+      "behaviors": {
+        "fixture/primary-p": {
+          "translate": {
+            "full": {
+              "A": {
+                "translate": "Line A"
+              },
+              "B": {
+                "decline": "structured",
+                "reason": "fixture decline"
+              },
+              "C": [
+                {
+                  "translate": "Line C"
+                },
+                {
+                  "translate": "Line C redo, cut short"
+                }
+              ],
+              "D": {
+                "translate": "Line D"
+              }
+            },
+            "bare": {
+              "B": [
+                {
+                  "decline": "structured",
+                  "reason": "fixture decline"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "responses": [
+        {
+          "match": {
+            "model": "fixture/primary-p",
+            "task": "translate",
+            "context": "full",
+            "targets": [
+              "C"
+            ]
+          },
+          "required": true,
+          "reply": {
+            "preset": "truncated"
           }
         }
       ]
