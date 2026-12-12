@@ -80,6 +80,9 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
   const [cleanupHaloGrow, setCleanupHaloGrow] = useState<boolean | null>(
     editingChapter?.cleanupHaloGrow ?? null,
   );
+  const [tlRefusalFallbackModels, setTlRefusalFallbackModels] = useState<
+    string[] | null
+  >(editingChapter?.tlRefusalFallbackModels ?? null);
   const [useFallbackModels, setUseFallbackModels] = useState<boolean | null>(
     editingChapter?.useFallbackModels ?? null,
   );
@@ -117,6 +120,9 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
       setOcrMergeThreshold(editingChapter.ocrMergeThreshold ?? null);
       setOcrTextAngle(editingChapter.ocrTextAngle ?? null);
       setCleanupHaloGrow(editingChapter.cleanupHaloGrow ?? null);
+      setTlRefusalFallbackModels(
+        editingChapter.tlRefusalFallbackModels ?? null,
+      );
       setUseFallbackModels(editingChapter.useFallbackModels ?? null);
     } else {
       setNumber(defaultNum);
@@ -135,6 +141,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
       setOcrMergeThreshold(null);
       setOcrTextAngle(null);
       setCleanupHaloGrow(null);
+      setTlRefusalFallbackModels(null);
       setUseFallbackModels(null);
     }
   } else if (!open && prevOpen) {
@@ -207,6 +214,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
     ocrTextAngle,
     cleanupHaloGrow,
     useFallbackModels,
+    tlRefusalFallbackModels,
   };
 
   const overrideSetters: {
@@ -225,6 +233,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
     ocrMergeThreshold: setOcrMergeThreshold,
     ocrTextAngle: setOcrTextAngle,
     cleanupHaloGrow: setCleanupHaloGrow,
+    tlRefusalFallbackModels: setTlRefusalFallbackModels,
     useFallbackModels: setUseFallbackModels,
   };
 
@@ -266,6 +275,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
           ocrTextAngle,
           cleanupHaloGrow,
           useFallbackModels: useFallbackModels,
+          tlRefusalFallbackModels,
         }),
       });
       if (!res.ok) {
@@ -357,6 +367,9 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
               selectedSeries?.cleanupHaloGrow ?? settings?.cleanupHaloGrow,
             useFallbackModels:
               selectedSeries?.useFallbackModels ?? settings?.useFallbackModels,
+            tlRefusalFallbackModels:
+              selectedSeries?.tlRefusalFallbackModels ??
+              settings?.tlRefusalFallbackModels,
           }}
         />
       </DialogContent>

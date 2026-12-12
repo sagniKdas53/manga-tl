@@ -3,6 +3,7 @@ import Accordion from "@mui/material/Accordion";
 import AccordionDetails from "@mui/material/AccordionDetails";
 import AccordionSummary from "@mui/material/AccordionSummary";
 import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
 import FormControl from "@mui/material/FormControl";
 import IconButton from "@mui/material/IconButton";
@@ -23,6 +24,7 @@ import CustomModelDialog, {
   type CustomModelRequest,
 } from "./CustomModelDialog";
 import { renderModelOptions } from "./modelOptions";
+import OrderedModelList from "./OrderedModelList";
 
 const QA_MODES = ["auto", "llm", "vlm", "hybrid", "none"];
 
@@ -49,6 +51,11 @@ export interface ModelOverridesValue {
   ocrTextAngle: boolean | null;
   /** Cleanup erases the outline or glow round lettering on art; null inherits. */
   cleanupHaloGrow: boolean | null;
+  /**
+   * Refusal plan §4: models to try when a model refuses, in order. null inherits the parent's
+   * list; [] means none.
+   */
+  tlRefusalFallbackModels: string[] | null;
 }
 
 /**
@@ -74,6 +81,11 @@ export interface InheritedModelSettings {
   cleanupHaloGrow?: boolean;
   /** Resolved inherited fallback toggle (series override ?? global setting). */
   useFallbackModels?: boolean;
+  /**
+   * The parent's resolved refusal list for the inherited translation provider (series list ??
+   * System Settings). Only shown while the translation provider is the inherited one.
+   */
+  tlRefusalFallbackModels?: string[];
 }
 
 interface ModelOverridesAccordionProps {
@@ -97,6 +109,11 @@ interface ModelOverridesAccordionProps {
   useResolvedQaModeForDisable?: boolean;
   /** Needed to register a custom model ID ("Custom model ID…" in any model list). */
   token?: string;
+  /**
+   * Show the refusal-list row (default true). Archive import hides it: an imported chapter
+   * inherits the series' list and can set its own afterwards.
+   */
+  showRefusalList?: boolean;
 }
 
 const isCapabilityMissing = (
@@ -163,6 +180,7 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
   localOcrModelLabel = "Local Worker Model",
   useResolvedQaModeForDisable = true,
   token,
+  showRefusalList = true,
 }) => {
   const [customRequest, setCustomRequest] =
     React.useState<CustomModelRequest | null>(null);
@@ -254,6 +272,7 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
     ocrMergeThreshold,
     ocrTextAngle,
     cleanupHaloGrow,
+    tlRefusalFallbackModels,
   } = value;
 
   const providers = settings?.activeProviders || [];
@@ -278,8 +297,9 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
     (useFallbackModels !== null ? 1 : 0) +
     (ocrMergeThreshold !== null ? 1 : 0) +
     (ocrTextAngle !== null ? 1 : 0) +
-    (cleanupHaloGrow !== null ? 1 : 0);
-  const inheritedCount = overrideFields.length + 4 - overriddenCount;
+    (cleanupHaloGrow !== null ? 1 : 0) +
+    (tlRefusalFallbackModels !== null ? 1 : 0);
+  const inheritedCount = overrideFields.length + 5 - overriddenCount;
   const effectiveMergeThreshold =
     ocrMergeThreshold ??
     inherited.ocrMergeThreshold ??
@@ -347,6 +367,20 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
     inherited.cleanupHaloGrow ??
     settings?.cleanupHaloGrow ??
     true;
+  // The parent's list belongs to the parent's translation provider; under another provider the
+  // backend uses that provider's saved list, which this dialog does not have.
+  const inheritedTlProv =
+    inherited.tlProvider || settings?.tlProvider || "openrouter";
+  const inheritedRefusalList =
+    effTlProv === inheritedTlProv
+      ? inherited.tlRefusalFallbackModels
+      : undefined;
+  const inheritedRefusalText =
+    inheritedRefusalList === undefined
+      ? `Inherited: the list saved for ${effTlProv} in System Settings.`
+      : inheritedRefusalList.length === 0
+        ? "Inherited: none. A declined line is retried once on the same model without context."
+        : `Inherited: ${inheritedRefusalList.join(", ")}`;
   const effectiveCleanupMode =
     cleanupMode || inherited.cleanupMode || settings?.cleanupMode || "auto";
 
@@ -870,6 +904,62 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
             </IconButton>
           )}
         </Box>
+        {showRefusalList && (
+          <Box sx={{ ...fieldBoxSx, gridColumn: "1 / -1" }}>
+            {tlRefusalFallbackModels === null ? (
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography
+                  component="p"
+                  sx={{ fontSize: "13px", fontWeight: 600, mb: 0.5 }}
+                >
+                  Models to try when a model refuses
+                </Typography>
+                <Typography
+                  component="p"
+                  sx={{ fontSize: "12px", color: "text.secondary", mb: 0.5 }}
+                >
+                  {inheritedRefusalText}
+                </Typography>
+                <Button
+                  size="small"
+                  onClick={() =>
+                    onChange(
+                      "tlRefusalFallbackModels",
+                      inheritedRefusalList ? [...inheritedRefusalList] : [],
+                    )
+                  }
+                >
+                  Set a list here
+                </Button>
+              </Box>
+            ) : (
+              <>
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <OrderedModelList
+                    id="override-tl-refusal-fallback-models"
+                    label="Models to try when a model refuses"
+                    helperText="Overrides the inherited list. When a model declines a line, the first model here that differs from it is asked once with the page's context, then without."
+                    emptyText="None. A declined line is retried once on the same model without context."
+                    value={tlRefusalFallbackModels}
+                    options={settings?.providerModelsMap?.[effTlProv]?.tl ?? []}
+                    primary={tlModel || inherited.tlModel || settings?.tlModel}
+                    onChange={(next) =>
+                      onChange("tlRefusalFallbackModels", next)
+                    }
+                  />
+                </Box>
+                <IconButton
+                  aria-label="Clear Models to try when a model refuses override"
+                  size="small"
+                  sx={{ mt: 0.5 }}
+                  onClick={() => onChange("tlRefusalFallbackModels", null)}
+                >
+                  <CloseIcon fontSize="small" />
+                </IconButton>
+              </>
+            )}
+          </Box>
+        )}
       </AccordionDetails>
       <CustomModelDialog
         request={customRequest}

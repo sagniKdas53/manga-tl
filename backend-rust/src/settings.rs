@@ -204,6 +204,47 @@ pub async fn model_list_setting(
     }
 }
 
+/// Refusal plan §4: the refusal alternates a chapter's jobs use. Chapter, then series, then the
+/// saved System Settings list for the chapter's resolved translation provider (the global list
+/// when that is the global provider), then the environment seed, then none. A saved empty list
+/// at any level stops the walk: "none here" is a choice, not a gap.
+pub async fn resolve_tl_refusal_list(
+    pool: &PgPool,
+    global: &GlobalSettings,
+    tl_provider: &str,
+    chapter: Option<&[String]>,
+    series: Option<&[String]>,
+) -> Vec<String> {
+    if let Some(list) = chapter.or(series) {
+        return normalize_model_list(list);
+    }
+    if tl_provider.eq_ignore_ascii_case(&global.tl_provider) {
+        return global.tl_refusal_fallback_models.clone();
+    }
+    let defaults = PipelineDefaults::from_env();
+    model_list_setting(
+        pool,
+        TL_REFUSAL_FALLBACK_MODELS,
+        tl_provider,
+        &defaults.env_tl_provider(),
+        &defaults.tl_refusal_fallback_models,
+    )
+    .await
+}
+
+/// A chapter or series refusal list as saved: `None` (absent or null) inherits; a list is trimmed,
+/// de-duplicated and capped, and may be empty.
+pub fn refusal_list_override(list: &Option<Vec<String>>) -> Option<sqlx::types::Json<Vec<String>>> {
+    list.as_ref().map(|models| {
+        let mut models = normalize_model_list(models);
+        models.truncate(MAX_REFUSAL_OVERRIDE_MODELS);
+        sqlx::types::Json(models)
+    })
+}
+
+/// The longest chapter or series refusal list kept. The worker uses only the first eligible entry.
+pub const MAX_REFUSAL_OVERRIDE_MODELS: usize = 16;
+
 /// Whether a list has been saved for `provider` (an explicit empty list counts).
 pub async fn model_list_saved(pool: &PgPool, key: &str, provider: &str) -> bool {
     sqlx::query_scalar::<_, String>(

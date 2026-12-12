@@ -31,6 +31,8 @@ export interface Series {
   cleanupHaloGrow?: boolean | null;
   useFallbackModels?: boolean | null;
   resolvedUseFallbackModels?: boolean;
+  /** Refusal plan §4: own "models to try when a model refuses"; null inherits, [] is none. */
+  tlRefusalFallbackModels?: string[] | null;
   createdAt?: string;
   updatedAt?: string;
   /** #226: a one-shot is a series holding exactly one chapter. */
@@ -79,6 +81,8 @@ export interface Chapter {
   cleanupHaloGrow?: boolean | null;
   useFallbackModels?: boolean | null;
   resolvedUseFallbackModels?: boolean;
+  /** Refusal plan §4: own "models to try when a model refuses"; null inherits, [] is none. */
+  tlRefusalFallbackModels?: string[] | null;
   /**
    * The ordered refusal alternates of the chapter's resolved translation provider: what a region
    * redo's job will carry. "Try another model" can run only when one of them differs from the

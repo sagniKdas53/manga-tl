@@ -968,3 +968,196 @@ async fn review_pages_count_open_regions_per_page_until_the_last_is_settled() {
         .execute(&pool)
         .await;
 }
+
+/// Refusal plan §4: "Resolve chapter → series → global Settings → environment default → none",
+/// for the refusal list too. A chapter's own list wins, then the series'; a saved empty list at
+/// either level means none, even when System Settings has one; null hands the choice back up.
+#[tokio::test]
+async fn chapter_and_series_refusal_lists_win_over_settings() {
+    let Some((app, pool, jwt, _redis, state)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL/REDIS_TEST_ADDR not set");
+        return;
+    };
+    let (token, email) = probe_user(&pool, &jwt, "admin").await;
+
+    let (status, _, series) = send(
+        app.clone(),
+        "POST",
+        "/tlhub/api/series",
+        Some(&token),
+        Some(
+            json!({
+                "title": format!("__alt-e2e-overrides-{}", Uuid::new_v4()),
+                "originalLanguage": "ja",
+                "readingDirection": "rightToLeft",
+                "tlRefusalFallbackModels": [" series-alt-b ", "series-alt-a", "series-alt-b", ""],
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{series}");
+    assert_eq!(
+        series["tlRefusalFallbackModels"],
+        json!(["series-alt-b", "series-alt-a"]),
+        "trimmed, de-duplicated, blanks dropped, order kept"
+    );
+    let series_id = series["id"].as_str().unwrap().to_string();
+
+    // Chapter 1 inherits the series; chapter 2 names its own; chapter 3 says none.
+    let mut chapters = Vec::new();
+    for (number, list) in [
+        (1.0, serde_json::Value::Null),
+        (2.0, json!(["chapter-alt"])),
+        (3.0, json!([])),
+    ] {
+        let (status, _, chapter) = send(
+            app.clone(),
+            "POST",
+            &format!("/tlhub/api/series/{series_id}/chapters"),
+            Some(&token),
+            Some(json!({ "chapterNumber": number, "tlRefusalFallbackModels": list }).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{chapter}");
+        assert_eq!(chapter["tlRefusalFallbackModels"], list);
+        chapters.push(Uuid::parse_str(chapter["id"].as_str().unwrap()).unwrap());
+    }
+
+    let expected = [
+        json!(["series-alt-b", "series-alt-a"]),
+        json!(["chapter-alt"]),
+        json!([]),
+    ];
+    let mut images = Vec::new();
+    for (chapter_id, expected) in chapters.iter().zip(&expected) {
+        let image_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO images (id, created_at, filename, storage_path, hash, width, height) \
+             VALUES ($1, now(), 'alt.png', $2, $3, 64, 64)",
+        )
+        .bind(image_id)
+        .bind(format!("originals/alt-{image_id}.png"))
+        .bind(format!("alt-{image_id}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let page_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO pages (id, page_number, chapter_id, image_id) VALUES ($1, 1, $2, $3)",
+        )
+        .bind(page_id)
+        .bind(chapter_id)
+        .bind(image_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        images.push(image_id);
+        let job_id = manga_backend::jobs::coordinator::enqueue_job_returning_id(
+            &state,
+            "translation",
+            image_id,
+            Some(page_id),
+            None,
+            "normal",
+            |_| {},
+            None,
+        )
+        .await
+        .expect("job persisted");
+        let raw: String = sqlx::query_scalar("SELECT payload FROM jobs WHERE id = $1")
+            .bind(&job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            &payload["tlRefusalFallbackModels"], expected,
+            "job snapshot"
+        );
+        // The inspectors read the same decision off the chapter.
+        let (_, _, chapter) = send(
+            app.clone(),
+            "GET",
+            &format!("/tlhub/api/series/chapters/{chapter_id}"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(&chapter["resolvedTlRefusalFallbackModels"], expected);
+    }
+
+    // Saving chapter 2 with null hands the choice back to the series.
+    let (status, _, cleared) = send(
+        app.clone(),
+        "PUT",
+        &format!("/tlhub/api/series/chapters/{}", chapters[1]),
+        Some(&token),
+        Some(json!({ "chapterNumber": 2.0, "tlRefusalFallbackModels": null }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["tlRefusalFallbackModels"], serde_json::Value::Null);
+    assert_eq!(
+        cleared["resolvedTlRefusalFallbackModels"],
+        json!(["series-alt-b", "series-alt-a"])
+    );
+
+    // A move with keepSettings keeps the list chapter 1 inherited from its old series.
+    let (status, _, other) = send(
+        app.clone(),
+        "POST",
+        "/tlhub/api/series",
+        Some(&token),
+        Some(
+            json!({
+                "title": format!("__alt-e2e-overrides-{}", Uuid::new_v4()),
+                "originalLanguage": "ja",
+                "readingDirection": "rightToLeft",
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_eq!(other["tlRefusalFallbackModels"], serde_json::Value::Null);
+    let other_id = other["id"].as_str().unwrap().to_string();
+    let (status, _, moved) = send(
+        app.clone(),
+        "POST",
+        &format!("/tlhub/api/series/chapters/{}/move", chapters[0]),
+        Some(&token),
+        Some(json!({ "seriesId": other_id, "keepSettings": true }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(
+        moved["chapter"]["tlRefusalFallbackModels"],
+        json!(["series-alt-b", "series-alt-a"])
+    );
+
+    let _ = sqlx::query("DELETE FROM jobs WHERE image_id = ANY($1)")
+        .bind(&images)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM pages WHERE image_id = ANY($1)")
+        .bind(&images)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM images WHERE id = ANY($1)")
+        .bind(&images)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM chapters WHERE id = ANY($1)")
+        .bind(&chapters)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM series WHERE id = ANY($1::uuid[])")
+        .bind(vec![series_id.clone(), other_id.clone()])
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM users WHERE email = $1")
+        .bind(&email)
+        .execute(&pool)
+        .await;
+}
