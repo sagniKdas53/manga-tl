@@ -974,6 +974,78 @@ describe("QueueManager: Needs review", () => {
     expect(screen.queryByText("Nothing needs review.")).toBeNull();
   });
 
+  it.each([
+    [
+      "an HTTP error",
+      () => Promise.resolve({ ok: false, json: async () => ({}) }),
+    ],
+    ["a network error", () => Promise.reject(new Error("offline"))],
+  ])(
+    "says the review list is unavailable after %s, keeping the last pages",
+    async (_, fail) => {
+      let emit: ((event: { type: string; data: string }) => void) | null = null;
+      (useNotifications as Mock).mockReturnValue({
+        subscribe: vi.fn((cb) => {
+          emit = cb;
+          return () => {};
+        }),
+      });
+      let failing = false;
+      (safeFetch as Mock).mockImplementation(() =>
+        failing
+          ? fail()
+          : Promise.resolve({
+              ok: true,
+              json: async () => ({
+                isPaused: false,
+                jobs: [],
+                reviewPages: [reviewPage()],
+              }),
+            }),
+      );
+      render(<Wrapper />);
+      fireEvent.click(screen.getByTitle("Queue Manager"));
+      await waitFor(() =>
+        expect(screen.getByText(/3 regions to review/)).toBeVisible(),
+      );
+
+      // A redo finishing asks for the list again, and that request fails.
+      failing = true;
+      act(() => {
+        emit!({
+          type: "job_update",
+          data: JSON.stringify({
+            id: "j9",
+            type: "region-redo-tl",
+            imageId: "img-9",
+            status: "COMPLETED",
+          }),
+        });
+      });
+      await waitFor(
+        () =>
+          expect(
+            screen.getByText(/could not be loaded; showing the last one/),
+          ).toBeVisible(),
+        { timeout: 4000 },
+      );
+      expect(screen.getByText(/3 regions to review/)).toBeVisible();
+    },
+  );
+
+  it("says the review list is unavailable when the first load fails", async () => {
+    (safeFetch as Mock).mockRejectedValue(new Error("offline"));
+    render(<Wrapper />);
+    fireEvent.click(screen.getByTitle("Queue Manager"));
+    await waitFor(() =>
+      expect(
+        screen.getByText(/The review list could not be loaded\./),
+      ).toBeVisible(),
+    );
+    expect(screen.queryByText("Nothing needs review.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+  });
+
   it("keeps review rows through a queue clear, and refetches after review work settles", async () => {
     let emit: ((event: { type: string; data: string }) => void) | null = null;
     (useNotifications as Mock).mockReturnValue({
