@@ -3062,3 +3062,85 @@ async fn a_parked_job_defers_without_spending_an_attempt_and_finishes_once() {
         .await;
     cleanup_series(&pool, series_id).await;
 }
+
+/// A first translation run where every region declines leaves the regions flagged, so the job
+/// ends as NEEDS_REVIEW and the page is listed for review, instead of a quiet COMPLETED.
+#[tokio::test]
+async fn an_all_declined_first_translation_needs_review() {
+    let Some((app, pool, redis, state)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL/REDIS_TEST_ADDR not set");
+        return;
+    };
+    let _guard = QUEUE_GUARD.lock().await;
+    let (series_id, _chapter_id, page_id, image_id) = seed_pipeline(&pool).await;
+    let region_ids = [Uuid::new_v4(), Uuid::new_v4()];
+    for (region_id, x) in region_ids.iter().zip([2, 24]) {
+        sqlx::query(
+            "INSERT INTO ocr_regions (id, text, detected_language, bbox_x, bbox_y, bbox_w, bbox_h, page_id) \
+             VALUES ($1, 'あいう', 'ja', $2, 2, 12, 12, $3)",
+        )
+        .bind(region_id)
+        .bind(x)
+        .bind(page_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let job_id = manga_backend::jobs::coordinator::enqueue_job_returning_id(
+        &state,
+        "translation",
+        image_id,
+        Some(page_id),
+        None,
+        "normal",
+        |_| {},
+        None,
+    )
+    .await
+    .expect("job persisted");
+    let _ = pop_for_page(&redis, "queue:translation", page_id).await;
+
+    // Declined with a stated reason: review work, not an exhausted stage.
+    let callback = serde_json::json!({
+        "jobId": job_id,
+        "imageId": image_id.to_string(),
+        "pageId": page_id.to_string(),
+        "translations": region_ids.iter().map(|id| serde_json::json!({
+            "regionId": id.to_string(), "translatedText": null, "translationFailed": true,
+            "failureReason": "refused", "pageId": page_id.to_string()
+        })).collect::<Vec<_>>(),
+    });
+    let (status, _, body) = worker_runs(
+        &app,
+        &pool,
+        "/tlhub/api/internal/jobs/callback/translation",
+        &callback,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let flagged: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM ocr_regions WHERE page_id = $1 AND translation_failed IS TRUE \
+           AND translation_failure_reason = 'refused'",
+    )
+    .bind(page_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        flagged, 2,
+        "every declined region is flagged with its reason"
+    );
+    let stored: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1")
+        .bind(&job_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, "NEEDS_REVIEW");
+
+    let _ = sqlx::query("DELETE FROM jobs WHERE page_id = $1")
+        .bind(page_id)
+        .execute(&pool)
+        .await;
+    cleanup_series(&pool, series_id).await;
+}
