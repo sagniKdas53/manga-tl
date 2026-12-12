@@ -3478,11 +3478,17 @@ pub async fn handle_translation_callback(
             .map(str::trim)
             .filter(|detail| !detail.is_empty())
             .map(|detail| detail.chars().take(500).collect::<String>());
+        // `translation_failed` is raised here too, under the same rule as the per-region loop
+        // (only where there is no earlier translation to fall back on): on an all-failed page
+        // that loop never runs, and without the flag the page would not count as needing review.
         if let Err(err) = sqlx::query(
             "UPDATE ocr_regions SET \
                translation_failure_reason = CASE WHEN $2 THEN NULL ELSE $3 END, \
                translation_refusal_detail = CASE WHEN $2 THEN NULL \
-                                            ELSE COALESCE($4, translation_refusal_detail) END \
+                                            ELSE COALESCE($4, translation_refusal_detail) END, \
+               translation_failed = CASE WHEN $2 THEN translation_failed \
+                                         WHEN translated_text IS NULL OR translated_text = '' THEN TRUE \
+                                         ELSE translation_failed END \
              WHERE id = $1",
         )
         .bind(region_id)
