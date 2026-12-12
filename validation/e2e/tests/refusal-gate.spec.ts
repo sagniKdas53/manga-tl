@@ -139,6 +139,17 @@ async function signIn(page: Page) {
 }
 
 /** Wait until the page's pipeline has gone quiet: no pending or running job for its image. */
+interface ListedPage {
+  id: string;
+  imageId: string;
+  renderStatus: string;
+}
+
+async function chapterPages(chapterId: string): Promise<ListedPage[]> {
+  const listed = await app.get<{ content?: ListedPage[] } | ListedPage[]>(`chapters/${chapterId}/pages`);
+  return Array.isArray(listed) ? listed : (listed.content ?? []);
+}
+
 test.afterAll(async () => {
   await api?.dispose();
 });
@@ -202,10 +213,7 @@ for (const refusalFields of [true, false]) {
       await expect
         .poll(
           async () => {
-            const listed = await app.get<{ content?: { id: string; imageId: string }[] } | { id: string; imageId: string }[]>(
-              `chapters/${chapter.id}/pages`,
-            );
-            const pages = Array.isArray(listed) ? listed : (listed.content ?? []);
+            const pages = await chapterPages(chapter.id);
             if (pages[0]) ({ id: pageId, imageId } = pages[0]);
             return pages.length;
           },
@@ -251,7 +259,10 @@ for (const refusalFields of [true, false]) {
       }
 
       // The final render.
-      await expect.poll(async () => (await app.page(pageId)).renderStatus, { timeout: 120_000 }).toMatch(/done|complete|rendered|ok/i);
+      // The chapter's page list carries the render state ("ready" once the artifact exists).
+      await expect
+        .poll(async () => (await chapterPages(chapter.id))[0]?.renderStatus, { timeout: 120_000 })
+        .toBe("ready");
       const rendered = await request.get(`api/pages/${pageId}/rendered`, {
         headers: { Authorization: `Bearer ${session.token}` },
       });

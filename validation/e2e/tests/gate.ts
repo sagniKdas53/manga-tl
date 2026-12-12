@@ -102,7 +102,7 @@ export class App {
   }
 
   async page(pageId: string) {
-    return this.get<{ ocrRegions?: Region[]; renderStatus?: string } & Record<string, unknown>>(
+    return this.get<{ ocrRegions?: Region[] } & Record<string, unknown>>(
       `pages/${pageId}`,
     );
   }
