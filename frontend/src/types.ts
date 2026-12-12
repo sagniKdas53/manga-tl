@@ -337,6 +337,13 @@ export interface SystemSettingsDto {
   disableLocalLlm?: boolean;
   qaMode?: string;
   useFallbackModels?: boolean;
+  /**
+   * Refusal plan §4: the ordered models to try when a model declines a region, for `tlProvider`.
+   * Exact catalog IDs; an empty array is a saved "none" and is not refilled from the environment.
+   */
+  tlRefusalFallbackModels?: string[];
+  /** Vision QA alternates, in order, for `qaProvider`. Same rules. */
+  qaVlmFallbackModels?: string[];
 
   activeProviders?: string[];
   activeOcrProviders?: string[];

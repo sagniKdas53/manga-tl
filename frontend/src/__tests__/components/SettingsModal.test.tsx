@@ -159,7 +159,8 @@ describe("SettingsModal", () => {
 
     expect(screen.getByText("System Settings")).toBeInTheDocument();
     // 16 comboboxes: Global OCR Provider, Global OCR Model, Angle Tilted Text, Global TL Provider, Global TL Model, Ask Models to Flag Refusals, Global QA Provider, QA Mode, Global QA LLM Model, Global QA VLM Model, Vision QA Shows, Region That Can't Be Cropped, Cleanup Mode, Erase Text Outlines, OpenRouter Routing Strategy, Use Fallback Models
-    expect(screen.getAllByRole("combobox")).toHaveLength(16);
+    // Two of them add a model to the refusal and vision-QA alternate lists.
+    expect(screen.getAllByRole("combobox")).toHaveLength(18);
   });
 
   it(
@@ -239,9 +240,10 @@ describe("SettingsModal", () => {
 
     const selects = screen.getAllByRole("combobox");
     // 0=OCR Provider, 1=OCR Model, 2=Angle Tilted Text, 3=TL Provider, 4=TL Model,
-    // 5=Ask Models to Flag Refusals, 6=QA Provider, 7=QA Mode, 8=QA LLM Model, 9=QA VLM Model,
-    // 10=Vision QA Shows, 11=Region That Can't Be Cropped, then Cleanup, Erase Text Outlines,
-    // Routing Strategy and Use Fallback Models
+    // 5=Add a refusal alternate, 6=Ask Models to Flag Refusals, 7=QA Provider, 8=QA Mode,
+    // 9=QA LLM Model, 10=QA VLM Model, 11=Add a vision alternate, 12=Vision QA Shows,
+    // 13=Region That Can't Be Cropped, then Cleanup, Erase Text Outlines, Routing Strategy and
+    // Use Fallback Models. Captured once, so the indexes hold after a list editor locks.
     const change = (idx: number, option: string) => {
       fireEvent.mouseDown(selects[idx]);
       fireEvent.click(
@@ -257,9 +259,9 @@ describe("SettingsModal", () => {
     // OCR Model is disabled when provider is local — skip and change TL/QA instead
     change(3, "openai");
     change(4, "meta-llama/llama-3-8b-instruct:free");
-    change(6, "gemini");
-    change(8, "deepseek/deepseek-v4-flash");
-    change(9, "qwen/qwen3-vl-8b-instruct");
+    change(7, "gemini");
+    change(9, "deepseek/deepseek-v4-flash");
+    change(10, "qwen/qwen3-vl-8b-instruct");
 
     const saveButton = screen.getByRole("button", { name: /save settings/i });
     fireEvent.click(saveButton);
@@ -496,5 +498,109 @@ describe("SettingsModal", () => {
     expect(body.refusalFields).toBe(true);
     expect(body.qaVisionCrops).toBe(true);
     expect(body.qaSkipUncroppable).toBe(false);
+  });
+
+  describe("the alternate model lists", () => {
+    const open = async (over: Record<string, unknown>) => {
+      (safeFetch as Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          ...mockSettings,
+          tlProvider: "openrouter",
+          tlModel: "gemini-1.5-pro",
+          ...over,
+        }),
+      });
+      render(
+        <SettingsModal
+          isOpen={true}
+          onClose={mockOnClose}
+          token="mock-token"
+        />,
+      );
+      await waitFor(() => {
+        expect(screen.queryByText("Loading settings...")).toBeNull();
+      });
+    };
+    const savedBody = async () => {
+      fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
+      await waitFor(() => expect(mockOnClose).toHaveBeenCalled());
+      const put = (safeFetch as Mock).mock.calls.find(
+        ([url, init]) => url === "/api/settings" && init?.method === "PUT",
+      );
+      return JSON.parse(put![1].body);
+    };
+
+    it("keeps the order it is given and saves the new one", async () => {
+      await open({
+        tlRefusalFallbackModels: [
+          "meta-llama/llama-3-8b-instruct:free",
+          "gemini-1.5-pro",
+        ],
+      });
+      const list = screen.getByRole("list", {
+        name: "Models to try when a model refuses",
+      });
+      expect(list.textContent).toMatch(/llama.*gemini/);
+      // The primary listed is marked, not hidden.
+      expect(list.textContent).toContain("the primary itself, skipped");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Move gemini-1.5-pro up" }),
+      );
+      const body = await savedBody();
+      expect(body.tlRefusalFallbackModels).toEqual([
+        "gemini-1.5-pro",
+        "meta-llama/llama-3-8b-instruct:free",
+      ]);
+    });
+
+    it("sends a saved empty list as an empty array", async () => {
+      await open({
+        tlRefusalFallbackModels: ["meta-llama/llama-3-8b-instruct:free"],
+        qaVlmFallbackModels: [],
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Remove meta-llama/llama-3-8b-instruct:free",
+        }),
+      );
+      const body = await savedBody();
+      expect(body.tlRefusalFallbackModels).toEqual([]);
+      expect(body.qaVlmFallbackModels).toEqual([]);
+    });
+
+    it("adds only catalog models, shown with their price", async () => {
+      await open({ tlRefusalFallbackModels: [] });
+      const add = screen.getAllByRole("combobox", { name: "Add a model" })[0];
+      fireEvent.mouseDown(add);
+      const options = screen.getAllByRole("option").map((o) => o.textContent);
+      expect(options).toHaveLength(2);
+      expect(options.every((o) => o?.includes(" · "))).toBe(true);
+      fireEvent.click(screen.getAllByRole("option")[1]);
+      const body = await savedBody();
+      expect(body.tlRefusalFallbackModels).toEqual([
+        "meta-llama/llama-3-8b-instruct:free",
+      ]);
+    });
+
+    it("keeps a saved model the catalog no longer lists, and says so", async () => {
+      await open({ tlRefusalFallbackModels: ["retired/model"] });
+      expect(
+        screen.getByText(/retired\/model \(not in the catalog now\)/),
+      ).toBeInTheDocument();
+    });
+
+    it("waits for a provider change to be saved before editing its list", async () => {
+      await open({ tlRefusalFallbackModels: ["gemini-1.5-pro"] });
+      // The provider Select carries no label association; it is the fourth combobox.
+      fireEvent.mouseDown(screen.getAllByRole("combobox")[3]);
+      fireEvent.click(screen.getByRole("option", { name: "openai" }));
+      expect(
+        screen.getByText(/Save the provider change first/),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Remove gemini-1.5-pro" }),
+      ).toBeDisabled();
+    });
   });
 });

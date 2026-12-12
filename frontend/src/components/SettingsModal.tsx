@@ -26,6 +26,7 @@ import CustomModelDialog, {
   type CustomModelRequest,
 } from "./CustomModelDialog";
 import { renderModelOptions } from "./modelOptions";
+import OrderedModelList from "./OrderedModelList";
 import { useToast } from "./ToastContext";
 
 export interface SettingsModalProps {
@@ -110,6 +111,12 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     providers,
   );
 
+  // The providers the saved lists belong to. A list is per provider, and a save that switches the
+  // provider ignores a list carried with it, so the list editors wait for that save.
+  const [savedProviders, setSavedProviders] = useState<{
+    tl?: string;
+    qa?: string;
+  }>({});
   const [providerWaitExpired, setProviderWaitExpired] = useState(false);
   const refetchAttemptsRef = useRef(0);
   const refetchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -146,6 +153,10 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
         .then((res) => (res.ok ? res.json() : null))
         .then((data: SystemSettingsDto | null) => {
           if (data) {
+            setSavedProviders((prev) => ({
+              tl: data.tlProvider ?? prev.tl,
+              qa: data.qaProvider ?? prev.qa,
+            }));
             setSettings((prev) =>
               prev
                 ? {
@@ -176,6 +187,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       })
       .then((data) => {
         setSettings(data);
+        setSavedProviders({ tl: data?.tlProvider, qa: data?.qaProvider });
         setProviderWaitExpired(false);
         setLoading(false);
         if (isAnyProviderUnavailable(data)) scheduleRefetch();
@@ -212,6 +224,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       if (!res.ok) throw new Error("Failed to save settings");
       const updated = await res.json();
       setSettings(updated);
+      setSavedProviders({ tl: updated?.tlProvider, qa: updated?.qaProvider });
       showToast("Settings saved successfully", "success");
       onClose();
     } catch (err) {
@@ -646,6 +659,29 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
             </Grid>
 
             <Grid size={12}>
+              <OrderedModelList
+                id="tl-refusal-fallback-models"
+                label="Models to try when a model refuses"
+                helperText="When a model declines a line, the first model here that differs from it is asked once with the page's context, then without. Order is preference."
+                emptyText="None. A declined line is retried once on the same model without context."
+                value={settings.tlRefusalFallbackModels ?? []}
+                options={
+                  settings.providerModelsMap?.[settings.tlProvider]?.tl ?? []
+                }
+                primary={settings.tlModel}
+                disabledReason={
+                  savedProviders.tl !== undefined &&
+                  settings.tlProvider !== savedProviders.tl
+                    ? "This list belongs to the saved provider. Save the provider change first, then choose its models."
+                    : null
+                }
+                onChange={(next) =>
+                  handleChange("tlRefusalFallbackModels", next)
+                }
+              />
+            </Grid>
+
+            <Grid size={12}>
               <FormControl
                 fullWidth
                 size="small"
@@ -832,6 +868,27 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </Select>
               </FormControl>
+            </Grid>
+
+            <Grid size={12}>
+              <OrderedModelList
+                id="qa-vlm-fallback-models"
+                label="Vision QA models to try next"
+                helperText="When the vision QA model gives no usable verdict for some regions, the next model here is asked about those regions only. Order is preference."
+                emptyText="None. Regions the vision model leaves unjudged stay unchecked."
+                value={settings.qaVlmFallbackModels ?? []}
+                options={
+                  settings.providerModelsMap?.[settings.qaProvider]?.qaVLM ?? []
+                }
+                primary={settings.qaVlmModel}
+                disabledReason={
+                  savedProviders.qa !== undefined &&
+                  settings.qaProvider !== savedProviders.qa
+                    ? "This list belongs to the saved provider. Save the provider change first, then choose its models."
+                    : null
+                }
+                onChange={(next) => handleChange("qaVlmFallbackModels", next)}
+              />
             </Grid>
 
             <Grid size={{ xs: 12, sm: 6 }}>

@@ -59,6 +59,7 @@ import {
 } from "../utils/redoOutcome";
 import type { PendingRedo, RedoOptions } from "../utils/retryAvailability";
 import { waitForRedoJob, type RedoWaitResult } from "../utils/redoWait";
+import { announceReviewChange } from "../utils/reviewEvents";
 import {
   DEFAULT_TEXT_BOX_GEOMETRY,
   type TextBoxGeometry,
@@ -1283,7 +1284,15 @@ export const Reader: React.FC<ReaderProps> = ({
     regionIds,
     reviewable,
   });
-  const markRegionSettled = reviewTally.markActedOn;
+  const markActedOn = reviewTally.markActedOn;
+  // Settling a region here also tells the Queue's "Needs review" bucket to look again.
+  const markRegionSettled = useCallback(
+    (regionId: string) => {
+      markActedOn(regionId);
+      announceReviewChange();
+    },
+    [markActedOn],
+  );
 
   const selectRegionForReview = useCallback(
     (r: OcrRegion) => {
@@ -4275,6 +4284,7 @@ export const Reader: React.FC<ReaderProps> = ({
       console.error("Error refreshing after redo:", refreshErr);
     }
     release();
+    announceReviewChange();
     if (result.outcome === "timeout") {
       showInfo(
         "Redo Still Running",

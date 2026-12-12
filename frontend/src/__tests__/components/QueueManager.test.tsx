@@ -894,3 +894,132 @@ describe("QueueManager", () => {
     ).toHaveTextContent(longError);
   });
 });
+
+describe("QueueManager: Needs review", () => {
+  const reviewPage = (over: Record<string, unknown> = {}) => ({
+    pageId: "page-1",
+    pageNumber: 5,
+    chapterId: "ch-1",
+    chapterNumber: 2,
+    chapterTitle: null,
+    seriesId: "s-1",
+    seriesTitle: "A Series",
+    openRegions: 3,
+    ...over,
+  });
+
+  const Wrapper = ({ onOpenPage }: { onOpenPage?: (p: string) => void }) => {
+    const [open, setOpen] = React.useState(false);
+    return (
+      <QueueManager
+        token="t"
+        forceOpen={open}
+        onRequestOpen={() => setOpen(true)}
+        onClose={() => setOpen(false)}
+        onOpenPage={onOpenPage}
+      />
+    );
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (useColorMode as Mock).mockReturnValue({ mode: "dark" });
+    (useNotifications as Mock).mockReturnValue({
+      subscribe: vi.fn(() => () => {}),
+    });
+  });
+
+  it("lists pages with open regions, by page, and opens them in the Reader", async () => {
+    (safeFetch as Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        isPaused: false,
+        jobs: [],
+        // Two pages sharing an image are two rows.
+        reviewPages: [
+          reviewPage(),
+          reviewPage({ pageId: "page-2", pageNumber: 9, openRegions: 1 }),
+        ],
+      }),
+    });
+    const onOpenPage = vi.fn();
+    render(<Wrapper onOpenPage={onOpenPage} />);
+    fireEvent.click(screen.getByTitle("Queue Manager"));
+    await waitFor(() =>
+      expect(screen.getByText(/Page 5 · 3 regions to review/)).toBeVisible(),
+    );
+    expect(screen.getByText(/Page 9 · 1 region to review/)).toBeVisible();
+    expect(
+      screen.getByRole("tab", { name: "Needs review 2" }),
+    ).toBeInTheDocument();
+    // A review row is not a job: no Retry, Pause or Delete on it.
+    const section = screen.getByRole("region", { name: "Needs review" });
+    expect(section.querySelectorAll("button")).toHaveLength(2);
+    fireEvent.click(screen.getAllByText("Open in Reader")[0]);
+    expect(onOpenPage).toHaveBeenCalledWith("/chapters/ch-1/reader/5");
+  });
+
+  it("tells a failed load apart from nothing to review", async () => {
+    (safeFetch as Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ isPaused: false, jobs: [], reviewPages: null }),
+    });
+    render(<Wrapper />);
+    fireEvent.click(screen.getByTitle("Queue Manager"));
+    await waitFor(() =>
+      expect(
+        screen.getByText(/The review list could not be loaded/),
+      ).toBeVisible(),
+    );
+    expect(screen.queryByText("Nothing needs review.")).toBeNull();
+  });
+
+  it("keeps review rows through a queue clear, and refetches after review work settles", async () => {
+    let emit: ((event: { type: string; data: string }) => void) | null = null;
+    (useNotifications as Mock).mockReturnValue({
+      subscribe: vi.fn((cb) => {
+        emit = cb;
+        return () => {};
+      }),
+    });
+    const fetches: string[] = [];
+    let pages = [reviewPage()];
+    (safeFetch as Mock).mockImplementation((url: string) => {
+      fetches.push(url);
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ isPaused: false, jobs: [], reviewPages: pages }),
+      });
+    });
+    render(<Wrapper />);
+    fireEvent.click(screen.getByTitle("Queue Manager"));
+    await waitFor(() =>
+      expect(screen.getByText(/3 regions to review/)).toBeVisible(),
+    );
+
+    act(() => {
+      emit!({ type: "queue_cleared", data: JSON.stringify({ force: true }) });
+    });
+    expect(screen.getByText(/3 regions to review/)).toBeVisible();
+
+    // The last issue is settled in the Reader; the redo's job finishing brings the refetch.
+    pages = [];
+    const before = fetches.length;
+    act(() => {
+      emit!({
+        type: "job_update",
+        data: JSON.stringify({
+          id: "j9",
+          type: "region-redo-tl",
+          imageId: "img-9",
+          status: "COMPLETED",
+        }),
+      });
+    });
+    await waitFor(
+      () => expect(screen.queryByText(/regions to review/)).toBeNull(),
+      { timeout: 4000 },
+    );
+    expect(fetches.length).toBe(before + 1);
+  });
+});

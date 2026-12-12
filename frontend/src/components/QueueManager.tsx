@@ -1,4 +1,10 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, {
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+} from "react";
 import Badge from "@mui/material/Badge";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -18,6 +24,8 @@ import CloseIcon from "@mui/icons-material/Close";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import MoreVertIcon from "@mui/icons-material/MoreVert";
 import { safeFetch } from "../utils";
+import { ReviewPagesSection } from "./QueueReview";
+import { REVIEW_PAGES_CHANGED } from "../utils/reviewEvents";
 import { useNotifications } from "./useNotifications";
 import { useToast } from "./ToastContext";
 import ConfirmModal from "./ConfirmModal";
@@ -180,7 +188,41 @@ interface QueueManagerProps {
   forceOpen: boolean;
   onRequestOpen: () => void;
   onClose: () => void;
+  /** Open a Reader path (the drawer's "Open in Reader"); the caller closes the drawer. */
+  onOpenPage?: (path: string) => void;
 }
+
+/**
+ * A page with unresolved review work (refusal plan §7): from current region state, not from a job,
+ * so a page whose job finished long ago still shows. Locations and counts only.
+ */
+export interface ReviewPage {
+  pageId: string;
+  pageNumber: number;
+  chapterId: string;
+  chapterNumber?: number | null;
+  chapterTitle?: string | null;
+  seriesId: string;
+  seriesTitle?: string | null;
+  openRegions: number;
+}
+
+/**
+ * The stages whose end can open or settle review work: translation failures, QA verdicts and
+ * cleanup findings. An OCR or render finishing changes no review row, so it costs no refetch.
+ */
+const REVIEW_AFFECTING_TYPES = new Set([
+  "translation",
+  "qa",
+  "qa-re-ocr",
+  "cleanup",
+  "manual-cleanup",
+  "region-redo-tl",
+  "region-redo-ocr",
+]);
+
+/** Coalesce bursts of job updates and review edits into one refetch. */
+const REVIEW_REFRESH_DELAY_MS = 1500;
 
 const parsedPayloadCache = new Map<string, ParsedPayload>();
 const MAX_PARSED_PAYLOAD_CACHE = 500;
@@ -190,8 +232,16 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
   forceOpen,
   onRequestOpen,
   onClose,
+  onOpenPage,
 }) => {
   const [jobs, setJobs] = useState<Job[]>([]);
+  // Keyed by page ID, apart from the jobs: a success notification, the completion grace or a queue
+  // clear drops jobs but never review work. `failed` keeps the last pages and says the list could
+  // not be refreshed, rather than showing "nothing to review".
+  const [review, setReview] = useState<{
+    pages: ReviewPage[];
+    failed: boolean;
+  }>({ pages: [], failed: false });
   const [isPaused, setIsPaused] = useState(false);
   const [collapsedChapters, setCollapsedChapters] = useState<Set<string>>(
     new Set(),
@@ -317,6 +367,11 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
       if (res.ok) {
         const data = await res.json();
         setIsPaused(data.isPaused);
+        setReview((prev) =>
+          Array.isArray(data.reviewPages)
+            ? { pages: data.reviewPages as ReviewPage[], failed: false }
+            : { pages: prev.pages, failed: data.reviewPages === null },
+        );
 
         setJobs((prevJobs) => {
           const pipelinesMap = new Map<string, Job>();
@@ -377,6 +432,34 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
     return () => clearTimeout(timeout);
   }, [token, fetchJobs]);
 
+  // Review rows are refreshed when the drawer opens, and after work that can change them (a job
+  // settling, a review edit in the Reader), coalesced: never on every heartbeat.
+  const reviewRefreshRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleReviewRefresh = useCallback(() => {
+    if (reviewRefreshRef.current) clearTimeout(reviewRefreshRef.current);
+    reviewRefreshRef.current = setTimeout(() => {
+      reviewRefreshRef.current = null;
+      void fetchJobs();
+    }, REVIEW_REFRESH_DELAY_MS);
+  }, [fetchJobs]);
+  useEffect(
+    () => () => {
+      if (reviewRefreshRef.current) clearTimeout(reviewRefreshRef.current);
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!token || !forceOpen) return;
+    const timeout = setTimeout(() => fetchJobs(), 0);
+    return () => clearTimeout(timeout);
+  }, [token, forceOpen, fetchJobs]);
+  useEffect(() => {
+    if (!token) return;
+    window.addEventListener(REVIEW_PAGES_CHANGED, scheduleReviewRefresh);
+    return () =>
+      window.removeEventListener(REVIEW_PAGES_CHANGED, scheduleReviewRefresh);
+  }, [token, scheduleReviewRefresh]);
+
   // Finished jobs age out of the drawer on a timer, not on a fetch.
   //
   // The grace rule above used to live *only* inside `fetchJobs`, so removing AUDIT-F5's 30s
@@ -401,6 +484,13 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
       if (event.type === "job_update") {
         try {
           const data = JSON.parse(event.data);
+          if (
+            REVIEW_AFFECTING_TYPES.has(data.type) &&
+            (data.status === "COMPLETED" ||
+              data.status === "FAILED" ||
+              data.status === "NEEDS_REVIEW")
+          )
+            scheduleReviewRefresh();
           setJobs((prev) => {
             const imageId = data.imageId;
             if (!imageId) return prev;
@@ -478,7 +568,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
         }
       }
     });
-  }, [token, subscribe, sortJobs]);
+  }, [token, subscribe, sortJobs, scheduleReviewRefresh]);
 
   const handleClearQueue = () => {
     setConfirmModal({
@@ -651,7 +741,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
     job.status === "COMPLETED" ? nextPipelineStage(job.type) : null;
 
   type Bucket = "running" | "waiting" | "failed" | "done";
-  type Filter = "all" | "running" | "waiting" | "failed";
+  type Filter = "all" | "running" | "waiting" | "failed" | "review";
   const [filter, setFilter] = useState<Filter>("all");
   const [menuAnchor, setMenuAnchor] = useState<null | HTMLElement>(null);
   // The one row whose error is shown whole in a popover, opened by a tap or a key rather than
@@ -729,6 +819,8 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
 
   const matchesFilter = (job: Job) =>
     filter === "all" ? true : bucketOf(job) === filter;
+  const showReview = filter === "all" || filter === "review";
+  const showJobs = filter !== "review";
 
   const jobGroups = useMemo(() => {
     const result: {
@@ -764,6 +856,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
     { key: "running", label: "Running", count: counts.running },
     { key: "waiting", label: "Waiting", count: counts.waiting },
     { key: "failed", label: "Failed", count: counts.failed },
+    { key: "review", label: "Needs review", count: review.pages.length },
   ];
 
   return (
@@ -776,9 +869,9 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
         title="Queue Manager"
       >
         <Badge
-          badgeContent={jobs.length}
+          badgeContent={jobs.length + review.pages.length}
           color="primary"
-          invisible={jobs.length === 0}
+          invisible={jobs.length + review.pages.length === 0}
         >
           <ChecklistIcon />
         </Badge>
@@ -960,7 +1053,16 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
           </Box>
 
           <Box sx={{ flex: 1, overflowY: "auto" }}>
-            {jobs.length === 0 ? (
+            {showReview && (
+              <ReviewPagesSection
+                pages={review.pages}
+                failed={review.failed}
+                onOpenPage={onOpenPage}
+                onRetry={() => void fetchJobs()}
+                hideWhenEmpty={filter === "all"}
+              />
+            )}
+            {!showJobs ? null : jobs.length === 0 ? (
               <Box sx={{ px: 3, py: 6, textAlign: "center" }}>
                 <Typography sx={{ fontWeight: 600 }}>
                   Nothing in the queue
