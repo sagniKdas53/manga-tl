@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { OcrRegion } from "../../types";
-import { redoJobSettled, redoOutcomeNotice } from "../../utils/redoOutcome";
+import {
+  redoJobSettled,
+  redoOutcomeNotice,
+  redoReceiptSettled,
+} from "../../utils/redoOutcome";
 
 const region = (over: Partial<OcrRegion> = {}): OcrRegion =>
   ({
@@ -154,5 +158,49 @@ describe("redoJobSettled", () => {
         redoJobSettled(update({ payload }), "r1", "translation", "img1"),
       ).toBeNull();
     }
+  });
+});
+
+describe("redoReceiptSettled", () => {
+  it("matches the redo's own job ID and nothing else", () => {
+    expect(redoReceiptSettled({ id: "j1", status: "COMPLETED" }, "j1")).toBe(
+      "COMPLETED",
+    );
+    // A same-kind redo of the same region, from another tab, is another job.
+    expect(
+      redoReceiptSettled({ id: "j2", status: "COMPLETED" }, "j1"),
+    ).toBeNull();
+  });
+
+  it("waits through non-terminal statuses", () => {
+    expect(
+      redoReceiptSettled({ id: "j1", status: "PENDING" }, "j1"),
+    ).toBeNull();
+    expect(
+      redoReceiptSettled({ id: "j1", status: "RUNNING" }, "j1"),
+    ).toBeNull();
+    expect(redoReceiptSettled({ id: "j1", status: "FAILED" }, "j1")).toBe(
+      "FAILED",
+    );
+  });
+});
+
+describe("the notices for a redo that could not ask anyone", () => {
+  it("names a provider block", () => {
+    const notice = redoOutcomeNotice(
+      region({ translationFailureReason: "provider_blocked" }),
+      "translation",
+    );
+    expect(notice?.title).toBe("The provider blocked this request");
+    expect(notice?.message).toContain("The previous translation is kept.");
+  });
+
+  it("says nothing was sent when no other model was eligible", () => {
+    const notice = redoOutcomeNotice(
+      region({ translationFailureReason: "no_alternate" }),
+      "translation",
+    );
+    expect(notice?.title).toBe("No other model to try");
+    expect(notice?.message).toContain("Nothing was sent.");
   });
 });

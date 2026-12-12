@@ -1286,6 +1286,7 @@ export interface components {
             qaVlmModel?: string;
             resolvedOcr?: components["schemas"]["ResolvedModelSlot"];
             resolvedQa?: components["schemas"]["ResolvedQaSlot"];
+            resolvedTlRefusalFallbackModels?: string[];
             resolvedTranslation?: components["schemas"]["ResolvedModelSlot"];
             resolvedUseFallbackModels?: boolean;
             routingStrategy?: string;

@@ -9,13 +9,22 @@ export type IssueAction =
   | "accept"
   | "delete"
   | "redo-translation"
+  | "try-another-model"
   | "redo-ocr"
   | "edit"
   | "edit-source"
   | "fit";
 
 export type IssueKind =
-  "cleanup" | "qa" | "failed" | "untranslated" | "overflow" | "overlap";
+  | "cleanup"
+  | "qa"
+  | "declined"
+  | "blocked"
+  | "unreadable"
+  | "failed"
+  | "untranslated"
+  | "overflow"
+  | "overlap";
 
 export interface RegionIssue {
   region: OcrRegion;
@@ -30,6 +39,11 @@ export interface RegionIssue {
   details: string | null;
   /** A suggestion that is not an action here, e.g. merging a fragment. */
   hint: string | null;
+  /**
+   * For a declined region: the model's own stated reason, shown quoted as the model's claim and
+   * never as a translation. Empty when the model gave none. Undefined for every other kind.
+   */
+  statedReason?: string;
   actions: IssueAction[];
 }
 
@@ -39,6 +53,7 @@ export const ISSUE_ACTION_LABELS: Record<IssueAction, string> = {
   accept: "Keep translation",
   delete: "Delete region",
   "redo-translation": "Redo translation",
+  "try-another-model": "Try another model",
   "redo-ocr": "Redo OCR",
   edit: "Type translation",
   "edit-source": "Type source text",
@@ -57,6 +72,41 @@ const NO_TEXT_ACTIONS: IssueAction[] = [
   "edit",
   "redo-ocr",
   "edit-source",
+  "reject",
+  "delete",
+];
+
+// Refusal plan §7: on a declined region the two retries sit beside the explanation, with the
+// manual fixes still there for a region that has no translation element. Delete stays last, as
+// the one destructive action and not another way to dismiss the warning.
+const DECLINED_ACTIONS: IssueAction[] = [
+  "redo-translation",
+  "try-another-model",
+  "edit",
+  "edit-source",
+  "redo-ocr",
+  "reject",
+  "delete",
+];
+
+// A block stops the request on that provider, so typing the translation leads. The retries stay
+// listed; "Try another model" is shown disabled with the reason (utils/retryAvailability.ts).
+const BLOCKED_ACTIONS: IssueAction[] = [
+  "edit",
+  "redo-translation",
+  "try-another-model",
+  "edit-source",
+  "redo-ocr",
+  "reject",
+  "delete",
+];
+
+// Another model will usually not read what this one could not: fix the source first.
+const UNREADABLE_ACTIONS: IssueAction[] = [
+  "redo-ocr",
+  "edit-source",
+  "edit",
+  "redo-translation",
   "reject",
   "delete",
 ];
@@ -117,29 +167,52 @@ export function regionIssue(
     // the app being broken.
     const reason = region.translationFailureReason;
     if (reason === "refused") {
-      const claim = (region.translationRefusalDetail || "").trim();
       return {
         ...base,
-        kind: "failed",
-        title: "The model declined this region",
+        kind: "declined",
+        title: "Model declined this region",
         explanation:
           "A model refused to translate this region, so the original is left showing. This is " +
-          "the model's own decision, not a fault in the app or the provider — and not a verdict " +
-          "on the artwork: another model often translates the same page without comment. Retry " +
-          "on a fallback model, or translate it yourself." +
-          (claim ? ` The model's last stated reason: “${claim}”` : ""),
-        actions: NO_TEXT_ACTIONS,
+          "the model's own decision, not a fault in the app or the provider, and not a verdict " +
+          "on the artwork: another model often translates the same line without comment. Redo " +
+          "it, try another model, or translate it yourself.",
+        statedReason: (region.translationRefusalDetail || "").trim(),
+        actions: DECLINED_ACTIONS,
+      };
+    }
+    if (reason === "provider_blocked") {
+      return {
+        ...base,
+        kind: "blocked",
+        title: "Provider blocked this request",
+        explanation:
+          "The provider's own filter stopped the request before any model answered, so the " +
+          "original is left showing and nothing else on that provider is asked for it. Type " +
+          "the translation, or keep the original.",
+        actions: BLOCKED_ACTIONS,
       };
     }
     if (reason === "unreadable") {
       return {
         ...base,
-        kind: "failed",
-        title: "The model could not read the source",
+        kind: "unreadable",
+        title: "Source unreadable",
         explanation:
           "The model read the region and reported it could not make out the text, so the " +
           "original is left showing. Another model will usually say the same of the same " +
-          "characters — Redo OCR, or fix the source text by hand.",
+          "characters: Redo OCR, or fix the source text by hand.",
+        actions: UNREADABLE_ACTIONS,
+      };
+    }
+    if (reason === "no_alternate") {
+      return {
+        ...base,
+        kind: "failed",
+        title: "No other model to try",
+        explanation:
+          "Another model was asked for, but none is eligible (Use Fallback Models is off, or no " +
+          "distinct fallback model is configured), so nothing was sent. Redo it on the " +
+          "chapter's model, add a fallback in Settings, or translate it yourself.",
         actions: NO_TEXT_ACTIONS,
       };
     }

@@ -433,6 +433,7 @@ async fn alternate_lists_round_trip_per_provider_and_snapshot_into_jobs() {
     .await
     .unwrap();
     let mut page_ids = Vec::new();
+    let mut chapter_ids = Vec::new();
     for (number, tl_provider) in [(1.0, None), (2.0, Some(OTHER))] {
         let chapter_id = Uuid::new_v4();
         sqlx::query(
@@ -468,6 +469,7 @@ async fn alternate_lists_round_trip_per_provider_and_snapshot_into_jobs() {
         .await
         .unwrap();
         page_ids.push((page_id, image_id));
+        chapter_ids.push(chapter_id);
     }
     let mut payloads = Vec::new();
     for (page_id, image_id) in &page_ids {
@@ -502,6 +504,24 @@ async fn alternate_lists_round_trip_per_provider_and_snapshot_into_jobs() {
     );
     assert_eq!(payloads[1]["tlProvider"], OTHER);
     assert_eq!(payloads[1]["tlRefusalFallbackModels"], json!(["other-alt"]));
+
+    // The inspectors read the same list off the chapter, so "Try another model" is offered
+    // exactly when the redo's job will carry an alternate.
+    for (chapter_id, expected) in chapter_ids
+        .iter()
+        .zip([json!(["tl-alt-b", "tl-alt-a"]), json!(["other-alt"])])
+    {
+        let (status, _, chapter) = send(
+            app.clone(),
+            "GET",
+            &format!("/tlhub/api/series/chapters/{chapter_id}"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{chapter}");
+        assert_eq!(chapter["resolvedTlRefusalFallbackModels"], expected);
+    }
 
     // A Settings edit after the enqueue does not reach the job already queued.
     save_model_list(

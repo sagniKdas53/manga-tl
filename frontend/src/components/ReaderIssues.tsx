@@ -19,6 +19,7 @@ import {
   type IssueKind,
   type RegionIssue,
 } from "../utils/regionIssues";
+import type { AlternateAvailability } from "../utils/retryAvailability";
 
 const numberChipSx = {
   flexShrink: 0,
@@ -49,6 +50,9 @@ const smallTextSx = {
 const KIND_LABELS: Record<IssueKind, string> = {
   cleanup: "No lettering",
   qa: "QA flagged",
+  declined: "Declined",
+  blocked: "Blocked",
+  unreadable: "Unreadable",
   failed: "Failed",
   untranslated: "Not translated",
   overflow: "Doesn't fit",
@@ -325,6 +329,13 @@ export const IssueCard: React.FC<{
   /** "Type source text": correct what OCR read; the region is then translated again. */
   onSaveSourceText: (issue: RegionIssue, text: string) => void;
   onStep: (delta: -1 | 1) => void;
+  /**
+   * Whether "Try another model" can run for this region. Without it the action is offered as
+   * available; the Region Inspector always passes the chapter's decision.
+   */
+  alternate?: AlternateAvailability;
+  /** What is running on this region right now, in words ("Redoing translation…"). */
+  pending?: string | null;
 }> = ({
   issue,
   position,
@@ -334,6 +345,8 @@ export const IssueCard: React.FC<{
   onSaveTranslation,
   onSaveSourceText,
   onStep,
+  alternate,
+  pending = null,
 }) => {
   const [draft, setDraft] = React.useState<{
     field: "translation" | "source";
@@ -341,6 +354,11 @@ export const IssueCard: React.FC<{
   } | null>(null);
   const [showDetails, setShowDetails] = React.useState(false);
   const number = issue.region.bubbleReadingOrder ?? "?";
+  const alternateBlocked =
+    issue.actions.includes("try-another-model") &&
+    alternate !== undefined &&
+    !alternate.available;
+  const alternateReasonId = `issue-${issue.region.id}-alternate-reason`;
 
   return (
     <Box
@@ -405,6 +423,28 @@ export const IssueCard: React.FC<{
       >
         {issue.explanation}
       </Typography>
+      {issue.statedReason !== undefined && (
+        // The model's claim, quoted as plain text: never rendered where a translation goes.
+        <Typography
+          component="p"
+          sx={smallTextSx}
+          data-testid="issue-stated-reason"
+        >
+          {issue.statedReason ? (
+            <>
+              The model's stated reason:{" "}
+              <Box
+                component="q"
+                sx={{ fontStyle: "italic" }}
+              >
+                {issue.statedReason}
+              </Box>
+            </>
+          ) : (
+            "The model gave no reason."
+          )}
+        </Typography>
+      )}
       {issue.hint && (
         <Typography
           component="p"
@@ -494,7 +534,14 @@ export const IssueCard: React.FC<{
                     : "outlined"
               }
               size="small"
-              disabled={busy}
+              disabled={
+                busy || (action === "try-another-model" && alternateBlocked)
+              }
+              aria-describedby={
+                action === "try-another-model" && alternateBlocked
+                  ? alternateReasonId
+                  : undefined
+              }
               onClick={() =>
                 action === "edit"
                   ? setDraft({
@@ -523,6 +570,26 @@ export const IssueCard: React.FC<{
             </Button>
           ))}
         </Box>
+      )}
+      {alternateBlocked && (
+        // Visible text, not a hover title: a disabled button cannot be focused or hovered on touch,
+        // so the reason has to be on the card for keyboard and touch users too.
+        <Typography
+          id={alternateReasonId}
+          component="p"
+          sx={{ ...smallTextSx, fontSize: "11px", color: "var(--text-muted)" }}
+        >
+          Try another model is unavailable: {alternate?.reason}
+        </Typography>
+      )}
+      {pending && (
+        <Typography
+          component="p"
+          role="status"
+          sx={{ ...smallTextSx, fontSize: "11px", color: "var(--text-muted)" }}
+        >
+          {pending} on #{number}…
+        </Typography>
       )}
     </Box>
   );

@@ -49,7 +49,8 @@ describe("a refused region explains itself as the model's decision", () => {
       element(),
       false,
     );
-    expect(issue?.title).toBe("The model declined this region");
+    expect(issue?.title).toBe("Model declined this region");
+    expect(issue?.kind).toBe("declined");
     expect(issue?.explanation).toContain(
       "not a fault in the app or the provider",
     );
@@ -75,8 +76,9 @@ describe("a refused region explains itself as the model's decision", () => {
       element(),
       false,
     );
-    expect(issue?.explanation).toContain("it looked explicit to me");
-    expect(issue?.explanation).toContain("stated reason");
+    // Its own field, rendered quoted as the model's claim: never part of the app's explanation.
+    expect(issue?.statedReason).toBe("it looked explicit to me");
+    expect(issue?.explanation).not.toContain("it looked explicit to me");
   });
 
   it("says nothing about a reason when the model gave none", () => {
@@ -85,7 +87,7 @@ describe("a refused region explains itself as the model's decision", () => {
       element(),
       false,
     );
-    expect(issue?.explanation).not.toContain("stated reason");
+    expect(issue?.statedReason).toBe("");
     expect(issue?.explanation).not.toContain("undefined");
   });
 });
@@ -97,8 +99,12 @@ describe("the other two kinds of nothing say what to do instead", () => {
       element(),
       false,
     );
-    expect(issue?.title).toBe("The model could not read the source");
+    expect(issue?.title).toBe("Source unreadable");
+    expect(issue?.kind).toBe("unreadable");
     expect(issue?.explanation).toContain("Redo OCR");
+    // Leads with the fixes for the source, not with another model.
+    expect(issue?.actions.slice(0, 2)).toEqual(["redo-ocr", "edit-source"]);
+    expect(issue?.actions).not.toContain("try-another-model");
   });
 
   it("tells the user an unavailable provider usually clears", () => {
@@ -148,5 +154,44 @@ describe("the Translation row distinguishes a refusal at a glance", () => {
         element({ visible: true, text: "Something" }),
       ),
     ).toBeNull();
+  });
+});
+
+describe("declined and blocked regions get their own kinds and actions", () => {
+  it("puts both retries beside a decline, with the manual fixes and delete last", () => {
+    const issue = regionIssue(
+      region({ translationFailureReason: "refused" }),
+      undefined,
+      false,
+    );
+    expect(issue?.actions.slice(0, 2)).toEqual([
+      "redo-translation",
+      "try-another-model",
+    ]);
+    for (const action of ["edit", "edit-source", "redo-ocr", "reject"])
+      expect(issue?.actions).toContain(action);
+    expect(issue?.actions.at(-1)).toBe("delete");
+  });
+
+  it("names a provider block as one, and leads with typing the translation", () => {
+    const issue = regionIssue(
+      region({ translationFailureReason: "provider_blocked" }),
+      undefined,
+      false,
+    );
+    expect(issue?.kind).toBe("blocked");
+    expect(issue?.title).toBe("Provider blocked this request");
+    expect(issue?.actions[0]).toBe("edit");
+    expect(issue?.statedReason).toBeUndefined();
+  });
+
+  it("says nothing was sent when no other model could be tried", () => {
+    const issue = regionIssue(
+      region({ translationFailureReason: "no_alternate" }),
+      undefined,
+      false,
+    );
+    expect(issue?.title).toBe("No other model to try");
+    expect(issue?.explanation).toContain("nothing was sent");
   });
 });

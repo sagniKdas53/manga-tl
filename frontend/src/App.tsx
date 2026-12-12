@@ -41,6 +41,7 @@ import { useNotifications } from "./components/useNotifications";
 import { NavBar } from "./components/NavBar";
 import { useColorMode } from "./hooks/useColorMode";
 import { useDependencyLogger } from "./hooks/useDependencyLogger";
+import { useChapterRefresh } from "./hooks/useChapterRefresh";
 import { usePaginatedResource } from "./hooks/usePaginatedResource";
 
 // Lazy-loaded route components
@@ -521,6 +522,12 @@ function AppContent() {
   };
 
   const handleSettingsClose = useCallback(() => setIsSettingsOpen(false), []);
+  // Saved settings can change the open chapter's retry options; refetch it.
+  const handleSettingsSaved = useChapterRefresh(
+    user?.token,
+    chapterId,
+    setSelectedChapter,
+  );
 
   // A renewed token has to reach the components too — they send it as an explicit header, and
   // the copy they were rendered with is the one that is about to stop working.
@@ -796,6 +803,7 @@ function AppContent() {
                     <SettingsModal
                       isOpen={isSettingsOpen}
                       onClose={handleSettingsClose}
+                      onSaved={handleSettingsSaved}
                       token={user?.token}
                     />
                   )}

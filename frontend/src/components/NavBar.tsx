@@ -108,6 +108,10 @@ export const NavBar: React.FC<NavBarProps> = ({
                   forceOpen={activeDrawer === "queue"}
                   onRequestOpen={() => setActiveDrawer("queue")}
                   onClose={() => setActiveDrawer("none")}
+                  onOpenPage={(path) => {
+                    setActiveDrawer("none");
+                    navigate(path);
+                  }}
                 />
               </Suspense>
               <Suspense fallback={null}>

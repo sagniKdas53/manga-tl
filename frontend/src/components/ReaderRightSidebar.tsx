@@ -5,9 +5,6 @@ import Tooltip from "@mui/material/Tooltip";
 import IconButton from "@mui/material/IconButton";
 import Button from "@mui/material/Button";
 import CircularProgress from "@mui/material/CircularProgress";
-import Collapse from "@mui/material/Collapse";
-import ExpandLessIcon from "@mui/icons-material/ExpandLess";
-import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import TextField from "@mui/material/TextField";
 import Select from "@mui/material/Select";
 import MenuItem from "@mui/material/MenuItem";
@@ -74,6 +71,12 @@ import {
   ReviewPanel,
   type MergePreview,
 } from "./ReaderIssues";
+import RegionRetryActions from "./RegionRetryActions";
+import {
+  alternateAvailability,
+  pendingRedoLabel,
+  type PendingRedo,
+} from "../utils/retryAvailability";
 
 // --- AUDIT-F2: static sx literals hoisted to module scope --------------------
 //
@@ -576,6 +579,11 @@ export interface ReaderRightSidebarProps extends Partial<LayerActions> {
   /// The chapter's resolved "Use Fallback Models" setting. The fallback retry variants are
   /// disabled when it is off rather than quietly overriding it -- the switch is the user's.
   useFallbackModels?: boolean;
+  /** The chapter's refusal alternates and resolved primary: who "Try another model" would ask. */
+  refusalModels?: string[];
+  primaryTlModel?: string | null;
+  /** Redos the Reader is waiting on, so each region shows what is running on it. */
+  pendingRedos?: PendingRedo[];
   isRedoingRegionTl: boolean;
   /** The page's review tally from the Reader: every issue seen here, settled or not. */
   reviewRows?: ReviewRow[];
@@ -612,8 +620,6 @@ const ReaderRightSidebar: React.FC<ReaderRightSidebarProps> = (props) => {
   );
   // The tab the user picked; until then Review when the page has issues, else Layers.
   const [pickedTab, setPickedTab] = React.useState<SidebarTab | null>(null);
-  // Collapsed by default: the common case stays two buttons.
-  const [retryOptionsOpen, setRetryOptionsOpen] = React.useState(false);
   // F3: groups start folded, so a page's re-run history takes one row.
   const [openGroups, setOpenGroups] = React.useState<Set<string>>(
     () => new Set(),
@@ -671,6 +677,9 @@ const ReaderRightSidebar: React.FC<ReaderRightSidebarProps> = (props) => {
     isRedoingRegionOcr,
     handleRedoRegion,
     useFallbackModels = true,
+    refusalModels = [],
+    primaryTlModel = null,
+    pendingRedos = [],
     isRedoingRegionTl,
     issues,
     reviewRows = [],
@@ -689,6 +698,24 @@ const ReaderRightSidebar: React.FC<ReaderRightSidebarProps> = (props) => {
     onConfirmMerge,
     isMerging,
   } = props;
+  /** Whether "Try another model" can run for a region: the worker's own decision (§4). */
+  const alternateFor = React.useCallback(
+    (region: OcrRegion | undefined) =>
+      alternateAvailability({
+        region,
+        useFallbackModels,
+        refusalModels,
+        primaryModel: primaryTlModel,
+      }),
+    [useFallbackModels, refusalModels, primaryTlModel],
+  );
+  const pendingOn = React.useCallback(
+    (regionId: string) => {
+      const running = pendingRedos.find((p) => p.regionId === regionId);
+      return running ? pendingRedoLabel(running) : null;
+    },
+    [pendingRedos],
+  );
 
   // Reshape: an outline no longer on the element's box is the user's bent shape. Its corners move
   // freely, and the sidebar offers to put it back on the box.
@@ -1635,142 +1662,42 @@ const ReaderRightSidebar: React.FC<ReaderRightSidebarProps> = (props) => {
                 </Grid>
               )}
 
-              {/* More retry options.
-               *
-               * "Redo TL" above sends the page's context on the pinned model. These three are the
-               * other corners of the same two choices, and they exist to be *measured*: clicking
-               * "bare" on a region a model refused is the cheapest test of whether the breadth of
-               * the prompt is what it is objecting to, and the result is evidence rather than a
-               * guess. Collapsed by default so the common case stays two buttons.
-               *
-               * The labels avoid "Redo translation", which the Review tab already uses for the
-               * whole-page action (regionIssues.ts).
-               */}
-              {selectedItem.regionId && (
-                <Box sx={{ mt: 1 }}>
-                  <Box
-                    sx={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      cursor: "pointer",
-                    }}
-                    onClick={() => setRetryOptionsOpen(!retryOptionsOpen)}
-                  >
-                    <FieldLabel htmlFor="more-retry-options">
-                      More retry options
-                    </FieldLabel>
-                    <IconButton
-                      id="more-retry-options"
-                      aria-label={
-                        retryOptionsOpen
-                          ? "Collapse more retry options"
-                          : "Expand more retry options"
-                      }
-                      aria-expanded={retryOptionsOpen}
-                      size="small"
-                    >
-                      {retryOptionsOpen ? (
-                        <ExpandLessIcon fontSize="small" />
-                      ) : (
-                        <ExpandMoreIcon fontSize="small" />
+              {/* More retry options: the other corners of the two redo switches, shared with the
+               * Region Inspector (RegionRetryActions) so both send the same flags and explain the
+               * same disabled states. Collapsed so the common case stays two buttons. */}
+              {selectedItem.regionId &&
+                (() => {
+                  const actualRegion = ocrRegions.find(
+                    (r) => r.id === selectedItem.regionId,
+                  );
+                  if (!actualRegion) return null;
+                  const pending = pendingOn(actualRegion.id);
+                  return (
+                    <>
+                      <RegionRetryActions
+                        regionId={actualRegion.id}
+                        alternate={alternateFor(actualRegion)}
+                        busy={isRedoingRegionTl}
+                        onRedo={(options) =>
+                          handleRedoRegion(actualRegion, "translation", options)
+                        }
+                      />
+                      {pending && (
+                        <Typography
+                          component="p"
+                          role="status"
+                          sx={{
+                            fontSize: "11px",
+                            color: "var(--text-muted)",
+                            mt: 0.5,
+                          }}
+                        >
+                          {pending}…
+                        </Typography>
                       )}
-                    </IconButton>
-                  </Box>
-                  {/* unmountOnExit: a collapsed Collapse keeps its children mounted, so
-                   * without it these three stay in the DOM as tab stops behind a shut row. */}
-                  <Collapse
-                    in={retryOptionsOpen}
-                    unmountOnExit
-                  >
-                    <Grid
-                      container
-                      spacing={1}
-                      sx={{ mt: 0.5 }}
-                    >
-                      {[
-                        {
-                          key: "bare",
-                          label: "No context",
-                          title:
-                            "Translate this region from its own source text alone — no page " +
-                            "context, no series metadata. Same model.",
-                          options: { bareContext: true },
-                          needsFallback: false,
-                        },
-                        {
-                          key: "fallback",
-                          label: "Fallback model",
-                          title:
-                            "Translate this region with the page's context, starting one rung " +
-                            "down the model ladder.",
-                          options: { startAtFallback: true },
-                          needsFallback: true,
-                        },
-                        {
-                          key: "bare-fallback",
-                          label: "No context + fallback",
-                          title:
-                            "Translate this region from its own source text alone, one rung down " +
-                            "the model ladder.",
-                          options: { bareContext: true, startAtFallback: true },
-                          needsFallback: true,
-                        },
-                      ].map((variant) => {
-                        const blocked =
-                          variant.needsFallback && !useFallbackModels;
-                        const button = (
-                          <Button
-                            fullWidth
-                            variant="outlined"
-                            size="small"
-                            style={{
-                              justifyContent: "center",
-                              fontSize: "11px",
-                              padding: "6px 4px",
-                              height: "32px",
-                              textTransform: "none",
-                            }}
-                            disabled={isRedoingRegionTl || blocked}
-                            onClick={() => {
-                              const actualRegion = ocrRegions.find(
-                                (r) => r.id === selectedItem.regionId,
-                              );
-                              if (actualRegion)
-                                handleRedoRegion(
-                                  actualRegion,
-                                  "translation",
-                                  variant.options,
-                                );
-                            }}
-                          >
-                            {variant.label}
-                          </Button>
-                        );
-                        return (
-                          <Grid
-                            size={12}
-                            key={variant.key}
-                          >
-                            {/* A disabled MUI Button swallows `title`, so the tooltip goes on a
-                             * wrapper (the same reason LayerPanelMenus.tsx wraps its own). */}
-                            <span
-                              title={
-                                blocked
-                                  ? "This chapter has Use Fallback Models switched off"
-                                  : variant.title
-                              }
-                              style={{ display: "block" }}
-                            >
-                              {button}
-                            </span>
-                          </Grid>
-                        );
-                      })}
-                    </Grid>
-                  </Collapse>
-                </Box>
-              )}
+                    </>
+                  );
+                })()}
             </SidebarSection>
 
             {/* Position & Size */}
@@ -2434,21 +2361,46 @@ const ReaderRightSidebar: React.FC<ReaderRightSidebarProps> = (props) => {
 
           {(selectedItem.regions as OcrRegion[]).map((r) => {
             const index = issues.findIndex((i) => i.region.id === r.id);
+            const label =
+              selectedItem.regions.length > 1
+                ? `#${r.bubbleReadingOrder ?? "?"}`
+                : undefined;
+            // Bound to this OCR region, not the first region of a conversation (§7).
+            const retries = (hideFallbackOnly: boolean) => (
+              <RegionRetryActions
+                key={`retry-${r.id}`}
+                regionId={r.id}
+                regionLabel={label}
+                alternate={alternateFor(r)}
+                busy={isRedoingRegionTl}
+                hideFallbackOnly={hideFallbackOnly}
+                onRedo={(options) =>
+                  handleRedoRegion(r, "translation", options)
+                }
+              />
+            );
             if (index >= 0) {
+              const issue = issues[index];
               return (
-                <IssueCard
-                  key={`issue-${r.id}`}
-                  issue={issues[index]}
-                  position={index + 1}
-                  total={issues.length}
-                  busy={isReviewingRegion}
-                  onAction={(issue, action) =>
-                    handleRegionAction(issue.region, action, issue.element)
-                  }
-                  onSaveTranslation={handleSaveIssueTranslation}
-                  onSaveSourceText={handleSaveSourceText}
-                  onStep={onStepIssue}
-                />
+                <React.Fragment key={`issue-${r.id}`}>
+                  <IssueCard
+                    issue={issue}
+                    position={index + 1}
+                    total={issues.length}
+                    busy={isReviewingRegion || isRedoingRegionTl}
+                    alternate={alternateFor(r)}
+                    pending={pendingOn(r.id)}
+                    onAction={(issue, action) =>
+                      handleRegionAction(issue.region, action, issue.element)
+                    }
+                    onSaveTranslation={handleSaveIssueTranslation}
+                    onSaveSourceText={handleSaveSourceText}
+                    onStep={onStepIssue}
+                  />
+                  {/* A cleanup-only finding keeps its own action set: no translation retries. */}
+                  {issue.kind !== "cleanup" &&
+                    retries(issue.actions.includes("try-another-model"))}
+                </React.Fragment>
               );
             }
             if (r.qaStatus === "rejected" || r.qaStatus === "reject_sfx") {
@@ -2466,20 +2418,24 @@ const ReaderRightSidebar: React.FC<ReaderRightSidebarProps> = (props) => {
             const drawn = drawnElementByRegion.get(r.id);
             if (drawn?.visible === true && (drawn.text || "").trim()) {
               return (
-                <Button
-                  key={`mask-${r.id}`}
-                  variant="outlined"
-                  size="small"
-                  disabled={isReviewingRegion}
-                  onClick={() => handleRegionAction(r, "mask", drawn)}
-                  title="Cover the original lettering with a plate of the bubble colour, in the editor and the export"
-                  sx={{ textTransform: "none", alignSelf: "flex-start" }}
-                >
-                  Cover with plain mask
-                </Button>
+                <React.Fragment key={`ordinary-${r.id}`}>
+                  <Button
+                    key={`mask-${r.id}`}
+                    variant="outlined"
+                    size="small"
+                    disabled={isReviewingRegion}
+                    onClick={() => handleRegionAction(r, "mask", drawn)}
+                    title="Cover the original lettering with a plate of the bubble colour, in the editor and the export"
+                    sx={{ textTransform: "none", alignSelf: "flex-start" }}
+                  >
+                    Cover with plain mask
+                  </Button>
+                  {retries(false)}
+                </React.Fragment>
               );
             }
-            return null;
+            // An ordinary region: the disclosure holds the fallback-only action too.
+            return retries(false);
           })}
 
           <Grid
