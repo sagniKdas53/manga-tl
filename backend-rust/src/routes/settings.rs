@@ -218,6 +218,26 @@ async fn invalid_list_entries(
         .collect()
 }
 
+/// Drops a list sent in the same update that switches its provider.
+///
+/// The list a client holds was read for the provider in force when it loaded Settings. Sent back
+/// with a different provider, it would be checked against -- and saved under -- a provider it was
+/// never meant for: a valid switch would be refused over the old provider's IDs, or a carried
+/// empty list would wipe the new provider's saved one. A list is applied only to the provider it
+/// was read for; after a switch, the new provider's list is edited in the next save.
+async fn drop_lists_on_provider_switch(state: &AppState, dto: &mut SystemSettingsDto) {
+    let defaults = PipelineDefaults::from_env();
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    let saved_tl = setting_value(&state.pool, "tlProvider", &defaults.env_tl_provider()).await;
+    if !same(&saved_tl, &dto.tlProvider) {
+        dto.tlRefusalFallbackModels = None;
+    }
+    let saved_qa = setting_value(&state.pool, "qaProvider", &defaults.env_qa_provider()).await;
+    if !same(&saved_qa, &dto.qaProvider) {
+        dto.qaVlmFallbackModels = None;
+    }
+}
+
 /// Validates the two ordered lists of a settings update; a 400 naming each bad ID, or None.
 async fn reject_invalid_lists(state: &AppState, dto: &SystemSettingsDto) -> Option<Response> {
     let mut errors: Vec<(&str, String)> = Vec::new();
@@ -404,9 +424,10 @@ pub async fn update_settings(
     if !may_write_settings(&user) {
         return crate::error::access_denied("/api/settings");
     }
-    let Ok(Json(dto)) = body else {
+    let Ok(Json(mut dto)) = body else {
         return crate::error::unreadable_body("/api/settings");
     };
+    drop_lists_on_provider_switch(&state, &mut dto).await;
     // Checked before anything is written, so a bad ID leaves every setting as it was.
     if let Some(rejection) = reject_invalid_lists(&state, &dto).await {
         return rejection;

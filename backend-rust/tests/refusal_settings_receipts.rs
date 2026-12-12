@@ -286,6 +286,35 @@ async fn alternate_lists_round_trip_per_provider_and_snapshot_into_jobs() {
         .expect("seed catalog");
     state.providers.reload(&redis).await;
 
+    for key in ["tlProvider", "qaProvider"] {
+        manga_backend::settings::save_setting(&pool, key, OTHER)
+            .await
+            .unwrap();
+    }
+    // Switch the providers first: a list sent in the same save that switches its provider was read
+    // for the old provider, so it is ignored rather than checked against (or saved under) the new.
+    let (status, _, switched) = send(
+        app.clone(),
+        "PUT",
+        "/tlhub/api/settings",
+        Some(&token),
+        Some(put_body(
+            json!({ "tlRefusalFallbackModels": ["not-for-this-provider"] }),
+        )),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a provider switch is not refused over a carried list"
+    );
+    assert_eq!(switched["tlProvider"], TL);
+    assert_eq!(
+        switched["tlRefusalFallbackModels"],
+        json!([]),
+        "the carried list was not saved under the new provider"
+    );
+
     let (status, _, body) = send(
         app.clone(),
         "PUT",
