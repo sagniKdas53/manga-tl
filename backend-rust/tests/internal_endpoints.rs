@@ -3144,3 +3144,151 @@ async fn an_all_declined_first_translation_needs_review() {
         .await;
     cleanup_series(&pool, series_id).await;
 }
+
+/// Refusal plan §6: a call abandoned at its deadline reports its usage late. The row is bound to
+/// the issued job, image and attempt, recorded once per call ID (shared with the on-time
+/// breakdown), accepted after the job has finished, and never changes the job.
+#[tokio::test]
+async fn late_usage_is_recorded_once_and_never_touches_the_job() {
+    let Some((app, pool, redis, state)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL/REDIS_TEST_ADDR not set");
+        return;
+    };
+    let _guard = QUEUE_GUARD.lock().await;
+    let (series_id, _chapter_id, page_id, image_id) = seed_pipeline(&pool).await;
+    let job_id = manga_backend::jobs::coordinator::enqueue_job_returning_id(
+        &state,
+        "qa",
+        image_id,
+        Some(page_id),
+        None,
+        "normal",
+        |_| {},
+        None,
+    )
+    .await
+    .expect("job persisted");
+    let _ = pop_for_page(&redis, "queue:qa", page_id).await;
+    worker_starts(&app, &pool, &job_id).await;
+    // The job finishes first; the late call reports after that.
+    sqlx::query("UPDATE jobs SET status = 'COMPLETED' WHERE id = $1")
+        .bind(&job_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let job_before: serde_json::Value =
+        sqlx::query_scalar("SELECT to_jsonb(j) - 'updated_at' FROM jobs j WHERE id = $1")
+            .bind(&job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    let uri = format!("/tlhub/api/internal/jobs/{job_id}/late-usage");
+    let post = |body: serde_json::Value| {
+        let app = app.clone();
+        let uri = uri.clone();
+        async move { request(&app, "POST", &uri, internal(None), Some(body.to_string())).await }
+    };
+    let usage = serde_json::json!({
+        "provider": "openrouter", "model": "m/vlm", "prompt_tokens": 1200,
+        "completion_tokens": 300, "estimated_cost": 0.0042, "cost_source": "authoritative",
+        "generation_id": "gen-late-1", "stage": "qa"
+    });
+    let body = |call_id: &str, attempt: i64, image: Uuid| {
+        serde_json::json!({
+            "imageId": image.to_string(), "attempt": attempt, "callId": call_id, "usage": usage
+        })
+    };
+
+    let (status, _, answer) = post(body("call-1", 1, image_id)).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let (status, _, answer) = post(body("call-1", 1, image_id)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        answer, r#"{"recorded":false}"#,
+        "a repeated delivery is recorded once"
+    );
+
+    // Bound to what was issued.
+    let (status, ..) = post(body("call-2", 99, image_id)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "an attempt never issued");
+    let (status, ..) = post(body("call-2", 1, Uuid::new_v4())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "another image");
+    for malformed in [
+        serde_json::json!({"imageId": image_id.to_string(), "attempt": 1, "usage": usage}),
+        serde_json::json!({"imageId": image_id.to_string(), "attempt": 0, "callId": "c", "usage": usage}),
+        serde_json::json!({"imageId": image_id.to_string(), "attempt": 1, "callId": "x".repeat(129), "usage": usage}),
+        serde_json::json!({"imageId": image_id.to_string(), "attempt": 1, "callId": "c"}),
+    ] {
+        let (status, ..) = post(malformed).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, ..) = request(
+        &app,
+        "POST",
+        &uri,
+        None,
+        Some(body("call-2", 1, image_id).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // The on-time breakdown shares the key: the same call is not counted twice, another one is.
+    manga_backend::jobs::coordinator::save_job_costs(
+        &state,
+        image_id,
+        Some(&job_id),
+        &serde_json::json!({"breakdown": [
+            {"model": "m/vlm", "estimated_cost": 0.0042, "call_id": "call-1"},
+            {"model": "m/vlm", "estimated_cost": 0.001, "call_id": "call-3"},
+            {"model": "m/old", "estimated_cost": 0.002},
+            {"model": "m/old", "estimated_cost": 0.002},
+        ]}),
+    )
+    .await;
+    let rows: Vec<(Option<String>, bool, Option<String>)> = sqlx::query_as(
+        "SELECT call_id, late, generation_id FROM job_costs WHERE origin_job_id = $1 \
+         ORDER BY call_id NULLS LAST",
+    )
+    .bind(&job_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (Some("call-1".into()), true, Some("gen-late-1".into())),
+            (Some("call-3".into()), false, None),
+            (None, false, None),
+            (None, false, None),
+        ],
+        "calls without an ID are never merged"
+    );
+
+    let job_after: serde_json::Value =
+        sqlx::query_scalar("SELECT to_jsonb(j) - 'updated_at' FROM jobs j WHERE id = $1")
+            .bind(&job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(job_before, job_after, "late usage writes cost only");
+
+    // A cleared job: nothing to bind to, so the worker stops; the rows keep the job's ID.
+    sqlx::query("DELETE FROM jobs WHERE id = $1")
+        .bind(&job_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, ..) = post(body("call-4", 1, image_id)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM job_costs WHERE origin_job_id = $1 AND job_id IS NULL",
+    )
+    .bind(&job_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, 4);
+
+    cleanup_series(&pool, series_id).await;
+}

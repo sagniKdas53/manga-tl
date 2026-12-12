@@ -515,6 +515,96 @@ fn completes_pipeline(job: &Job) -> bool {
         .unwrap_or(false)
 }
 
+/// POST /api/internal/jobs/{jobId}/late-usage — refusal plan §6.
+///
+/// The usage of one LLM call that finished after its deadline: the worker abandoned it, so its
+/// reply was never applied and its cost missed the job's own report. Body:
+/// `{"imageId", "attempt", "callId", "usage": {<one cost breakdown entry>}}`.
+///
+/// Writes one `job_costs` row and nothing else (never job, verdict or layer state), so it is
+/// accepted after the job has finished, failed or been superseded by a later attempt. It must
+/// still be bound to what was issued: the job must exist with that image, and the attempt must be
+/// one the backend handed out (1..=the job's current attempt). The call ID is the dedupe key it
+/// shares with the on-time breakdown, so a call reported both ways is recorded once.
+///
+/// 201 `{"recorded": true}` for a new row; 200 `{"recorded": false}` for a call already recorded;
+/// 400 for a malformed body; 404 when the job is gone (the worker stops retrying); 409 when the
+/// image or attempt does not match the job.
+pub async fn late_usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(job_id): Path<String>,
+    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Some(denied) = guard(&state, &headers) {
+        return denied;
+    }
+    let Ok(Json(body)) = body else {
+        return crate::error::unreadable_body("/api/internal/jobs/{jobId}/late-usage");
+    };
+    let bad = |message: &str| {
+        (StatusCode::BAD_REQUEST, Json(json!({ "error": message }))).into_response()
+    };
+    let Some(image_id) = body
+        .get("imageId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return bad("imageId must be a UUID");
+    };
+    let Some(attempt) = body
+        .get("attempt")
+        .and_then(Value::as_i64)
+        .filter(|a| (1..=i64::from(i32::MAX)).contains(a))
+    else {
+        return bad("attempt must be a positive integer");
+    };
+    let Some(call_id) = body
+        .get("callId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.len() <= coordinator::MAX_CALL_ID_LEN)
+    else {
+        return bad("callId must be a non-empty string of at most 128 characters");
+    };
+    let Some(usage) = body.get("usage").and_then(Value::as_object) else {
+        return bad("usage must be an object");
+    };
+    // The key is the one the body names at the top level, whatever the entry itself carries.
+    let mut entry = usage.clone();
+    entry.insert("call_id".into(), json!(call_id));
+
+    let job = match sqlx::query_as::<_, (Option<Uuid>, Option<i32>)>(
+        "SELECT image_id, attempt FROM jobs WHERE id = $1",
+    )
+    .bind(&job_id)
+    .fetch_optional(&state.pool)
+    .await
+    {
+        Ok(Some(job)) => job,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(err) => return internal_error_text(err),
+    };
+    let conflict =
+        |message: &str| (StatusCode::CONFLICT, Json(json!({ "error": message }))).into_response();
+    if job.0 != Some(image_id) {
+        return conflict("imageId does not match the job");
+    }
+    if attempt > i64::from(job.1.unwrap_or(0)) {
+        return conflict("attempt was never issued for this job");
+    }
+    match coordinator::save_late_usage(&state, image_id, &job_id, &entry).await {
+        Ok(true) => {
+            tracing::info!(
+                "[late-usage] recorded call {call_id} for job {job_id} (attempt {attempt})"
+            );
+            (StatusCode::CREATED, Json(json!({ "recorded": true }))).into_response()
+        }
+        Ok(false) => (StatusCode::OK, Json(json!({ "recorded": false }))).into_response(),
+        Err(err) => internal_error_text(err),
+    }
+}
+
 /// GET /api/internal/jobs/{jobId}
 pub async fn get_job(
     State(state): State<AppState>,
@@ -2380,6 +2470,7 @@ pub fn router() -> Router<AppState> {
             axum::routing::patch(update_job_status),
         )
         .route("/jobs/{jobId}", get(get_job))
+        .route("/jobs/{jobId}/late-usage", axum::routing::post(late_usage))
         .route("/images/{imageId}", get(get_image_info).head(image_exists))
         .route(
             "/images/{imageId}/qa-hybrid-prepare",
