@@ -910,7 +910,11 @@ describe("Reader Component", () => {
   it("keeps a selected region open when the page is re-read for a finished job", async () => {
     // A redo of another region (say from a second tab) finishing on this page re-reads it. That
     // used to drop the selection, hiding the open region's card and any redo still waiting on it.
-    const declined = (id: string, order: number, text: string) => ({
+    const declined = (
+      id: string,
+      order: number,
+      text: string,
+    ): Record<string, unknown> => ({
       id,
       text,
       bubbleReadingOrder: order,

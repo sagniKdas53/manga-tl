@@ -1616,7 +1616,9 @@ export const Reader: React.FC<ReaderProps> = ({
                 );
                 setActiveRegion((prev) =>
                   prev
-                    ? (data.ocrRegions.find((r) => r.id === prev.id) ?? null)
+                    ? (data.ocrRegions.find(
+                        (r: OcrRegion) => r.id === prev.id,
+                      ) ?? null)
                     : prev,
                 );
               } else {
