@@ -1325,6 +1325,8 @@ export interface components {
             ocrTextAngle?: boolean;
             /** @description Cleanup erases the outline or glow round lettering on art; null inherits. */
             cleanupHaloGrow?: boolean;
+            /** @description Refusal plan section 4: this chapter's own ordered models to try when a model refuses. null inherits the series' list, then System Settings; an empty list means none. */
+            tlRefusalFallbackModels?: string[];
         };
         CleanupCallbackDto: {
             /** @description Echo of the digest of the dispatched region list. */
@@ -1764,6 +1766,8 @@ export interface components {
             ocrTextAngle?: boolean;
             /** @description Cleanup erases the outline or glow round lettering on art; null inherits. */
             cleanupHaloGrow?: boolean;
+            /** @description Refusal plan section 4: this series' own ordered models to try when a model refuses. null inherits System Settings; an empty list means none. */
+            tlRefusalFallbackModels?: string[];
             /**
              * @description series or oneshot (a series holding exactly one chapter, #226).
              * @enum {string}

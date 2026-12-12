@@ -70,6 +70,9 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
   const [cleanupHaloGrow, setCleanupHaloGrow] = useState<boolean | null>(
     series.cleanupHaloGrow ?? null,
   );
+  const [tlRefusalFallbackModels, setTlRefusalFallbackModels] = useState<
+    string[] | null
+  >(series.tlRefusalFallbackModels ?? null);
   const [useFallbackModels, setUseFallbackModels] = useState<boolean | null>(
     series.useFallbackModels ?? null,
   );
@@ -90,6 +93,7 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
     ocrTextAngle,
     cleanupHaloGrow,
     useFallbackModels,
+    tlRefusalFallbackModels,
   };
 
   const overrideSetters: {
@@ -108,6 +112,7 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
     ocrMergeThreshold: setOcrMergeThreshold,
     ocrTextAngle: setOcrTextAngle,
     cleanupHaloGrow: setCleanupHaloGrow,
+    tlRefusalFallbackModels: setTlRefusalFallbackModels,
     useFallbackModels: setUseFallbackModels,
   };
 
@@ -159,6 +164,7 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
           ocrTextAngle,
           cleanupHaloGrow,
           useFallbackModels: useFallbackModels,
+          tlRefusalFallbackModels,
         }),
       });
       if (res.ok) {
@@ -277,6 +283,7 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
               ocrTextAngle: settings?.ocrTextAngle,
               cleanupHaloGrow: settings?.cleanupHaloGrow,
               useFallbackModels: settings?.useFallbackModels,
+              tlRefusalFallbackModels: settings?.tlRefusalFallbackModels,
             }}
             ocrModelLabel="OCR Model"
             tlModelLabel="TL Model"

@@ -63,6 +63,9 @@ pub struct SeriesDto {
     pub cleanupHaloGrow: Option<bool>,
     pub useFallbackModels: Option<bool>,
     pub resolvedUseFallbackModels: bool,
+    /// Refusal plan §4: this series' own refusal alternates. NULL inherits System Settings; an
+    /// empty list means none.
+    pub tlRefusalFallbackModels: Option<Vec<String>>,
     pub createdAt: chrono::DateTime<chrono::Utc>,
     pub updatedAt: chrono::DateTime<chrono::Utc>,
     /// #226: `series` or `oneshot`.
@@ -114,6 +117,9 @@ pub struct ChapterDto {
     pub useContextMemory: Option<bool>,
     pub useFallbackModels: Option<bool>,
     pub resolvedUseFallbackModels: bool,
+    /// Refusal plan §4: this chapter's own refusal alternates. NULL inherits the series' list,
+    /// then System Settings; an empty list means none.
+    pub tlRefusalFallbackModels: Option<Vec<String>>,
     /// The ordered refusal alternates for the chapter's resolved translation provider: the list a
     /// region redo's job snapshot will carry. The inspectors read it to decide whether "Try
     /// another model" can run (refusal plan §4), so they use the worker's own decision.
@@ -221,6 +227,7 @@ fn to_series_dto(
         cleanupHaloGrow: s.cleanup_halo_grow,
         useFallbackModels: s.use_fallback_models,
         resolvedUseFallbackModels: resolved_use_fallback,
+        tlRefusalFallbackModels: s.tl_refusal_fallback_models.as_ref().map(|l| l.0.clone()),
         createdAt: s.created_at,
         updatedAt: s.updated_at,
         // Empty only when the row was read before the upgrade script added the column.
@@ -350,22 +357,24 @@ async fn to_chapter_dto(
         .or_else(|| series.and_then(|s| s.use_fallback_models))
         .unwrap_or(g.use_fallback_models);
 
-    // The same choice the coordinator makes when it snapshots a job: the global list when the
-    // chapter resolves to the global provider, otherwise that provider's own saved list (seeded
-    // from the environment only for the deployment's own provider).
-    let resolved_refusal_list = if tl_prov.eq_ignore_ascii_case(&g.tl_provider) {
-        g.tl_refusal_fallback_models.clone()
-    } else {
-        let defaults = crate::settings::PipelineDefaults::from_env();
-        crate::settings::model_list_setting(
-            &state.pool,
-            crate::settings::TL_REFUSAL_FALLBACK_MODELS,
-            &tl_prov,
-            &defaults.env_tl_provider(),
-            &defaults.tl_refusal_fallback_models,
-        )
-        .await
-    };
+    // The same choice the coordinator makes when it snapshots a job: the chapter's list, then
+    // the series', then the saved list for the chapter's resolved provider (the global list when
+    // that is the global provider; seeded from the environment only for the deployment's own).
+    let resolved_refusal_list = crate::settings::resolve_tl_refusal_list(
+        &state.pool,
+        g,
+        &tl_prov,
+        chapter
+            .tl_refusal_fallback_models
+            .as_ref()
+            .map(|l| l.0.as_slice()),
+        series.and_then(|s| {
+            s.tl_refusal_fallback_models
+                .as_ref()
+                .map(|l| l.0.as_slice())
+        }),
+    )
+    .await;
 
     ChapterDto {
         id: chapter.id,
@@ -389,6 +398,10 @@ async fn to_chapter_dto(
         useContextMemory: chapter.use_context_memory.into(),
         useFallbackModels: chapter.use_fallback_models,
         resolvedUseFallbackModels: resolved_use_fallback,
+        tlRefusalFallbackModels: chapter
+            .tl_refusal_fallback_models
+            .as_ref()
+            .map(|l| l.0.clone()),
         resolvedTlRefusalFallbackModels: resolved_refusal_list,
         pageCount: page_count(&state.pool, chapter.id).await,
         createdAt: chapter.created_at,
@@ -460,6 +473,9 @@ pub struct SeriesInput {
     pub cleanupHaloGrow: Option<bool>,
     #[serde(default)]
     pub useFallbackModels: Option<bool>,
+    /// Refusal plan §4: ordered refusal alternates; NULL (absent) = inherit, [] = none.
+    #[serde(default)]
+    pub tlRefusalFallbackModels: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -501,6 +517,9 @@ pub struct ChapterInput {
     pub useContextMemory: Option<bool>,
     #[serde(default)]
     pub useFallbackModels: Option<bool>,
+    /// Refusal plan §4: ordered refusal alternates; NULL (absent) = inherit, [] = none.
+    #[serde(default)]
+    pub tlRefusalFallbackModels: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -588,9 +607,9 @@ pub async fn create_series(
          source_language, target_language, reading_direction, ocr_provider, ocr_model, \
          tl_provider, tl_model, qa_provider, qa_llm_model, qa_vlm_model, qa_mode, \
          routing_strategy, use_fallback_models, created_by, cleanup_mode, ocr_merge_threshold, \
-         ocr_text_angle, cleanup_halo_grow) \
+         ocr_text_angle, cleanup_halo_grow, tl_refusal_fallback_models) \
          VALUES ($1, now(), now(), $2, $3, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
-                 $14, $15, $16, $17, $18, $19, $20) RETURNING *",
+                 $14, $15, $16, $17, $18, $19, $20, $21) RETURNING *",
     )
     .bind(Uuid::new_v4())
     .bind(dto.title.clone())
@@ -612,6 +631,9 @@ pub async fn create_series(
     .bind(merge_threshold_setting(dto.ocrMergeThreshold))
     .bind(dto.ocrTextAngle)
     .bind(dto.cleanupHaloGrow)
+    .bind(crate::settings::refusal_list_override(
+        &dto.tlRefusalFallbackModels,
+    ))
     .fetch_one(&state.pool)
     .await
     .expect("series insert");
@@ -740,8 +762,8 @@ pub async fn update_series(
          tl_provider = $8, tl_model = $9, qa_provider = $10, qa_llm_model = $11, \
          qa_vlm_model = $12, qa_mode = $13, routing_strategy = $14, \
          use_fallback_models = $15, cleanup_mode = $16, ocr_merge_threshold = $17, \
-         ocr_text_angle = $18, cleanup_halo_grow = $19, updated_at = now() WHERE id = $1 \
-         RETURNING *",
+         ocr_text_angle = $18, cleanup_halo_grow = $19, tl_refusal_fallback_models = $20, \
+         updated_at = now() WHERE id = $1 RETURNING *",
     )
     .bind(id)
     .bind(dto.title.clone())
@@ -762,6 +784,9 @@ pub async fn update_series(
     .bind(merge_threshold_setting(dto.ocrMergeThreshold))
     .bind(dto.ocrTextAngle)
     .bind(dto.cleanupHaloGrow)
+    .bind(crate::settings::refusal_list_override(
+        &dto.tlRefusalFallbackModels,
+    ))
     .fetch_optional(&state.pool)
     .await
     .unwrap_or(None);
@@ -918,9 +943,9 @@ async fn insert_chapter(
         "INSERT INTO chapters (id, created_at, updated_at, series_id, chapter_number, title, \
          ocr_provider, ocr_model, tl_provider, tl_model, qa_provider, qa_llm_model, \
          qa_vlm_model, qa_mode, routing_strategy, use_context_memory, use_fallback_models, cleanup_mode, \
-         ocr_merge_threshold, ocr_text_angle, cleanup_halo_grow) \
+         ocr_merge_threshold, ocr_text_angle, cleanup_halo_grow, tl_refusal_fallback_models) \
          VALUES ($1, now(), now(), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, \
-                 $19) \
+                 $19, $20) \
          RETURNING *",
     )
     .bind(Uuid::new_v4())
@@ -942,6 +967,7 @@ async fn insert_chapter(
     .bind(merge_threshold_setting(dto.ocrMergeThreshold))
     .bind(dto.ocrTextAngle)
     .bind(dto.cleanupHaloGrow)
+    .bind(crate::settings::refusal_list_override(&dto.tlRefusalFallbackModels))
     .fetch_one(&mut **tx)
     .await
 }
@@ -1098,7 +1124,8 @@ pub async fn update_chapter(
          qa_llm_model = $9, qa_vlm_model = $10, qa_mode = $11, routing_strategy = $12, \
          use_fallback_models = $13, use_context_memory = COALESCE($14, use_context_memory), \
          cleanup_mode = $15, ocr_merge_threshold = $16, ocr_text_angle = $17, \
-         cleanup_halo_grow = $18, updated_at = now() WHERE id = $1 RETURNING *",
+         cleanup_halo_grow = $18, tl_refusal_fallback_models = $19, updated_at = now() \
+         WHERE id = $1 RETURNING *",
     )
     .bind(id)
     .bind(dto.title.clone())
@@ -1118,6 +1145,9 @@ pub async fn update_chapter(
     .bind(merge_threshold_setting(dto.ocrMergeThreshold))
     .bind(dto.ocrTextAngle)
     .bind(dto.cleanupHaloGrow)
+    .bind(crate::settings::refusal_list_override(
+        &dto.tlRefusalFallbackModels,
+    ))
     .fetch_one(&state.pool)
     .await
     .expect("chapter update");
@@ -1678,6 +1708,56 @@ pub async fn move_chapter(
         .bind(settings.cleanup_halo_grow)
         .fetch_one(&mut *tx)
         .await?;
+        // Refusal plan §4: a chapter that inherited its refusal list (from the old series or from
+        // System Settings) keeps the list it resolved to when `keepSettings` asks to, unless it
+        // resolves to the same list in the new series.
+        let moved = if dto.keepSettings && moved.tl_refusal_fallback_models.is_none() {
+            let before_provider = resolve_model(
+                chapter.tl_provider.as_deref(),
+                source.tl_provider.as_deref(),
+                &global.tl_provider,
+            );
+            let after_provider = resolve_model(
+                moved.tl_provider.as_deref(),
+                target.tl_provider.as_deref(),
+                &global.tl_provider,
+            );
+            let before = crate::settings::resolve_tl_refusal_list(
+                &state.pool,
+                &global,
+                &before_provider,
+                None,
+                source
+                    .tl_refusal_fallback_models
+                    .as_ref()
+                    .map(|l| l.0.as_slice()),
+            )
+            .await;
+            let after = crate::settings::resolve_tl_refusal_list(
+                &state.pool,
+                &global,
+                &after_provider,
+                None,
+                target
+                    .tl_refusal_fallback_models
+                    .as_ref()
+                    .map(|l| l.0.as_slice()),
+            )
+            .await;
+            if before != after {
+                sqlx::query_as(
+                    "UPDATE chapters SET tl_refusal_fallback_models = $2 WHERE id = $1 RETURNING *",
+                )
+                .bind(moved.id)
+                .bind(sqlx::types::Json(before))
+                .fetch_one(&mut *tx)
+                .await?
+            } else {
+                moved
+            }
+        } else {
+            moved
+        };
 
         // After the chapter has left: deleting first would take it along by cascade.
         let removed = sqlx::query(
@@ -1836,6 +1916,8 @@ impl ImportFields {
             cleanupHaloGrow: self.cleanup_halo_grow,
             useContextMemory: Some(true),
             useFallbackModels: self.use_fallback_models,
+            // An import inherits the series' refusal list; the chapter can set its own later.
+            tlRefusalFallbackModels: None,
         }
     }
 }

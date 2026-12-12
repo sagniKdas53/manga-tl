@@ -47,6 +47,7 @@ const emptyValue: ModelOverridesValue = {
   ocrTextAngle: null,
   cleanupHaloGrow: null,
   useFallbackModels: null,
+  tlRefusalFallbackModels: null,
 };
 
 const Harness = ({
@@ -88,7 +89,7 @@ describe("ModelOverridesAccordion", () => {
   it("renders the summary with overridden/inherited counts", () => {
     render(<Harness inherited={{}} />);
     expect(screen.getByText("Model Overrides (Optional)")).toBeInTheDocument();
-    expect(screen.getByText("0 overridden, 14 inherited")).toBeInTheDocument();
+    expect(screen.getByText("0 overridden, 15 inherited")).toBeInTheDocument();
   });
 
   it("shows the inherited value for non-overridden selects", () => {
@@ -142,14 +143,14 @@ describe("ModelOverridesAccordion", () => {
 
     // Override applied: shows the overridden value, chip counts it, X appears
     expect(getFallbackSelect().textContent).toBe("Disabled");
-    expect(screen.getByText("1 overridden, 13 inherited")).toBeInTheDocument();
+    expect(screen.getByText("1 overridden, 14 inherited")).toBeInTheDocument();
     const clearBtns = document.querySelectorAll('[data-testid="CloseIcon"]');
     expect(clearBtns.length).toBe(1);
 
     // Clearing reverts to displaying the inherited value
     fireEvent.click(clearBtns[0]);
     expect(getFallbackSelect().textContent).toBe("Enabled");
-    expect(screen.getByText("0 overridden, 14 inherited")).toBeInTheDocument();
+    expect(screen.getByText("0 overridden, 15 inherited")).toBeInTheDocument();
     expect(document.querySelectorAll('[data-testid="CloseIcon"]').length).toBe(
       0,
     );
@@ -164,7 +165,7 @@ describe("ModelOverridesAccordion", () => {
     );
     expect(getFallbackSelect().textContent).toBe("Enabled");
     // Still counts as overridden because the value is explicitly set
-    expect(screen.getByText("1 overridden, 13 inherited")).toBeInTheDocument();
+    expect(screen.getByText("1 overridden, 14 inherited")).toBeInTheDocument();
     expect(document.querySelectorAll('[data-testid="CloseIcon"]').length).toBe(
       1,
     );
@@ -271,7 +272,7 @@ describe("ModelOverridesAccordion", () => {
 
     fireEvent.change(field, { target: { value: "0.9" } });
     expect(field).toHaveValue(0.9);
-    expect(screen.getByText("1 overridden, 13 inherited")).toBeInTheDocument();
+    expect(screen.getByText("1 overridden, 14 inherited")).toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", {
         name: "Clear OCR Grouping Threshold override",
@@ -289,6 +290,8 @@ describe("ModelOverridesAccordion", () => {
       (cell) =>
         cell.querySelector("label")?.textContent ?? `# ${cell.textContent}`,
     );
+    // The refusal list is a whole row of its own, after the paired fields.
+    expect(cells.pop()).toMatch(/^# Models to try when a model refuses/);
     expect(cells).toEqual([
       "# OCR & Cleanup",
       "OCR Provider",
@@ -328,7 +331,7 @@ describe("ModelOverridesAccordion", () => {
     expect(getSelectByLabel("Erase Text Outlines")).toHaveTextContent(
       "Enabled",
     );
-    expect(screen.getByText("1 overridden, 13 inherited")).toBeInTheDocument();
+    expect(screen.getByText("1 overridden, 14 inherited")).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", {
@@ -374,5 +377,105 @@ describe("ModelOverridesAccordion", () => {
       { provider: "openrouter", task: "tl", id: "stealth/space-bunny-alpha" },
       undefined,
     );
+  });
+
+  it("inherits the refusal list, overrides it from the inherited list, and clears it", async () => {
+    const tlSettings = {
+      ...settings,
+      providerModelsMap: {
+        openrouter: {
+          tl: [
+            { id: "tl-model-1", name: "TL one" },
+            { id: "alt-a", name: "Alt A" },
+            { id: "alt-b", name: "Alt B" },
+          ],
+        },
+      },
+    } as unknown as SystemSettingsDto;
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <ModelOverridesAccordion
+        expanded
+        onToggle={() => {}}
+        settings={tlSettings}
+        inherited={{ tlRefusalFallbackModels: ["alt-a"] }}
+        value={emptyValue}
+        onChange={onChange}
+      />,
+    );
+    expect(screen.getByText("Inherited: alt-a")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Set a list here" }));
+    expect(onChange).toHaveBeenCalledWith("tlRefusalFallbackModels", ["alt-a"]);
+
+    rerender(
+      <ModelOverridesAccordion
+        expanded
+        onToggle={() => {}}
+        settings={tlSettings}
+        inherited={{ tlRefusalFallbackModels: ["alt-a"] }}
+        value={{ ...emptyValue, tlRefusalFallbackModels: [] }}
+        onChange={onChange}
+      />,
+    );
+    expect(screen.getByText("1 overridden, 14 inherited")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "None. A declined line is retried once on the same model without context.",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Clear Models to try when a model refuses override",
+      }),
+    );
+    expect(onChange).toHaveBeenLastCalledWith("tlRefusalFallbackModels", null);
+  });
+
+  it("does not claim the parent's refusal list under another translation provider", () => {
+    render(
+      <Harness
+        inherited={{
+          tlProvider: "openrouter",
+          tlRefusalFallbackModels: ["alt-a"],
+        }}
+        initialValue={{ tlProvider: "gemini" }}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Inherited: the list saved for gemini in System Settings.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps a series' own refusal list under another translation provider", () => {
+    render(
+      <Harness
+        inherited={{
+          tlProvider: "openrouter",
+          tlRefusalFallbackModels: ["series-alt"],
+          tlRefusalFallbackModelsFromSeries: true,
+        }}
+        initialValue={{ tlProvider: "gemini" }}
+      />,
+    );
+    expect(screen.getByText("Inherited: series-alt")).toBeInTheDocument();
+  });
+
+  it("hides the refusal list when asked (archive import)", () => {
+    render(
+      <ModelOverridesAccordion
+        expanded
+        onToggle={() => {}}
+        settings={settings}
+        inherited={{}}
+        value={emptyValue}
+        onChange={() => {}}
+        showRefusalList={false}
+      />,
+    );
+    expect(
+      screen.queryByText("Models to try when a model refuses"),
+    ).not.toBeInTheDocument();
   });
 });

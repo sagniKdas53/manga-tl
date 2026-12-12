@@ -292,6 +292,7 @@ describe("ChapterGallery Component", () => {
           ocrTextAngle: null,
           cleanupHaloGrow: null,
           useFallbackModels: null,
+          tlRefusalFallbackModels: null,
         }),
       });
       expect(mockSetSelectedChapter).toHaveBeenCalled();
