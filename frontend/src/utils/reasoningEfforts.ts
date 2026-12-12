@@ -1,4 +1,4 @@
-import type { ModelEntry } from "../types";
+import type { ModelEntry, SystemSettingsDto } from "../types";
 
 /**
  * Refusal plan §6: reasoning efforts, highest to lowest, as OpenRouter's `reasoning.effort` and
@@ -49,13 +49,12 @@ export function offeredEfforts(model: ModelEntry | undefined): string[] {
 
 /**
  * The efforts to offer for a stage whose calls may go to any of `models`: every effort at least one
- * of them accepts, highest first. "Off" is offered only when none of them must reason. The worker
- * moves an effort a model lacks to the nearest one below it, so a union is safe to pick from.
+ * of them accepts, highest first. The worker fits the choice to each model it calls: an effort a
+ * model lacks moves to the nearest one below it, and a model that must reason is never sent "Off"
+ * (it gets its lowest effort), so one model's limits never hide a choice another model takes.
  */
 export function stageEfforts(models: (ModelEntry | undefined)[]): string[] {
-  const reasoning = models.filter((m) => offeredEfforts(m).length > 0);
-  const offered = new Set(reasoning.flatMap((m) => offeredEfforts(m)));
-  if (reasoning.some((m) => m?.reasoning?.mandatory)) offered.delete("none");
+  const offered = new Set(models.flatMap((m) => offeredEfforts(m)));
   return REASONING_EFFORTS.filter((e) => offered.has(e));
 }
 
@@ -68,4 +67,51 @@ export function findModel(
 ): ModelEntry | undefined {
   if (!model) return undefined;
   return map?.[provider]?.[task]?.find((m) => m.id === model);
+}
+
+function catalogModels(
+  settings: SystemSettingsDto,
+  provider: string,
+  task: string,
+  ids: (string | undefined)[],
+): (ModelEntry | undefined)[] {
+  return ids.map((id) =>
+    findModel(settings.providerModelsMap, provider, task, id),
+  );
+}
+
+/** The translation models a job can call: the primary, then its refusal alternates. */
+export function translationStageModels(
+  settings: SystemSettingsDto,
+): (ModelEntry | undefined)[] {
+  return catalogModels(settings, settings.tlProvider, "tl", [
+    settings.tlModel,
+    ...(settings.tlRefusalFallbackModels ?? []),
+  ]);
+}
+
+/**
+ * The QA models a job can call under the global QA mode, resolved the way the backend resolves it
+ * when queuing: `auto` is vision QA when a vision model is usable, else text QA; `hybrid` uses both.
+ */
+export function qaStageModels(
+  settings: SystemSettingsDto,
+): (ModelEntry | undefined)[] {
+  const provider = settings.qaProvider;
+  const tasks = settings.providerModelsMap?.[provider] ?? {};
+  const vlmUsable = !!settings.qaVlmModel && (tasks.qaVLM?.length ?? 0) > 0;
+  const llmUsable = !!settings.qaLlmModel && (tasks.qaLLM?.length ?? 0) > 0;
+  let mode = settings.qaMode ?? "auto";
+  if (mode === "auto") mode = vlmUsable ? "vlm" : llmUsable ? "llm" : "none";
+  const vision = catalogModels(settings, provider, "qaVLM", [
+    settings.qaVlmModel,
+    ...(settings.qaVlmFallbackModels ?? []),
+  ]);
+  const text = catalogModels(settings, provider, "qaLLM", [
+    settings.qaLlmModel,
+  ]);
+  if (mode === "vlm") return vision;
+  if (mode === "llm") return text;
+  if (mode === "hybrid") return [...text, ...vision];
+  return [];
 }
