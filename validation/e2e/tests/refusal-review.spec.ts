@@ -440,28 +440,30 @@ test("two same-kind redos from different tabs each wait for their own job", asyn
   const redoOf = (tab: Page, region: Region) =>
     tab.waitForResponse((r) => r.url().includes(`/ocr-regions/${region.id}/redo`) && r.request().method() === "POST");
   const redoButton = (tab: Page) => inspector(tab).getByRole("button", { name: "Redo translation", exact: true });
-
-  // Tab 1 redoes B; the model's answer is held, so its job stays running.
-  await gate.openReaderFromQueue(page, chapterId, title);
-  await gate.reviewList(page, 2);
-  await selectIssue(page, before.B);
-  const firstPost = redoOf(page, before.B);
-  await redoButton(page).click();
-  const first = await (await firstPost).json();
-  await expect(pending(page, before.B)).toBeVisible();
   const redoCalls = async () => {
     const journal = await mockJournal(gate.api);
     return translationCalls({ ...journal, requests: journal.requests.slice(since) }).map(shape);
   };
-  await expect.poll(redoCalls, { timeout: 60_000 }).toEqual([`${P} full B`]);
 
-  // Tab 2, same page, redoes C the same way; nothing holds it.
+  // Both tabs are on the page with their bubble selected before either redo starts.
+  await gate.openReaderFromQueue(page, chapterId, title);
+  await gate.reviewList(page, 2);
+  await selectIssue(page, before.B);
   const second = await page.context().newPage();
   try {
     await second.goto(page.url());
     await second.waitForLoadState("networkidle");
     await gate.reviewList(second, 2);
     await selectIssue(second, before.C);
+
+    // Tab 1 redoes B; the model's answer is held, so its job stays running.
+    const firstPost = redoOf(page, before.B);
+    await redoButton(page).click();
+    const first = await (await firstPost).json();
+    await expect(pending(page, before.B)).toBeVisible();
+    await expect.poll(redoCalls, { timeout: 60_000 }).toEqual([`${P} full B`]);
+
+    // Tab 2, same page, redoes C the same way; nothing holds it.
     const secondPost = redoOf(second, before.C);
     await redoButton(second).click();
     const secondBody = await (await secondPost).json();

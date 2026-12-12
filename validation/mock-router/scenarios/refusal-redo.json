@@ -507,7 +507,8 @@
           "required": true,
           "reply": {
             "compose": true,
-            "hold": "release-b"
+            "hold": "release-b",
+            "holdSeconds": 120
           }
         }
       ]
