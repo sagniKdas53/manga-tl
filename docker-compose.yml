@@ -211,6 +211,11 @@ services:
       - QA_VLM_MODEL=${QA_VLM_MODEL:-}
       - QA_LLM_MODEL_LIST=${QA_LLM_MODEL_LIST:-}
       - QA_VLM_MODEL_LIST=${QA_VLM_MODEL_LIST:-}
+      # Seed the ordered alternate lists in Settings for the deployment's own providers until a
+      # list is saved there. The backend snapshots the effective list into every job, so these
+      # must reach the backend, not only the worker (which reads them only for older jobs).
+      - TL_REFUSAL_FALLBACK_MODELS=${TL_REFUSAL_FALLBACK_MODELS:-}
+      - QA_VLM_FALLBACK_MODELS=${QA_VLM_FALLBACK_MODELS:-}
     depends_on:
       # AUDIT-D3: the plain-list form only waits for the container to be created, so
       # the healthchecks defined on db, redis and seaweedfs were ignored on startup and
@@ -351,6 +356,7 @@ services:
       - QA_LLM_MODEL_LIST=${QA_LLM_MODEL_LIST:-}
       - QA_VLM_MODEL_LIST=${QA_VLM_MODEL_LIST:-}
       - QA_VLM_FALLBACK_MODELS=${QA_VLM_FALLBACK_MODELS:-}
+      - TL_REFUSAL_FALLBACK_MODELS=${TL_REFUSAL_FALLBACK_MODELS:-}
       # Vision-QA region crops and the refusal fields are switched in Settings (global), not
       # here: each job carries the values it was queued with. This is only the context, in
       # pixels, kept around each region when crops are on.
