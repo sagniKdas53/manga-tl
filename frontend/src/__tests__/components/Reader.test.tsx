@@ -1,4 +1,10 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import Reader from "../../components/Reader";
 import { toReaderUrl } from "../../utils/readerImage";
@@ -899,5 +905,106 @@ describe("Reader Component", () => {
       expect(urls).toContain("/api/pages/p4");
       expect(urls).toContain("/api/pages/p5");
     });
+  });
+
+  it("keeps a selected region open when the page is re-read for a finished job", async () => {
+    // A redo of another region (say from a second tab) finishing on this page re-reads it. That
+    // used to drop the selection, hiding the open region's card and any redo still waiting on it.
+    const declined = (id: string, order: number, text: string) => ({
+      id,
+      text,
+      bubbleReadingOrder: order,
+      bboxX: 10 * order,
+      bboxY: 10,
+      bboxW: 50,
+      bboxH: 50,
+      detectedLanguage: "ja",
+      translationFailed: true,
+      translationFailureReason: "refused",
+    });
+    let regions = [
+      declined("rB", 2, "かきくけこ"),
+      declined("rC", 1, "さしすせそ"),
+    ];
+    const details = () => ({
+      panels: [],
+      ocrRegions: regions,
+      conversations: [],
+      layers: [
+        {
+          layer: {
+            id: "L1",
+            pageId: "p1",
+            name: "Translation",
+            type: "translation",
+            visible: true,
+            zOrder: 1,
+            createdAt: "2026-12-12T00:00:00Z",
+          },
+          elements: [],
+        },
+      ],
+      image: { width: 800, height: 1200 },
+    });
+    mockSafeFetch.mockImplementation((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve(url === "/api/pages/p1" ? details() : []),
+        blob: () => Promise.resolve(new Blob(["img"])),
+      }),
+    );
+
+    render(
+      <Reader
+        user={mockUser}
+        selectedSeries={mockSeries}
+        selectedChapter={mockChapter}
+        chapters={[mockChapter]}
+        pages={[mockPage]}
+        theme="dark"
+      />,
+    );
+    fireEvent.click(await screen.findByRole("tab", { name: /^Review/ }));
+    const list = await screen.findByRole("list", {
+      name: "Issues on this page",
+    });
+    fireEvent.click(
+      within(list).getByRole("button", {
+        name: "#2: Model declined this region",
+      }),
+    );
+    const inspector = screen.getByRole("complementary", { name: "Inspector" });
+    await within(inspector).findByRole("button", { name: "Keep original" });
+
+    // C is settled elsewhere and the page re-read; B stays selected, rebound to its fresh row.
+    regions = [
+      { ...regions[0], text: "かきくけこさ" },
+      { ...regions[1], translationFailed: false, translatedText: "Line C" },
+    ];
+    const sseCallback = (
+      mockSubscribe.mock.calls as [
+        ((event: { type: string; data: string }) => void)?,
+      ][]
+    )[0]?.[0];
+    mockSafeFetch.mockClear();
+    sseCallback?.({
+      type: "job_update",
+      data: JSON.stringify({
+        status: "COMPLETED",
+        imageId: "img1",
+        pageId: "p1",
+        type: "region-redo-tl",
+      }),
+    });
+    await waitFor(() => {
+      const urls = mockSafeFetch.mock.calls.map((call) => call[0] as string);
+      expect(urls).toContain("/api/pages/p1");
+    });
+    await waitFor(() =>
+      expect(within(inspector).getByText("かきくけこさ")).toBeInTheDocument(),
+    );
+    expect(
+      within(inspector).getByRole("button", { name: "Keep original" }),
+    ).toBeInTheDocument();
   });
 });
