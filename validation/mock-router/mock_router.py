@@ -212,8 +212,16 @@ def analyze(path: str, body: dict, headers: dict[str, str], sources: dict[str, s
     if task == "translate":
         batch = _json_after(joined, "Input:")
         if isinstance(batch, list):
-            targets = [str(item.get("id")) for item in batch if isinstance(item, dict) and item.get("id")]
-            labels = {t: t for t in targets}
+            # An id that names a fixture target is that target; any other id (the app's region
+            # UUIDs) is matched by its source text and answered under the id it was given.
+            named = set(sources.values())
+            for item in batch:
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                label = str(item["id"])
+                target = label if label in named else sources.get(str(item.get("text") or "").strip(), label)
+                targets.append(target)
+                labels[label] = target
         else:
             match = re.search(r"(?ms)^Text: (.*)\Z", joined)
             source = match.group(1).strip() if match else ""
@@ -362,9 +370,10 @@ class Scenario:
 # --- reply rendering ----------------------------------------------------------------------------
 
 
-def _translate_item(target: str, behavior: dict, view: RequestView) -> list[dict]:
-    """Zero or more JSON items for one translation target. Lists, so omit/duplicate fit."""
-    reply_id = behavior.get("wrongId") or target
+def _translate_item(label: str, behavior: dict, view: RequestView) -> list[dict]:
+    """Zero or more JSON items for one translation target, under the id the request gave it.
+    Lists, so omit/duplicate fit."""
+    reply_id = behavior.get("wrongId") or label
     base: dict[str, Any] = {
         "id": reply_id,
         "translation": "",
@@ -460,9 +469,9 @@ def compose(view: RequestView, scenario: Scenario) -> Composed:
 
     if view.task == "translate":
         items: list[dict] = []
-        for target in view.targets:
+        for label, target in view.labels.items():
             behavior = scenario.behavior_for(view, target)
-            items.extend(_translate_item(target, behavior, view))
+            items.extend(_translate_item(label, behavior, view))
             outcomes[target] = _outcome_name(behavior)
         return Composed(json.dumps({"translations": items}, ensure_ascii=False), outcomes=outcomes)
 
@@ -794,7 +803,15 @@ def load_scenario_file(name: str, case: str | None = None) -> dict:
         chosen = spec["cases"][case] if case else None
         if chosen is None:
             raise ValueError(f"{name} holds cases; pick one of {sorted(spec['cases'])}")
-        return {**shared, **chosen, "name": f"{spec.get('name', name)}:{case}"}
+        merged = {**shared, **chosen, "name": f"{spec.get('name', name)}:{case}"}
+        # Behaviours shared by every case (OCR, QA) merge with the case's own per model and task;
+        # the case wins where both script the same task.
+        behaviors = {model: dict(tasks) for model, tasks in (shared.get("behaviors") or {}).items()}
+        for model, tasks in (chosen.get("behaviors") or {}).items():
+            behaviors.setdefault(model, {}).update(tasks)
+        if behaviors:
+            merged["behaviors"] = behaviors
+        return merged
     return spec
 
 

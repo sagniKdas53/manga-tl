@@ -1,0 +1,213 @@
+# The isolated validation stack for the browser release gate (refusal plan §8).
+#
+# Test-only. Started and removed by validation/run-refusal-e2e.sh under a run-scoped project name;
+# never merged with docker-compose.yml. Every service is real except the model provider, which is
+# the mock router. The worker, database, queue, object store and renderer sit on `sandbox`, an
+# internal network with no route out, so a request the mock does not expect fails instead of
+# reaching a real provider. Only the backend (the app under test) and the mock router (its journal)
+# are also on `edge`, which publishes them to 127.0.0.1 for Playwright.
+#
+# Inputs (set by the run script):
+#   GATE_SECRETS_DIR   dummy credentials written for this run
+#   GATE_MODELS_DIR    the worker's local ONNX models (yolo11n_bubble, ctd_seg_dyn, lama_aot), built
+#                      from their public sources by worker/scripts/build_model_assets.sh
+#   GATE_WORKER_DIR    the worker checkout to build (default: the worker submodule)
+#   GATE_HTTP_PORT / GATE_MOCK_PORT   loopback ports for the app and the mock router's journal
+
+name: ${GATE_PROJECT:-tlgate}
+
+networks:
+  sandbox:
+    internal: true
+  edge: {}
+
+volumes:
+  # The worker's home: the text detector's model, fetched once by `warm-ocr` (which may reach the
+  # internet) before the sandboxed worker starts. Removed with the run.
+  worker-home: {}
+
+secrets:
+  db_password: { file: "${GATE_SECRETS_DIR:-./.runs/no-secrets}/db_password.txt" }
+  minio_password: { file: "${GATE_SECRETS_DIR:-./.runs/no-secrets}/minio_password.txt" }
+  jwt_secret: { file: "${GATE_SECRETS_DIR:-./.runs/no-secrets}/jwt_secret.txt" }
+  internal_api_token: { file: "${GATE_SECRETS_DIR:-./.runs/no-secrets}/internal_api_token.txt" }
+  worker_api_secret: { file: "${GATE_SECRETS_DIR:-./.runs/no-secrets}/worker_api_secret.txt" }
+  api_keys: { file: "${GATE_SECRETS_DIR:-./.runs/no-secrets}/api_keys.json" }
+
+services:
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: manga_library
+      POSTGRES_USER: tladmin
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    volumes:
+      - ../database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    tmpfs: [ /var/lib/postgresql/data ]
+    secrets: [ db_password ]
+    networks: [ sandbox ]
+    healthcheck:
+      test: [ CMD-SHELL, "pg_isready -U tladmin -d manga_library" ]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  redis:
+    image: valkey/valkey:8-alpine
+    networks: [ sandbox ]
+    healthcheck:
+      test: [ CMD, valkey-cli, ping ]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.52
+    entrypoint:
+      - sh
+      - -c
+      - |-
+        export AWS_SECRET_ACCESS_KEY="$$(cat /run/secrets/minio_password)"
+        exec weed -logtostderr=true mini -dir=/data -ip=seaweedfs -ip.bind=0.0.0.0 -s3.port=9000
+    environment:
+      AWS_ACCESS_KEY_ID: minioadmin
+    tmpfs: [ /data ]
+    secrets: [ minio_password ]
+    networks: [ sandbox ]
+    healthcheck:
+      test: [ CMD, curl, -f, http://localhost:9000/healthz ]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  mock-router:
+    image: ${GATE_IMAGE_PREFIX:-tlgate}-mock-router
+    build: ./mock-router
+    environment:
+      MOCK_ROUTER_PROFILE: validation
+    command: [ --host, 0.0.0.0, --port, "8099", --scenario, refusal-gate.json, --case, alternate-answers-both ]
+    networks: [ sandbox, edge ]
+    ports: [ "127.0.0.1:${GATE_MOCK_PORT:-18099}:8099" ]
+
+  page-renderer:
+    image: ${GATE_IMAGE_PREFIX:-tlgate}-renderer
+    build:
+      context: ..
+      dockerfile: services/page-renderer/Dockerfile
+    environment:
+      PORT: "8090"
+      PAGE_RENDERER_CONFIG: /app/fonts.json
+    networks: [ sandbox ]
+    healthcheck:
+      test: [ CMD, node, -e, "fetch('http://localhost:8090/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))" ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  backend:
+    image: ${GATE_IMAGE_PREFIX:-tlgate}-backend
+    build:
+      context: ..
+      dockerfile: backend-rust/Dockerfile
+      args:
+        VITE_BASE_PATH: /tlhub
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/manga_library
+      SPRING_DATASOURCE_USERNAME: tladmin
+      SPRING_DATASOURCE_PASSWORD_FILE: /run/secrets/db_password
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: "6379"
+      MINIO_ENDPOINT: http://seaweedfs:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY_FILE: /run/secrets/minio_password
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      INTERNAL_API_TOKEN_FILE: /run/secrets/internal_api_token
+      WORKER_API_SECRET_FILE: /run/secrets/worker_api_secret
+      WORKER_URLS: http://worker:8000
+      WORKER_POLL_MS: "500"
+      RENDER_DEBOUNCE_SECONDS: "1"
+      PAGE_RENDERER_URL: http://page-renderer:8090
+      CONTEXT_PATH: /tlhub
+      SELF_HOSTED_ADMIN: "true"
+      OCR_MODEL_PROVIDER: openrouter
+      TL_MODEL_PROVIDER: openrouter
+      QA_MODEL_PROVIDER: openrouter
+    secrets: [ db_password, minio_password, jwt_secret, internal_api_token, worker_api_secret ]
+    networks: [ sandbox, edge ]
+    ports: [ "127.0.0.1:${GATE_HTTP_PORT:-18098}:8080" ]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      seaweedfs: { condition: service_healthy }
+    healthcheck:
+      test: [ CMD, /usr/local/bin/healthcheck ]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+
+  worker:
+    image: ${GATE_IMAGE_PREFIX:-tlgate}-worker
+    build: ${GATE_WORKER_DIR:-../worker}
+    environment: &worker-env
+      REDIS_HOST: redis
+      MINIO_ENDPOINT: seaweedfs:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY_FILE: /run/secrets/minio_password
+      BACKEND_CALLBACK_URL: http://backend:8080/tlhub/api/internal/jobs/callback
+      PAGE_RENDERER_URL: http://page-renderer:8090
+      INTERNAL_API_TOKEN_FILE: /run/secrets/internal_api_token
+      WORKER_API_SECRET_FILE: /run/secrets/worker_api_secret
+      DOCKER_SECRETS_JSON: /run/secrets/api_keys
+      PROVIDERS_CONFIG: /app/config/providers.json
+      YOLO_MODEL_PATH: /opt/models/yolo11n_bubble.onnx
+      CTD_MODEL_PATH: /opt/models/ctd_seg_dyn.onnx
+      AOT_MODEL_PATH: /opt/models/lama_aot.onnx
+      OCR_MODEL_PROVIDER: openrouter
+      OCR_VLM_MODEL: fixture/ocr
+      TL_MODEL_PROVIDER: openrouter
+      QA_MODEL_PROVIDER: openrouter
+      # Nothing local may answer in place of the mock: no local OCR, LLM or translation services.
+      DISABLE_LOCAL_OCR: "true"
+      DISABLE_LOCAL_LLM: "true"
+      DISABLE_DEEPL_TRANSLATE: "true"
+      DISABLE_GOOGLE_TRANSLATE: "true"
+      # Pricing lookups would leave the sandbox; usage still comes from the mock's replies.
+      DISABLE_COST_CALCULATION: "true"
+      CATALOG_REFRESH_INTERVAL_HOURS: "0"
+      QA_VLM_MODEL_DEADLINE_S: "${GATE_QA_DEADLINE_S:-8}"
+      CONCURRENT_JOBS: "3"
+      MAX_HEAVY_SLOTS: "1"
+      MAX_LIGHT_SLOTS: "3"
+      CLOUD_CONCURRENCY: "2"
+      LOG_LEVEL: INFO
+    secrets: [ minio_password, internal_api_token, worker_api_secret, api_keys ]
+    volumes: &worker-volumes
+      - ./catalog/providers.json:/app/config/providers.json:ro
+      - ${GATE_MODELS_DIR:-./.runs/no-models}:/opt/models:ro
+      - worker-home:/home/worker
+    networks: [ sandbox ]
+    depends_on:
+      backend: { condition: service_healthy }
+      mock-router: { condition: service_healthy }
+    healthcheck:
+      test: [ CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" ]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  # One-shot, before `up`: fetch the PaddleOCR text-detection model into worker-home. The only
+  # service with a route out, and it sends no page and calls no model provider.
+  warm-ocr:
+    image: ${GATE_IMAGE_PREFIX:-tlgate}-worker
+    profiles: [ warm ]
+    environment: *worker-env
+    secrets: [ minio_password, internal_api_token, worker_api_secret, api_keys ]
+    volumes: *worker-volumes
+    networks: [ edge ]
+    entrypoint:
+      - python
+      - -c
+      - |-
+        from worker.model_manager import model_manager
+        assert model_manager.get_paddle_ocr_detector("ja") is not None, "text detector failed to load"
+        print("text detector ready")
