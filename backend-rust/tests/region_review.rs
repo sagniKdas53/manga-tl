@@ -648,6 +648,57 @@ async fn keeping_the_translation_clears_the_flag() {
     cleanup_series(&pool, series_id).await;
 }
 
+/// Refusal plan section 7, cross-tab review refresh: a review edit committed by one tab tells every
+/// open tab, so the Queue's "Needs review" rows refetch without a reopen. The event carries the
+/// page ID and nothing else.
+#[tokio::test]
+async fn a_review_action_tells_every_open_tab() {
+    let _serial = SERIAL.lock().await;
+    let Some((app, pool, state)) = app().await else {
+        return;
+    };
+    let (series_id, page_id, _, ocr, tl) = seed_page(&pool).await;
+    let region = seed_region(
+        &pool,
+        page_id,
+        (ocr, tl),
+        1,
+        (10, 10, 40, 20),
+        "テキスト",
+        "Text",
+        Some("manual_review"),
+    )
+    .await;
+    let token = translator(&pool).await;
+    // Another user's tab, open somewhere else.
+    let mut other_tab = state.sse.open_connection(Uuid::new_v4(), None).await;
+    let connected = other_tab.recv().await.expect("connected frame");
+    assert_eq!(connected.event, "connected");
+
+    let (status, body) = post(
+        &app,
+        &format!("/tlhub/api/ocr-regions/{region}/review"),
+        &token,
+        serde_json::json!({"action": "accept"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let message = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let message = other_tab.recv().await.expect("channel alive");
+            if message.event == "review_changed" {
+                return message;
+            }
+        }
+    })
+    .await
+    .expect("a review_changed event within the window");
+    let data: serde_json::Value = serde_json::from_str(&message.data).unwrap();
+    assert_eq!(data, serde_json::json!({ "pageId": page_id }));
+
+    cleanup_series(&pool, series_id).await;
+}
+
 /// Merging three fragments of one sentence: one region with the union box and the text in reading
 /// order; its cleanup is queued for the new box alone and carries on into that region's
 /// translation, not the page's; the redone translation advances the page so it renders.
