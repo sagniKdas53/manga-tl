@@ -401,7 +401,7 @@
           "qa_text": {
             "*": {
               "A": {
-                "verdict": "failed",
+                "verdict": "direct_fix",
                 "fix": "Line A fixed",
                 "feedback": "fixture fix"
               },

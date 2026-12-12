@@ -315,7 +315,7 @@ test("a provider block on one page does not park the next clean page", async ({ 
   }
 });
 
-test("hybrid QA: a missing vision verdict keeps the prepared edit", async ({ page }) => {
+test("hybrid QA: a missing vision verdict fails incomplete and keeps the prepared edit", async ({ page }) => {
   const dir = "review-hybrid-missing-vision";
   const uploaded = await uploadUnder(page, "hybrid-missing-vision", "review hybrid missing vision", [], slot(7));
   await gate.waitForQuiet(uploaded.imageId, 1);
@@ -342,6 +342,11 @@ test("hybrid QA: a missing vision verdict keeps the prepared edit", async ({ pag
       jobs: jobs.filter((j) => j.imageId === uploaded.imageId).map((j) => [j.type, j.status, j.error]),
     }),
   );
-  // The text pass's prepared fix stays, though the vision verdict never came.
+  // Without every vision verdict the QA job fails as incomplete...
+  const qaJobs = jobs.filter((j) => j.imageId === uploaded.imageId && j.type === "qa");
+  expect(qaJobs.map((j) => j.status)).toEqual(["FAILED"]);
+  expect(qaJobs[0].error ?? "").toMatch(/^QA incomplete/);
+  // ...and the text pass's prepared fix stays: nothing is undone.
   expect(regions.A.translatedText).toBe("Line A fixed");
+  expect(regions.A.qaStatus).toBe("fixed");
 });
