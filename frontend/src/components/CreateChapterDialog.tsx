@@ -367,9 +367,14 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
               selectedSeries?.cleanupHaloGrow ?? settings?.cleanupHaloGrow,
             useFallbackModels:
               selectedSeries?.useFallbackModels ?? settings?.useFallbackModels,
+            // System Settings' list belongs to its own translation provider: under a series
+            // that picks another provider, the inherited list is that provider's, unknown here.
             tlRefusalFallbackModels:
               selectedSeries?.tlRefusalFallbackModels ??
-              settings?.tlRefusalFallbackModels,
+              (!selectedSeries?.tlProvider ||
+              selectedSeries.tlProvider === settings?.tlProvider
+                ? settings?.tlRefusalFallbackModels
+                : undefined),
           }}
         />
       </DialogContent>
