@@ -161,7 +161,13 @@ CREATE TABLE public.job_costs (
     cached_tokens integer,
     cost_source text,
     stage text,
-    duration_ms integer
+    duration_ms integer,
+    -- Refusal plan §6: the worker's immutable ID for the call, and the job it was issued for (kept
+    -- after the job row is cleared). Unique together, so on-time and late usage record a call once.
+    call_id text,
+    origin_job_id text,
+    -- True for usage reported after the call's deadline (POST /api/internal/jobs/{id}/late-usage).
+    late boolean DEFAULT false NOT NULL
 );
 
 
@@ -913,6 +919,8 @@ CREATE INDEX idx_job_costs_image ON public.job_costs USING btree (image_id);
 -- Every cost panel in config/grafana/dashboards/pipeline.json filters on created_at and nothing
 -- else; without this each one is a sequential scan of the whole table.
 CREATE INDEX idx_job_costs_created ON public.job_costs USING btree (created_at);
+
+CREATE UNIQUE INDEX uq_job_costs_origin_call ON public.job_costs USING btree (origin_job_id, call_id) WHERE call_id IS NOT NULL;
 
 
 --

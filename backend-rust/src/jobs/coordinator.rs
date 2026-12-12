@@ -2562,6 +2562,76 @@ pub async fn handle_layout_callback(
 // Cost recording
 // ---------------------------------------------------------------------------
 
+/// One `job_costs` row from one worker cost entry.
+///
+/// `call_id` is the worker's immutable ID for the outbound call (refusal plan §6). With it, the
+/// row is unique per issued job (`origin_job_id`, which keeps the job's ID after the job row is
+/// cleared) and call, so an on-time breakdown and a late-usage report of the same call record it
+/// once. Without it (older workers, local calls) nothing is deduplicated: two calls that merely
+/// lack provider generation IDs are never merged.
+const INSERT_JOB_COST: &str = "INSERT INTO job_costs (id, image_id, job_id, provider, model, prompt_tokens, \
+     completion_tokens, estimated_cost, generation_id, upstream_provider, cached_tokens, cost_source, \
+     stage, duration_ms, created_at, call_id, origin_job_id, late) \
+     VALUES ($1,$2,(SELECT id FROM jobs WHERE id = $3),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now(),$15,$3,$16) \
+     ON CONFLICT (origin_job_id, call_id) WHERE call_id IS NOT NULL DO NOTHING";
+
+/// Binds [`INSERT_JOB_COST`] for one cost entry.
+///
+/// The job ID is resolved through a subquery rather than bound directly: the row carries a
+/// foreign key to jobs(id), and a callback can land after its job was cleared. Binding a stale id
+/// would fail the whole insert and lose the cost outright; the subquery yields NULL instead, which
+/// is exactly what the ON DELETE SET NULL rule would have left behind anyway.
+fn job_cost_insert<'q>(
+    image_id: Uuid,
+    job_id: Option<&'q str>,
+    entry: &'q serde_json::Map<String, Value>,
+    late: bool,
+) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
+    let number = |key: &str| entry.get(key).and_then(|v| v.as_i64());
+    let float = |key: &str| entry.get(key).and_then(|v| v.as_f64());
+    let text = |key: &str| entry.get(key).and_then(|v| v.as_str());
+    // The worker sends "" rather than omitting these, and an empty string is not a value —
+    // storing it would make `WHERE generation_id IS NULL` miss the rows that have no id.
+    let text_opt = |key: &str| text(key).map(str::trim).filter(|s| !s.is_empty());
+    sqlx::query(INSERT_JOB_COST)
+        .bind(Uuid::new_v4())
+        .bind(image_id)
+        .bind(job_id.filter(|s| !s.is_empty()))
+        .bind(text("provider").map(str::to_owned))
+        .bind(text("model").map(str::to_owned))
+        .bind(number("prompt_tokens").map(|v| v as i32))
+        .bind(number("completion_tokens").map(|v| v as i32))
+        .bind(float("estimated_cost"))
+        .bind(text_opt("generation_id").map(str::to_owned))
+        .bind(text_opt("upstream_provider").map(str::to_owned))
+        .bind(number("cached_tokens").map(|v| v as i32))
+        .bind(text_opt("cost_source").map(str::to_owned))
+        .bind(text_opt("stage").map(str::to_owned))
+        .bind(number("duration_ms").map(|v| v as i32))
+        .bind(
+            text_opt("call_id")
+                .filter(|id| id.len() <= MAX_CALL_ID_LEN)
+                .map(str::to_owned),
+        )
+        .bind(late)
+}
+
+/// Longest call ID kept; a longer one is stored without its ID (and so is not deduplicated).
+pub const MAX_CALL_ID_LEN: usize = 128;
+
+/// The entries of a worker cost blob ({breakdown:[...]} or a bare {estimated_cost}).
+fn cost_entries(cost_map: &Value) -> Vec<&serde_json::Map<String, Value>> {
+    let Some(obj) = cost_map.as_object() else {
+        return Vec::new();
+    };
+    let entries: Vec<&Value> = match obj.get("breakdown").and_then(|b| b.as_array()) {
+        Some(list) => list.iter().collect(),
+        None if obj.contains_key("estimated_cost") => vec![cost_map],
+        None => Vec::new(),
+    };
+    entries.into_iter().filter_map(Value::as_object).collect()
+}
+
 /// Persists cost entries from a worker cost blob ({breakdown:[...]} or {estimated_cost}).
 pub async fn save_job_costs(
     state: &AppState,
@@ -2569,52 +2639,10 @@ pub async fn save_job_costs(
     job_id: Option<&str>,
     cost_map: &Value,
 ) {
-    let Some(obj) = cost_map.as_object() else {
-        return;
-    };
-    if obj.is_empty() {
-        return;
-    }
-    let entries: Vec<&Value> = match obj.get("breakdown").and_then(|b| b.as_array()) {
-        Some(list) => list.iter().collect(),
-        None if obj.contains_key("estimated_cost") => vec![cost_map],
-        None => Vec::new(),
-    };
-    for entry in entries {
-        let Some(entry_obj) = entry.as_object() else {
-            continue;
-        };
-        let number = |key: &str| entry_obj.get(key).and_then(|v| v.as_i64());
-        let float = |key: &str| entry_obj.get(key).and_then(|v| v.as_f64());
-        let text = |key: &str| entry_obj.get(key).and_then(|v| v.as_str());
-        // The worker sends "" rather than omitting these, and an empty string is not a value —
-        // storing it would make `WHERE generation_id IS NULL` miss the rows that have no id.
-        let text_opt = |key: &str| text(key).filter(|s| !s.is_empty());
-        if let Err(err) = sqlx::query(
-            "INSERT INTO job_costs (id, image_id, job_id, provider, model, prompt_tokens, completion_tokens, \
-             estimated_cost, generation_id, upstream_provider, cached_tokens, cost_source, stage, duration_ms, created_at) \
-             VALUES ($1,$2,(SELECT id FROM jobs WHERE id = $3),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now())",
-        )
-        .bind(Uuid::new_v4())
-        .bind(image_id)
-        // Resolved through a subquery rather than bound directly: the row carries a foreign key to
-        // jobs(id), and a callback can land after its job was cleared. Binding a stale id would
-        // fail the whole insert and lose the cost outright; the subquery yields NULL instead, which
-        // is exactly what the ON DELETE SET NULL rule would have left behind anyway.
-        .bind(job_id.filter(|s| !s.is_empty()))
-        .bind(text("provider"))
-        .bind(text("model"))
-        .bind(number("prompt_tokens").map(|v| v as i32))
-        .bind(number("completion_tokens").map(|v| v as i32))
-        .bind(float("estimated_cost"))
-        .bind(text_opt("generation_id"))
-        .bind(text_opt("upstream_provider"))
-        .bind(number("cached_tokens").map(|v| v as i32))
-        .bind(text_opt("cost_source"))
-        .bind(text_opt("stage"))
-        .bind(number("duration_ms").map(|v| v as i32))
-        .execute(&state.pool)
-        .await
+    for entry in cost_entries(cost_map) {
+        if let Err(err) = job_cost_insert(image_id, job_id, entry, false)
+            .execute(&state.pool)
+            .await
         {
             tracing::error!("Error saving job costs for image {image_id}: {err}");
         }
@@ -2629,48 +2657,27 @@ pub async fn save_job_costs_tx(
     job_id: Option<&str>,
     cost_map: &Value,
 ) -> Result<(), sqlx::Error> {
-    let Some(obj) = cost_map.as_object() else {
-        return Ok(());
-    };
-    if obj.is_empty() {
-        return Ok(());
-    }
-    let entries: Vec<&Value> = match obj.get("breakdown").and_then(|b| b.as_array()) {
-        Some(list) => list.iter().collect(),
-        None if obj.contains_key("estimated_cost") => vec![cost_map],
-        None => Vec::new(),
-    };
-    for entry in entries {
-        let Some(entry_obj) = entry.as_object() else {
-            continue;
-        };
-        let number = |key: &str| entry_obj.get(key).and_then(|v| v.as_i64());
-        let float = |key: &str| entry_obj.get(key).and_then(|v| v.as_f64());
-        let text = |key: &str| entry_obj.get(key).and_then(|v| v.as_str());
-        let text_opt = |key: &str| text(key).filter(|s| !s.is_empty());
-        sqlx::query(
-            "INSERT INTO job_costs (id, image_id, job_id, provider, model, prompt_tokens, completion_tokens, \
-             estimated_cost, generation_id, upstream_provider, cached_tokens, cost_source, stage, duration_ms, created_at) \
-             VALUES ($1,$2,(SELECT id FROM jobs WHERE id = $3),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now())",
-        )
-        .bind(Uuid::new_v4())
-        .bind(image_id)
-        .bind(job_id.filter(|s| !s.is_empty()))
-        .bind(text("provider"))
-        .bind(text("model"))
-        .bind(number("prompt_tokens").map(|v| v as i32))
-        .bind(number("completion_tokens").map(|v| v as i32))
-        .bind(float("estimated_cost"))
-        .bind(text_opt("generation_id"))
-        .bind(text_opt("upstream_provider"))
-        .bind(number("cached_tokens").map(|v| v as i32))
-        .bind(text_opt("cost_source"))
-        .bind(text_opt("stage"))
-        .bind(number("duration_ms").map(|v| v as i32))
-        .execute(&mut **tx)
-        .await?;
+    for entry in cost_entries(cost_map) {
+        job_cost_insert(image_id, job_id, entry, false)
+            .execute(&mut **tx)
+            .await?;
     }
     Ok(())
+}
+
+/// Refusal plan §6: records the usage of one call that finished after its deadline, as reported
+/// by `POST /api/internal/jobs/{id}/late-usage`. Cost only: no job, verdict or layer state is
+/// touched. Returns whether a row was written (false: this call was already recorded).
+pub async fn save_late_usage(
+    state: &AppState,
+    image_id: Uuid,
+    job_id: &str,
+    entry: &serde_json::Map<String, Value>,
+) -> Result<bool, sqlx::Error> {
+    let done = job_cost_insert(image_id, Some(job_id), entry, true)
+        .execute(&state.pool)
+        .await?;
+    Ok(done.rows_affected() > 0)
 }
 
 // ---------------------------------------------------------------------------

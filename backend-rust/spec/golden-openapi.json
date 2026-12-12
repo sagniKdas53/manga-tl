@@ -3247,6 +3247,92 @@
         ]
       }
     },
+    "/api/internal/jobs/{jobId}/late-usage": {
+      "post": {
+        "description": "Usage of one LLM call that finished after its deadline. Writes one cost row only, deduplicated by job and call ID with the on-time breakdown. 201 recorded, 200 already recorded, 404 job gone, 409 image or attempt not issued.",
+        "operationId": "lateUsage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "jobId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "attempt": {
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "callId": {
+                    "type": "string"
+                  },
+                  "imageId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "usage": {
+                    "additionalProperties": {
+                      "type": "object"
+                    },
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "attempt",
+                  "callId",
+                  "imageId",
+                  "usage"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "recorded": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "recorded": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "internal-job-controller"
+        ]
+      }
+    },
     "/api/internal/jobs/{jobId}/status": {
       "patch": {
         "operationId": "updateJobStatus",
