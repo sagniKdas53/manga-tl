@@ -279,9 +279,11 @@ for (const refusalFields of [true, false]) {
         await review.click();
         await expect(page).toHaveURL(/reader/);
         await page.waitForLoadState("networkidle");
-        // With nothing selected the sidebar lists the page's issues: one per open decline.
-        const issues = page.getByRole("list", { name: "Issues on this page" }).getByRole("button");
+        // With nothing selected the inspector's Review tab lists the page's issues, one per open
+        // decline (its tab badge counts them).
         const openCount = Object.values(gateCase.outcome).filter((v) => v === null).length;
+        await page.getByRole("tab", { name: new RegExp(`^Review\\s*${openCount}$`) }).click();
+        const issues = page.getByRole("list", { name: "Issues on this page" }).getByRole("button");
         await expect(issues).toHaveCount(openCount);
         await page.screenshot({ path: evidencePath(dir, "reader.png") });
         // Select a declined bubble from the list (it has no element: nothing was translated), and

@@ -104,4 +104,9 @@ GATE_BASE_URL="http://127.0.0.1:$GATE_HTTP_PORT/tlhub" \
   GATE_MOCK_URL="http://127.0.0.1:$GATE_MOCK_PORT" \
   GATE_EVIDENCE_DIR="$evidence" \
   GATE_PAGES_DIR="$run_dir/pages" \
-  npx playwright test
+  npx playwright test || {
+  status=$?
+  # The page's accessibility snapshot at each failure, so a CI log alone shows what was on screen.
+  find "$evidence/playwright" -name error-context.md -exec sh -c 'echo "--- $1"; cat "$1"' _ {} \;
+  exit "$status"
+}
