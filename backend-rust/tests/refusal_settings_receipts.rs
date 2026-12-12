@@ -735,3 +735,153 @@ async fn a_region_redo_answers_with_its_persisted_job_and_the_receipt_reads_it_b
         .execute(&pool)
         .await;
 }
+
+#[tokio::test]
+async fn review_pages_count_open_regions_per_page_until_the_last_is_settled() {
+    let Some((app, pool, jwt, _redis, _state)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL/REDIS_TEST_ADDR not set");
+        return;
+    };
+    let (token, email) = probe_user(&pool, &jwt, "viewer").await;
+    let series_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO series (id, created_at, updated_at, title, reading_direction, original_language) \
+         VALUES ($1, now(), now(), $2, 'rightToLeft', 'ja')",
+    )
+    .bind(series_id)
+    .bind(format!("__alt-e2e-{series_id}"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let chapter_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO chapters (id, chapter_number, created_at, updated_at, use_context_memory, series_id) \
+         VALUES ($1, 3, now(), now(), TRUE, $2)",
+    )
+    .bind(chapter_id)
+    .bind(series_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Two pages share one image: review rows are keyed by page.
+    let image_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO images (id, created_at, filename, storage_path, hash, width, height) \
+         VALUES ($1, now(), 'review.png', $2, $3, 64, 64)",
+    )
+    .bind(image_id)
+    .bind(format!("originals/review-{image_id}.png"))
+    .bind(format!("review-{image_id}"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut pages = Vec::new();
+    for number in [1, 2, 3] {
+        let page_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO pages (id, page_number, chapter_id, image_id) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(page_id)
+        .bind(number)
+        .bind(chapter_id)
+        .bind(image_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pages.push(page_id);
+    }
+    // (page index, qa_status, translation_failed)
+    let regions = [
+        (0, Some("failed"), true), // two causes, one region
+        (0, Some("cleanup_review"), false),
+        (0, Some("rejected"), true), // settled: keep original
+        (0, None, false),            // fine
+        (1, None, true),             // a declined region with no QA verdict
+        (2, Some("reject_sfx"), false),
+    ];
+    let mut region_ids = Vec::new();
+    for (page, qa_status, failed) in regions {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO ocr_regions (id, bbox_h, bbox_w, bbox_x, bbox_y, detected_language, text, \
+               page_id, qa_status, translation_failed) \
+             VALUES ($1, 10, 10, 0, 0, 'ja', 'あいうえお', $2, $3, $4)",
+        )
+        .bind(id)
+        .bind(pages[page])
+        .bind(qa_status)
+        .bind(failed)
+        .execute(&pool)
+        .await
+        .unwrap();
+        region_ids.push(id);
+    }
+
+    let ours = |body: &serde_json::Value| -> Vec<(String, i64)> {
+        body["reviewPages"]
+            .as_array()
+            .expect("reviewPages is a list")
+            .iter()
+            .filter(|row| row["seriesId"] == series_id.to_string())
+            .map(|row| {
+                (
+                    row["pageId"].as_str().unwrap().to_string(),
+                    row["openRegions"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let (status, _, body) = send(app.clone(), "GET", "/tlhub/api/jobs", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        ours(&body),
+        vec![(pages[0].to_string(), 2), (pages[1].to_string(), 1)],
+        "per page, overlapping causes once, settled regions and clean pages left out"
+    );
+    let row = body["reviewPages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["pageId"] == pages[0].to_string())
+        .unwrap();
+    assert_eq!(row["pageNumber"], 1);
+    assert_eq!(row["chapterNumber"], 3.0);
+    assert!(
+        !row.to_string().contains("あいうえお"),
+        "locations and counts, never page text"
+    );
+
+    // Settling the last open region on page 2 drops its row; page 1 keeps its count.
+    sqlx::query("UPDATE ocr_regions SET qa_status = 'rejected' WHERE id = $1")
+        .bind(region_ids[4])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, _, body) = send(app.clone(), "GET", "/tlhub/api/jobs", Some(&token), None).await;
+    assert_eq!(ours(&body), vec![(pages[0].to_string(), 2)]);
+
+    let _ = sqlx::query("DELETE FROM ocr_regions WHERE page_id = ANY($1)")
+        .bind(&pages)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM pages WHERE id = ANY($1)")
+        .bind(&pages)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM images WHERE id = $1")
+        .bind(image_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM chapters WHERE id = $1")
+        .bind(chapter_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM series WHERE id = $1")
+        .bind(series_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM users WHERE email = $1")
+        .bind(&email)
+        .execute(&pool)
+        .await;
+}

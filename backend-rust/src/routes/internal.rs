@@ -1777,12 +1777,20 @@ async fn record_refusal_run(
         .filter(|list| list.is_array())
         .cloned()
         .unwrap_or_else(|| serde_json::json!([]));
+    // The ladder's record (worker refusal plan §1/§3), kept whole: it is ids, models, stages and
+    // counts by construction. Absent on a run from an older worker, which stays NULL (unknown).
+    let refusal_alternates = fields
+        .get("refusalAlternates")
+        .filter(|v| v.is_array())
+        .cloned();
+    let recovery = fields.get("recovery").filter(|v| v.is_object()).cloned();
     let job_id = identity.job_id.as_str();
     let result = sqlx::query(
         "INSERT INTO translation_refusal_runs (job_id, image_id, page_id, channel, tl_provider, \
            tl_model, use_fallback_models, response_format, regions, translated, refused, \
-           unreadable, unavailable, rejected, refusals) \
-         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15 \
+           unreadable, unavailable, rejected, refusals, provider_blocked, refusal_alternates, \
+           recovery) \
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$19,$20,$21 \
          WHERE EXISTS (SELECT 1 FROM jobs WHERE id = $1 AND callback_applied_at IS NOT NULL \
                          AND attempt = $16 AND input_generation = $17 AND lease_token = $18) \
          ON CONFLICT (job_id) DO NOTHING",
@@ -1805,6 +1813,9 @@ async fn record_refusal_run(
     .bind(identity.attempt)
     .bind(identity.input_generation)
     .bind(&identity.lease_token)
+    .bind(outcome("provider_blocked"))
+    .bind(refusal_alternates)
+    .bind(recovery)
     .execute(&state.pool)
     .await;
     if let Err(err) = result {
@@ -2017,7 +2028,14 @@ pub async fn region_callback(
     // Only the overlay is skipped. The attempt was still paid for, and its cost is saved below in
     // the same transaction as the claim: returning here, as this once did, committed the claim and
     // dropped the cost, and a redelivery could not repair it because the callback was applied.
-    let has_text = new_text.is_some_and(|text| !text.trim().is_empty());
+    // A translation redo writes history only when it *produced* a translation: a reply flagged
+    // failed (a decline, a rejected or truncated answer) is not a reading even when the worker
+    // sent text along with the flag. An OCR redo has no such flag; its text is the reading.
+    let has_text = if translated {
+        produced
+    } else {
+        new_text.is_some_and(|text| !text.trim().is_empty())
+    };
     if !has_text {
         tracing::info!(
             "Region {region_id} {layer_type} redo produced no text; keeping the previous reading \
