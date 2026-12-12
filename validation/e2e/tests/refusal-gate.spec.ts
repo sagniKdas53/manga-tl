@@ -279,8 +279,16 @@ for (const refusalFields of [true, false]) {
         await review.click();
         await expect(page).toHaveURL(/reader/);
         await page.waitForLoadState("networkidle");
+        // With nothing selected the sidebar lists the page's issues: one per open decline.
+        const issues = page.getByRole("list", { name: "Issues on this page" }).getByRole("button");
+        const openCount = Object.values(gateCase.outcome).filter((v) => v === null).length;
+        await expect(issues).toHaveCount(openCount);
         await page.screenshot({ path: evidencePath(dir, "reader.png") });
-        await expect.soft(page.getByText("Try another model").first()).toBeVisible();
+        // Select a declined bubble from the list (it has no element: nothing was translated), and
+        // its card offers "Try another model", or says why it can't.
+        await issues.first().click();
+        await expect(page.getByText(/Try another model/).first()).toBeVisible();
+        await page.screenshot({ path: evidencePath(dir, "inspector.png") });
       }
     });
   }
