@@ -159,8 +159,9 @@ describe("SettingsModal", () => {
 
     expect(screen.getByText("System Settings")).toBeInTheDocument();
     // 16 comboboxes: Global OCR Provider, Global OCR Model, Angle Tilted Text, Global TL Provider, Global TL Model, Ask Models to Flag Refusals, Global QA Provider, QA Mode, Global QA LLM Model, Global QA VLM Model, Vision QA Shows, Region That Can't Be Cropped, Cleanup Mode, Erase Text Outlines, OpenRouter Routing Strategy, Use Fallback Models
-    // Two of them add a model to the refusal and vision-QA alternate lists.
-    expect(screen.getAllByRole("combobox")).toHaveLength(18);
+    // Two of them add a model to the refusal and vision-QA alternate lists, and two pick the
+    // translation and QA reasoning efforts.
+    expect(screen.getAllByRole("combobox")).toHaveLength(20);
   });
 
   it(
@@ -242,9 +243,9 @@ describe("SettingsModal", () => {
 
     const selects = screen.getAllByRole("combobox");
     // 0=OCR Provider, 1=OCR Model, 2=Angle Tilted Text, 3=TL Provider, 4=TL Model,
-    // 5=Add a refusal alternate, 6=Ask Models to Flag Refusals, 7=QA Provider, 8=QA Mode,
-    // 9=QA LLM Model, 10=QA VLM Model, 11=Add a vision alternate, 12=Vision QA Shows,
-    // 13=Region That Can't Be Cropped, then Cleanup, Erase Text Outlines, Routing Strategy and
+    // 5=TL Reasoning Effort, 6=Add a refusal alternate, 7=Ask Models to Flag Refusals,
+    // 8=QA Provider, 9=QA Mode, 10=QA LLM Model, 11=QA VLM Model, 12=QA Reasoning Effort,
+    // 13=Add a vision alternate, 14=Vision QA Shows, 15=Region That Can't Be Cropped, then Cleanup, Erase Text Outlines, Routing Strategy and
     // Use Fallback Models. Captured once, so the indexes hold after a list editor locks.
     const change = (idx: number, option: string) => {
       fireEvent.mouseDown(selects[idx]);
@@ -261,9 +262,9 @@ describe("SettingsModal", () => {
     // OCR Model is disabled when provider is local — skip and change TL/QA instead
     change(3, "openai");
     change(4, "meta-llama/llama-3-8b-instruct:free");
-    change(7, "gemini");
-    change(9, "deepseek/deepseek-v4-flash");
-    change(10, "qwen/qwen3-vl-8b-instruct");
+    change(8, "gemini");
+    change(10, "deepseek/deepseek-v4-flash");
+    change(11, "qwen/qwen3-vl-8b-instruct");
 
     const saveButton = screen.getByRole("button", { name: /save settings/i });
     fireEvent.click(saveButton);
@@ -608,6 +609,132 @@ describe("SettingsModal", () => {
       expect(
         screen.getByRole("button", { name: "Remove gemini-1.5-pro" }),
       ).toBeDisabled();
+    });
+  });
+
+  describe("the reasoning effort selects", () => {
+    const thinking = {
+      id: "thinks/model",
+      name: "thinks/model",
+      reasoning: {
+        mandatory: true,
+        supportedEfforts: ["high", "medium", "low"],
+        supportsMaxTokens: false,
+      },
+    };
+    const optional = {
+      id: "maybe/model",
+      name: "maybe/model",
+      reasoning: { mandatory: false, supportedEfforts: ["xhigh", "low"] },
+    };
+    const plain = { id: "plain/model", name: "plain/model", reasoning: {} };
+    const open = async (over: Record<string, unknown>) => {
+      (safeFetch as Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          ...mockSettings,
+          tlProvider: "openrouter",
+          qaProvider: "openrouter",
+          qaMode: "hybrid",
+          providerModelsMap: {
+            openrouter: {
+              ...mockSettings.providerModelsMap.openrouter,
+              tl: [thinking, optional, plain],
+              qaLLM: [plain, optional],
+              qaVLM: [thinking, plain],
+            },
+          },
+          ...over,
+        }),
+      });
+      render(
+        <SettingsModal
+          isOpen={true}
+          onClose={mockOnClose}
+          token="mock-token"
+        />,
+      );
+      await waitFor(() => {
+        expect(screen.queryByText("Loading settings...")).toBeNull();
+      });
+    };
+    const optionsOf = (name: string) => {
+      fireEvent.mouseDown(screen.getByRole("combobox", { name }));
+      const options = screen.getAllByRole("option").map((o) => o.textContent);
+      fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+      return options;
+    };
+
+    it("offers what the translation model supports, never Off when it must reason", async () => {
+      await open({ tlModel: "thinks/model" });
+      expect(optionsOf("Translation Reasoning Effort")).toEqual([
+        "Model default",
+        "High",
+        "Medium",
+        "Low",
+      ]);
+    });
+
+    it("offers Off for a model whose reasoning is optional", async () => {
+      await open({ tlModel: "maybe/model" });
+      expect(optionsOf("Translation Reasoning Effort")).toEqual([
+        "Model default",
+        "Extra high",
+        "Low",
+      ]);
+    });
+
+    it("is disabled for a model that publishes no reasoning controls", async () => {
+      await open({
+        tlModel: "plain/model",
+        qaLlmModel: "optional/missing",
+        qaVlmModel: "thinks/model",
+      });
+      expect(
+        screen.getByRole("combobox", { name: "Translation Reasoning Effort" }),
+      ).toHaveAttribute("aria-disabled", "true");
+      expect(
+        screen.getByText(/does not publish reasoning controls/),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("combobox", { name: "QA Reasoning Effort" }),
+      ).not.toHaveAttribute("aria-disabled", "true");
+    });
+
+    it("joins the QA models the mode uses, and drops Off when one must reason", async () => {
+      await open({ qaLlmModel: "maybe/model", qaVlmModel: "thinks/model" });
+      expect(optionsOf("QA Reasoning Effort")).toEqual([
+        "Model default",
+        "Extra high",
+        "High",
+        "Medium",
+        "Low",
+      ]);
+    });
+
+    it("keeps a saved effort the model does not list, and saves the choices", async () => {
+      await open({
+        tlModel: "maybe/model",
+        tlReasoningEffort: "max",
+        qaReasoningEffort: "",
+        qaLlmModel: "maybe/model",
+        qaVlmModel: "thinks/model",
+      });
+      expect(
+        screen.getByText(/does not list Max; the nearest supported effort/),
+      ).toBeInTheDocument();
+      fireEvent.mouseDown(
+        screen.getByRole("combobox", { name: "QA Reasoning Effort" }),
+      );
+      fireEvent.click(screen.getByRole("option", { name: "Medium" }));
+      fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
+      await waitFor(() => expect(mockOnClose).toHaveBeenCalled());
+      const put = (safeFetch as Mock).mock.calls.find(
+        ([url, init]) => url === "/api/settings" && init?.method === "PUT",
+      );
+      const body = JSON.parse(put![1].body);
+      expect(body.tlReasoningEffort).toBe("max");
+      expect(body.qaReasoningEffort).toBe("medium");
     });
   });
 });

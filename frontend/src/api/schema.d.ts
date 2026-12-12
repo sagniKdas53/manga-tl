@@ -1466,6 +1466,15 @@ export interface components {
             id?: string;
             name?: string;
             pricing?: components["schemas"]["ModelPricingDto"];
+            reasoning?: components["schemas"]["ModelReasoningDto"];
+        };
+        /** @description A model's reasoning capability from the catalog. An empty object means the model does not reason; an absent field means nothing is known. */
+        ModelReasoningDto: {
+            defaultEffort?: string;
+            mandatory?: boolean;
+            /** @description Efforts the model accepts, highest to lowest. */
+            supportedEfforts?: string[];
+            supportsMaxTokens?: boolean;
         };
         ModelPricingDto: {
             /** Format: double */
@@ -1819,6 +1828,10 @@ export interface components {
             tlRefusalFallbackModels?: string[];
             /** @description Vision QA alternates, in order, for qaProvider. Same rules as tlRefusalFallbackModels. */
             qaVlmFallbackModels?: string[];
+            /** @description Reasoning effort for QA calls (max, xhigh, high, medium, low, minimal, none), or empty for the model default. Same rules as tlReasoningEffort. */
+            qaReasoningEffort?: string;
+            /** @description Reasoning effort for translation (max, xhigh, high, medium, low, minimal, none), or empty for the model default. Applied only where the model's catalog entry says it reasons. Omitted on a PUT leaves it unchanged. */
+            tlReasoningEffort?: string;
         };
         UploadResponse: {
             /** Format: uuid */

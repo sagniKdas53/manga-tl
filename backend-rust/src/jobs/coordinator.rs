@@ -1115,6 +1115,17 @@ pub async fn enqueue_job_returning_id(
                     };
                 job.insert("qaVlmFallbackModels".into(), json!(qa_vlm_list));
 
+                // Refusal plan §6: the stage efforts, snapshotted like the lists. "" keeps the
+                // model's default; the worker gates any other value by the model's capability.
+                job.insert(
+                    "tlReasoningEffort".into(),
+                    json!(settings.tl_reasoning_effort),
+                );
+                job.insert(
+                    "qaReasoningEffort".into(),
+                    json!(settings.qa_reasoning_effort),
+                );
+
                 job.insert(
                     "cleanupMode".into(),
                     json!(crate::settings::cleanup_mode(&resolve_model(

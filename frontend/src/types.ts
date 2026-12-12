@@ -315,6 +315,16 @@ export interface ModelEntry {
     note?: string;
     source?: string;
   };
+  /**
+   * Reasoning capability from the catalog: `{}` for a model that does not reason; absent when
+   * nothing is known (a custom ID). Settings offers an effort only for models that publish one.
+   */
+  reasoning?: {
+    mandatory?: boolean;
+    supportedEfforts?: string[];
+    supportsMaxTokens?: boolean;
+    defaultEffort?: string;
+  };
 }
 
 export interface SystemSettingsDto {
@@ -344,6 +354,13 @@ export interface SystemSettingsDto {
   tlRefusalFallbackModels?: string[];
   /** Vision QA alternates, in order, for `qaProvider`. Same rules. */
   qaVlmFallbackModels?: string[];
+  /**
+   * Refusal plan §6: reasoning effort for translation calls (see `utils/reasoningEfforts`), or ""
+   * for the model's default. The worker applies it only to models that publish reasoning controls.
+   */
+  tlReasoningEffort?: string;
+  /** Reasoning effort for QA calls. Same rules. */
+  qaReasoningEffort?: string;
 
   activeProviders?: string[];
   activeOcrProviders?: string[];

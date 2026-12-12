@@ -101,6 +101,14 @@ pub struct SystemSettingsDto {
     /// Vision-QA alternates, in order, for `qaProvider`. Same rules as the refusal list.
     #[serde(default)]
     pub qaVlmFallbackModels: Option<Vec<String>>,
+    /// Reasoning effort for translation (`max` … `none`), or "" for the model's default. Global
+    /// only; the worker applies it only where the model's catalog entry says it reasons, moving
+    /// an unsupported effort to the nearest supported one below it. `None` on a PUT leaves it.
+    #[serde(default)]
+    pub tlReasoningEffort: Option<String>,
+    /// Reasoning effort for QA calls. Same rules as `tlReasoningEffort`.
+    #[serde(default)]
+    pub qaReasoningEffort: Option<String>,
     /// Model IDs typed in rather than picked from the catalog. Read-only here: a PUT of the whole
     /// settings object ignores it, and `PUT /api/settings/custom-models` replaces the list.
     #[serde(default)]
@@ -175,6 +183,8 @@ async fn build_dto(state: &AppState) -> SystemSettingsDto {
         customModels: Some(state.providers.custom_models()),
         tlRefusalFallbackModels: Some(global.tl_refusal_fallback_models),
         qaVlmFallbackModels: Some(global.qa_vlm_fallback_models),
+        tlReasoningEffort: Some(global.tl_reasoning_effort),
+        qaReasoningEffort: Some(global.qa_reasoning_effort),
     }
 }
 
@@ -405,6 +415,15 @@ async fn save_dto_settings(
     ] {
         if let Some(enabled) = value {
             save_setting(pool, key, if enabled { "true" } else { "false" }).await?;
+        }
+    }
+    // So do the reasoning efforts; anything unrecognised is saved as "" (model default).
+    for (key, value) in [
+        ("tlReasoningEffort", &dto.tlReasoningEffort),
+        ("qaReasoningEffort", &dto.qaReasoningEffort),
+    ] {
+        if let Some(effort) = value {
+            save_setting(pool, key, &crate::settings::reasoning_effort(effort)).await?;
         }
     }
     Ok(())

@@ -139,6 +139,12 @@ pub struct GlobalSettings {
     pub tl_refusal_fallback_models: Vec<String>,
     /// Vision-QA alternates, in order, for `qa_provider`.
     pub qa_vlm_fallback_models: Vec<String>,
+    /// Reasoning effort for translation calls (refusal plan §6): one of [`REASONING_EFFORTS`], or
+    /// "" for the model's own default (no `reasoning` field, as before). Global only; each job
+    /// snapshots it and the worker gates it by the model's published capability.
+    pub tl_reasoning_effort: String,
+    /// Reasoning effort for QA calls; same rules as `tl_reasoning_effort`.
+    pub qa_reasoning_effort: String,
 }
 
 /// Settings keys of the two ordered model lists. Each is saved per provider (the key, a dot,
@@ -235,6 +241,20 @@ pub fn cleanup_mode(value: &str) -> String {
         value
     } else {
         "auto".into()
+    }
+}
+
+/// Reasoning efforts the worker understands, highest to lowest (OpenRouter's `reasoning.effort`).
+pub const REASONING_EFFORTS: &[&str] =
+    &["max", "xhigh", "high", "medium", "low", "minimal", "none"];
+
+/// A reasoning effort as stored, or "" (model default) for anything unrecognised.
+pub fn reasoning_effort(value: &str) -> String {
+    let value = value.trim().to_ascii_lowercase();
+    if REASONING_EFFORTS.contains(&value.as_str()) {
+        value
+    } else {
+        String::new()
     }
 }
 
@@ -482,6 +502,8 @@ pub async fn load_global_settings(
             &defaults.qa_vlm_fallback_models,
         )
         .await,
+        tl_reasoning_effort: reasoning_effort(&setting_value(pool, "tlReasoningEffort", "").await),
+        qa_reasoning_effort: reasoning_effort(&setting_value(pool, "qaReasoningEffort", "").await),
     }
 }
 
@@ -531,6 +553,10 @@ mod text_box_geometry_tests {
         );
         assert_eq!(cleanup_mode(" AOT "), "aot");
         assert_eq!(cleanup_mode("lama"), "auto");
+        assert_eq!(reasoning_effort(" High "), "high");
+        assert_eq!(reasoning_effort("none"), "none");
+        assert_eq!(reasoning_effort("extreme"), "");
+        assert_eq!(reasoning_effort(""), "");
         assert_eq!(ocr_merge_threshold(0.0), OCR_MERGE_THRESHOLD_RANGE.0);
         assert_eq!(ocr_merge_threshold(9.0), OCR_MERGE_THRESHOLD_RANGE.1);
         assert_eq!(ocr_merge_threshold(f64::NAN), OCR_MERGE_THRESHOLD_DEFAULT);
