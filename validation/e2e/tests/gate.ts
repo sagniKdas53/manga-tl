@@ -45,6 +45,8 @@ export interface Region {
   translationFailed: boolean | null;
   translationFailureReason: string | null;
   qaStatus: string | null;
+  qaFeedback: string | null;
+  bubbleReadingOrder: number | null;
   bboxX: number;
   bboxY: number;
   bboxW: number;
@@ -113,23 +115,6 @@ export class App {
       reviewPages: unknown;
     }>("jobs");
   }
-}
-
-/** Register the run's throwaway admin (the first account on a fresh stack becomes admin). */
-export async function registerAdmin(request: APIRequestContext): Promise<Session> {
-  const stamp = Date.now().toString(36);
-  const res = await request.post("api/auth/register", {
-    data: {
-      email: `gate-${stamp}@gate.invalid`,
-      password: `gate-${stamp}-${Math.random().toString(36).slice(2)}`,
-      displayName: "Gate",
-      role: "admin",
-    },
-  });
-  expect(res.ok(), `register: ${res.status()} ${await res.text()}`).toBeTruthy();
-  const session = (await res.json()) as Session;
-  expect(session.role.toLowerCase()).toBe("admin");
-  return session;
 }
 
 export async function mockControl(request: APIRequestContext, body: unknown) {

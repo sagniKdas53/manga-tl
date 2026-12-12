@@ -1,0 +1,325 @@
+/**
+ * Browser release gate, refusal plan §8 items 2-4: what a person does with an open decline.
+ *
+ * Every redo case starts from the same page (scenario `refusal-redo.json`): P translates A and D,
+ * declines B and C in context, and the alternate F declines both in context and bare, so B and C
+ * are left open for review. From the real Queue the page opens in the Reader, the declined bubble
+ * is selected from the issue list (it has no element), and one redo runs from its card. The
+ * assertions read what went on the wire (the mock router's journal) and the app's durable state.
+ */
+import { expect, test, type Page } from "@playwright/test";
+import {
+  clearJournal,
+  evidencePath,
+  mockControl,
+  mockJournal,
+  saveEvidence,
+  shape,
+  translationCalls,
+  type Region,
+} from "./gate";
+import { F, Gate, P } from "./harness";
+
+const SCENARIO = "refusal-redo.json";
+// Page variants 1-16 belong to refusal-gate.spec.ts.
+const VARIANT_BASE = 16;
+const BASE_TRACE = [`${P} full A+B+C+D`, `${F} full B+C`, `${F} bare B`, `${F} bare C`];
+const DECLINED = "Model declined this region";
+
+let gate: Gate;
+let chapterNumber = 0;
+
+test.describe.configure({ mode: "serial" });
+
+test.beforeAll(async () => {
+  gate = await Gate.open("Refusal review", "review-setup");
+});
+
+test.afterAll(async () => {
+  await gate?.close();
+});
+
+const inspector = (page: Page) => page.getByRole("complementary", { name: "Inspector" });
+
+/** Upload a fresh page under `scenarioCase` and wait for the pipeline to settle. */
+async function uploadUnder(page: Page, scenarioCase: string, title: string, alternates: string[]) {
+  chapterNumber += 1;
+  await mockControl(gate.api, { action: "load", file: SCENARIO, case: scenarioCase });
+  await clearJournal(gate.api);
+  await gate.app.updateSettings({
+    tlRefusalFallbackModels: alternates,
+    refusalFields: true,
+    useFallbackModels: true,
+  });
+  return gate.uploadPage(page, chapterNumber, title, VARIANT_BASE + chapterNumber);
+}
+
+/** The shared starting point: a page with B and C declined everywhere and open for review. */
+async function pageWithOpenDeclines(page: Page, scenarioCase: string, title: string, dir: string) {
+  const uploaded = await uploadUnder(page, scenarioCase, title, [F]);
+  await gate.waitForQuiet(uploaded.imageId, BASE_TRACE.length);
+  const journal = await mockJournal(gate.api);
+  saveEvidence(dir, "journal-initial.json", journal);
+  const calls = translationCalls(journal).map(shape);
+  expect([calls[0], calls[1], ...calls.slice(2).sort()]).toEqual(BASE_TRACE);
+  const regions = await gate.regions(uploaded.pageId);
+  expect(regions.B.translationFailed).toBe(true);
+  expect(regions.C.translationFailed).toBe(true);
+  await gate.waitForRender(uploaded.chapterId);
+  return { ...uploaded, regions };
+}
+
+/** Open regions on a page by the server's review rows (0 when the page has none). */
+async function openRegions(pageId: string): Promise<number> {
+  const { reviewPages } = await gate.app.activeJobs();
+  const rows = (Array.isArray(reviewPages) ? reviewPages : []) as { pageId: string; openRegions: number }[];
+  return rows.find((r) => r.pageId === pageId)?.openRegions ?? 0;
+}
+
+async function selectIssue(page: Page, region: Region) {
+  await page
+    .getByRole("list", { name: "Issues on this page" })
+    .getByRole("button", { name: `#${region.bubbleReadingOrder}: ${DECLINED}` })
+    .click();
+}
+
+async function moreRetryOptions(page: Page) {
+  const toggle = inspector(page).getByRole("button", { name: /^More retry options/ });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+
+interface RedoCase {
+  name: string;
+  scenarioCase: string;
+  run: (page: Page) => Promise<void>;
+  /** The redo's translation calls, in order; every one must target C alone. */
+  trace: string[];
+  /** C's text afterwards, or null when it stays declined. */
+  result: string | null;
+}
+
+const REDOS: RedoCase[] = [
+  {
+    name: "default redo",
+    scenarioCase: "redo-default",
+    run: (page) => inspector(page).getByRole("button", { name: "Redo translation", exact: true }).click(),
+    trace: [`${P} full C`],
+    result: "Line C redo",
+  },
+  {
+    name: "bare redo (no context)",
+    scenarioCase: "redo-bare",
+    run: async (page) => {
+      await moreRetryOptions(page);
+      await inspector(page).getByRole("button", { name: "No context", exact: true }).click();
+    },
+    trace: [`${P} bare C`],
+    result: "Line C bare redo",
+  },
+  {
+    name: "alternate redo (try another model)",
+    scenarioCase: "redo-alternate",
+    run: (page) => inspector(page).getByRole("button", { name: "Try another model", exact: true }).click(),
+    trace: [`${F} full C`, `${F} bare C`],
+    result: "Line C redo from F",
+  },
+  {
+    name: "combined redo (no context + fallback)",
+    scenarioCase: "redo-combined",
+    run: async (page) => {
+      await moreRetryOptions(page);
+      await inspector(page).getByRole("button", { name: "No context + fallback", exact: true }).click();
+    },
+    trace: [`${F} bare C`],
+    result: null,
+  },
+];
+
+for (const redo of REDOS) {
+  test(`redo from the Reader: ${redo.name}`, async ({ page }) => {
+    const dir = `review-${redo.scenarioCase}`;
+    const title = `review ${redo.name}`;
+    const { chapterId, pageId, imageId, regions: before } = await pageWithOpenDeclines(
+      page,
+      redo.scenarioCase,
+      title,
+      dir,
+    );
+
+    await gate.openReaderFromQueue(page, chapterId, title);
+    await gate.reviewList(page, 2);
+    await selectIssue(page, before.C);
+    await page.screenshot({ path: evidencePath(dir, "selected.png") });
+
+    await clearJournal(gate.api);
+    const redoResponse = page.waitForResponse(
+      (r) => r.url().includes(`/ocr-regions/${before.C.id}/redo`) && r.request().method() === "POST",
+    );
+    await redo.run(page);
+    const response = await redoResponse;
+    expect(response.ok(), `redo request: ${response.status()}`).toBeTruthy();
+    saveEvidence(dir, "redo-request.json", {
+      url: response.url().replace(/^.*\/api\//, "api/"),
+      status: response.status(),
+      body: await response.json().catch(() => null),
+    });
+
+    await gate.waitForQuiet(imageId, redo.trace.length);
+    const journal = await mockJournal(gate.api);
+    saveEvidence(dir, "journal-redo.json", journal);
+    expect(journal.unexpected).toBe(0);
+    expect(journal.exhausted).toEqual([]);
+    // The wire: exactly the redo's requests, each for C alone.
+    expect(translationCalls(journal).map(shape)).toEqual(redo.trace);
+
+    const after = await gate.regions(pageId);
+    saveEvidence(dir, "regions-after.json", after);
+    // Siblings are untouched.
+    expect(after.A.translatedText).toBe(before.A.translatedText);
+    expect(after.D.translatedText).toBe(before.D.translatedText);
+    expect(after.B.translationFailed).toBe(true);
+    expect(after.B.translatedText ?? "").toBe("");
+    if (redo.result === null) {
+      expect(after.C.translationFailed, "C stays declined").toBe(true);
+      expect(after.C.translatedText ?? "", "no decline lands in C's text").toBe("");
+    } else {
+      expect(after.C.translatedText).toBe(redo.result);
+      expect(after.C.translationFailed ?? false).toBe(false);
+    }
+
+    // After a reload the still-open declines are listed again, and only those.
+    await page.reload();
+    await page.waitForLoadState("networkidle");
+    await gate.reviewList(page, redo.result === null ? 2 : 1);
+    await page.screenshot({ path: evidencePath(dir, "after-reload.png") });
+  });
+}
+
+test("fallback off and an empty list each explain why, and send nothing", async ({ page }) => {
+  const dir = "review-unavailable";
+  const title = "review unavailable alternates";
+  const { chapterId, regions } = await pageWithOpenDeclines(page, "open-declines", title, dir);
+  await clearJournal(gate.api);
+
+  const cases = [
+    {
+      changes: { useFallbackModels: false },
+      reason: "Use Fallback Models is off for this chapter.",
+      shot: "fallbacks-off.png",
+    },
+    {
+      changes: { useFallbackModels: true, tlRefusalFallbackModels: [] },
+      reason: "No distinct fallback model is configured for this provider.",
+      shot: "empty-list.png",
+    },
+  ];
+  await gate.openReaderFromQueue(page, chapterId, title);
+  for (const c of cases) {
+    await gate.app.updateSettings(c.changes);
+    await page.reload();
+    await page.waitForLoadState("networkidle");
+    await gate.reviewList(page, 2);
+    await selectIssue(page, regions.C);
+    const button = inspector(page).getByRole("button", { name: "Try another model", exact: true });
+    await expect(button).toBeDisabled();
+    await expect(inspector(page).getByText(`Try another model is unavailable: ${c.reason}`)).toBeVisible();
+    await page.screenshot({ path: evidencePath(dir, c.shot) });
+  }
+  // A disabled control sends nothing: no alternate (or any translation) call went out.
+  await page.waitForTimeout(3000);
+  expect(translationCalls(await mockJournal(gate.api))).toEqual([]);
+});
+
+test("resolving the last open decline clears its Queue row without new work", async ({ page }) => {
+  const dir = "review-resolve";
+  const title = "review resolve last";
+  const { chapterId, pageId, imageId, regions } = await pageWithOpenDeclines(page, "open-declines", title, dir);
+  await clearJournal(gate.api);
+  expect(await openRegions(pageId)).toBe(2);
+
+  await gate.openReaderFromQueue(page, chapterId, title);
+  await gate.reviewList(page, 2);
+  for (const [target, remaining] of [
+    ["B", 1],
+    ["C", 0],
+  ] as const) {
+    await selectIssue(page, regions[target]);
+    await inspector(page).getByRole("button", { name: "Keep original", exact: true }).click();
+    // The server's count of open regions on this page (the Queue's review rows) drops.
+    await expect.poll(() => openRegions(pageId), { timeout: 30_000 }).toBe(remaining);
+    await page.reload();
+    await page.waitForLoadState("networkidle");
+    await gate.reviewList(page, remaining);
+  }
+  await page.screenshot({ path: evidencePath(dir, "all-settled.png") });
+
+  // The Queue's review row for this page is gone, and resolving started no job and no call.
+  await gate.openQueue(page, chapterId);
+  await expect(page.getByRole("button", { name: new RegExp(`· ${title} in Reader$`) })).toHaveCount(0);
+  await page.screenshot({ path: evidencePath(dir, "queue.png") });
+  const { jobs } = await gate.app.activeJobs();
+  expect(jobs.filter((j) => j.imageId === imageId)).toEqual([]);
+  expect(translationCalls(await mockJournal(gate.api))).toEqual([]);
+});
+
+test("a provider block on one page does not park the next clean page", async ({ page }) => {
+  const dir = "review-blocked-then-clean";
+  const first = await uploadUnder(page, "blocked-then-clean", "review blocked page", [F]);
+  await gate.waitForQuiet(first.imageId, 1);
+  let journal = await mockJournal(gate.api);
+  saveEvidence(dir, "journal-blocked.json", journal);
+  // The block stops the page's scope: one call, no alternate, no bare retries.
+  expect(translationCalls(journal).map(shape)).toEqual([`${P} full A+B+C+D`]);
+  expect(journal.unconsumedRequired).toEqual([]);
+  const blocked = await gate.regions(first.pageId);
+  saveEvidence(dir, "regions-blocked.json", blocked);
+  for (const region of Object.values(blocked)) {
+    expect(region.translationFailed).toBe(true);
+    expect(region.translatedText ?? "").toBe("");
+  }
+
+  // The next page, uploaded straight after, is translated on the same provider.
+  chapterNumber += 1;
+  await clearJournal(gate.api);
+  const second = await gate.uploadPage(page, chapterNumber, "review clean page", VARIANT_BASE + chapterNumber);
+  await gate.waitForQuiet(second.imageId, 1);
+  journal = await mockJournal(gate.api);
+  saveEvidence(dir, "journal-clean.json", journal);
+  expect(translationCalls(journal).map(shape)).toEqual([`${P} full A+B+C+D`]);
+  const clean = await gate.regions(second.pageId);
+  for (const target of ["A", "B", "C", "D"]) {
+    expect(clean[target].translatedText).toBe(`Line ${target}`);
+  }
+});
+
+test("hybrid QA: a missing vision verdict keeps the prepared edit", async ({ page }) => {
+  const dir = "review-hybrid-missing-vision";
+  const uploaded = await uploadUnder(page, "hybrid-missing-vision", "review hybrid missing vision", []);
+  await gate.waitForQuiet(uploaded.imageId, 1);
+  await expect
+    .poll(async () => (await mockJournal(gate.api)).requests.some((r) => r.task === "qa_vision"), { timeout: 120_000 })
+    .toBe(true);
+  await gate.waitForQuiet(uploaded.imageId, 1);
+  const journal = await mockJournal(gate.api);
+  saveEvidence(dir, "journal.json", journal);
+  const tasks = journal.requests.map((r) => r.task);
+  // Text QA, then the bound render is judged by vision QA (an image on the request).
+  expect(tasks.indexOf("qa_text")).toBeGreaterThanOrEqual(0);
+  expect(tasks.indexOf("qa_vision")).toBeGreaterThan(tasks.indexOf("qa_text"));
+  expect(journal.requests.find((r) => r.task === "qa_vision")?.image).toBe(true);
+
+  const regions = await gate.regions(uploaded.pageId);
+  const { jobs } = await gate.app.activeJobs();
+  saveEvidence(dir, "regions.json", regions);
+  saveEvidence(dir, "active-jobs.json", jobs.filter((j) => j.imageId === uploaded.imageId));
+  console.log(
+    "hybrid missing vision:",
+    JSON.stringify({
+      qa: Object.fromEntries(Object.entries(regions).map(([t, r]) => [t, [r.qaStatus, r.translatedText]])),
+      jobs: jobs.filter((j) => j.imageId === uploaded.imageId).map((j) => [j.type, j.status, j.error]),
+    }),
+  );
+  // The text pass's prepared fix stays, though the vision verdict never came.
+  expect(regions.A.translatedText).toBe("Line A fixed");
+});
