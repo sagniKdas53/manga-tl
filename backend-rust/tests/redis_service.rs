@@ -1,11 +1,14 @@
 //! Redis integration tests against a REAL server (local compose valkey on 6379 or the CI
 //! service container). Skipped unless REDIS_TEST_ADDR is set (e.g. "127.0.0.1:6379").
 
+mod common;
+
 use futures_util::StreamExt;
 use manga_backend::redis_service::{PROVIDER_CONFIG_CHANNEL, RedisService};
 
 async fn service() -> Option<RedisService> {
     let addr = std::env::var("REDIS_TEST_ADDR").ok()?;
+    common::assert_disposable_services();
     let (host, port) = addr.split_once(':')?;
     RedisService::connect(host, port.parse().expect("numeric port"))
         .await

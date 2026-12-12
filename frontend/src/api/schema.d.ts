@@ -1801,6 +1801,12 @@ export interface components {
             ocrTextAngle?: boolean;
             /** @description Cleanup erases the outline or glow round lettering on art; default true. Applies to pages cleaned from now on (Redo OCR). */
             cleanupHaloGrow?: boolean;
+            /** @description Translation asks the model for `refused` and `refusalReason` on every region; default false. Global only. Applies to jobs queued from now on. */
+            refusalFields?: boolean;
+            /** @description Vision QA judges a sheet of region crops instead of the whole page; default false. Global only. Applies to jobs queued from now on. */
+            qaVisionCrops?: boolean;
+            /** @description With qaVisionCrops on, a region that cannot be cropped is left out of vision QA and flagged for review instead of the whole page being sent; default false. Global only. */
+            qaSkipUncroppable?: boolean;
             /**
              * Format: int32
              * @description Padding is never less than this many px (0 = no floor; at most a quarter of the box).
@@ -3351,6 +3357,8 @@ export interface operations {
         parameters: {
             query: {
                 type: string;
+                bareContext?: boolean;
+                startAtFallback?: boolean;
             };
             header?: never;
             path: {

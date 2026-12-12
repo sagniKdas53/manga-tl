@@ -4,6 +4,8 @@
 //!
 //! Requires REAL Postgres + Valkey + MinIO (env-gated like every integration suite).
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -14,7 +16,6 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use manga_backend::config::{Config, DatabaseConfig, MinioConfig, RedisConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::redis_service::RedisService;
@@ -41,7 +42,7 @@ fn db_config_from_env() -> Option<DatabaseConfig> {
 }
 
 async fn app() -> Option<(Router, sqlx::PgPool, AppState)> {
-    let pool = db::connect(&db_config_from_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_env()?).await.ok()?;
     let addr = std::env::var("REDIS_TEST_ADDR").ok()?;
     let (host, port) = addr.split_once(':')?;
     let redis = Arc::new(
@@ -78,6 +79,11 @@ async fn app() -> Option<(Router, sqlx::PgPool, AppState)> {
     };
     let storage = MinioService::new(&minio);
     storage.ensure_bucket().await;
+    // Every seeded page shares this original: the render sweep skips a page whose original is gone.
+    storage
+        .upload_bytes("originals/review.png", b"png".to_vec(), "image/png")
+        .await
+        .expect("upload original");
     let state = AppState::new(
         config,
         pool.clone(),
@@ -945,4 +951,91 @@ async fn merged_fragments_are_cleaned_and_translated_as_one_block() {
         .await
         .unwrap();
     cleanup_series(&pool, series_id).await;
+}
+
+/// A page whose original has gone from storage can never render. The sweep used to queue it, let it
+/// fail its attempts, wait five minutes and queue it again for ever; "Clear queue" only brought it
+/// back sooner. But storage that cannot be *asked* must not stop renders.
+#[tokio::test]
+async fn a_page_with_no_original_is_not_queued_for_render() {
+    let _serial = SERIAL.lock().await;
+    let Some((_app, pool, state)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL/REDIS_TEST_ADDR not set");
+        return;
+    };
+    let mut pages = Vec::new();
+    for _ in 0..3 {
+        let (series_id, page_id, image_id, ocr_layer, tl_layer) = seed_page(&pool).await;
+        let boxed = (20, 20, 100, 60);
+        let layers = (ocr_layer, tl_layer);
+        seed_region(
+            &pool,
+            page_id,
+            layers,
+            1,
+            boxed,
+            "こんにちは",
+            "Hello",
+            None,
+        )
+        .await;
+        pages.push((series_id, page_id, image_id));
+    }
+    let [kept, lost, unasked] = [pages[0], pages[1], pages[2]];
+    let point_at_nothing =
+        "UPDATE images SET storage_path = 'originals/never-uploaded.png' WHERE id = $1";
+    let make_stale = "UPDATE pages SET last_edited_at = now() - interval '1 hour' WHERE id = $1";
+
+    sqlx::query(point_at_nothing)
+        .bind(lost.2)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for page in [kept, lost] {
+        sqlx::query(make_stale)
+            .bind(page.1)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    manga_backend::jobs::recovery::process_pending_renders(&state).await;
+    assert_eq!(
+        pending_renders(&pool, kept.2).await,
+        1,
+        "a page with its original renders"
+    );
+    assert_eq!(
+        pending_renders(&pool, lost.2).await,
+        0,
+        "nothing to render from"
+    );
+
+    // Same missing file, but storage cannot be reached to say so: behave as before.
+    let mut offline = state.clone();
+    offline.storage = std::sync::Arc::new(MinioService::new(&MinioConfig {
+        endpoint: "http://127.0.0.1:1".into(),
+        external_url: None,
+        access_key: Some("minioadmin".into()),
+        secret_key: Some("minioadmin".into()),
+    }));
+    sqlx::query(point_at_nothing)
+        .bind(unasked.2)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(make_stale)
+        .bind(unasked.1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    manga_backend::jobs::recovery::process_pending_renders(&offline).await;
+    assert_eq!(
+        pending_renders(&pool, unasked.2).await,
+        1,
+        "a storage outage is not a lost file"
+    );
+
+    for page in pages {
+        cleanup_series(&pool, page.0).await;
+    }
 }

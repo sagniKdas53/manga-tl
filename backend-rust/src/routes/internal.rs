@@ -863,6 +863,10 @@ pub async fn translation_callback(
         return internal_error_text("imageId missing or unparsable");
     };
 
+    let page_uuid = payload
+        .get("pageId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
     // Inject the echoed pageId into the first translation entry so the coordinator can
     // resolve the right page (an image may back pages in several chapters).
     let raw_page_id = payload
@@ -898,7 +902,12 @@ pub async fn translation_callback(
         )
         .await
     {
-        Ok(()) => StatusCode::OK.into_response(),
+        Ok(()) => {
+            if let Some(record) = payload.get("refusalAb") {
+                record_refusal_run(&state, &identity, image_id, page_uuid, record).await;
+            }
+            StatusCode::OK.into_response()
+        }
         Err(err) => {
             tracing::error!("Error processing translation callback: {err}");
             coordinator::mark_claimed_callback_failed(&state, &identity.job_id, &err).await;
@@ -1376,7 +1385,13 @@ async fn apply_cleanup_callback(
 
     if problems.is_empty()
         && let Some(region_id) = region_follow_up
-        && let Err(err) = coordinator::trigger_redo(state, region_id, "translation").await
+        && let Err(err) = coordinator::trigger_redo(
+            state,
+            region_id,
+            "translation",
+            coordinator::RedoOptions::default(),
+        )
+        .await
     {
         tracing::error!(
             "Region {region_id} was cleaned after a merge but its translation could not be queued: {err}"
@@ -1719,6 +1734,84 @@ async fn emit_qa_notification(
         .await;
 }
 
+/// One row per translation run for the refusal-channel A/B (`translation_refusal_runs`).
+///
+/// Written only for the attempt whose result was applied. The translation handler answers `Ok`
+/// for a stale attempt and for a repeated delivery too, applying nothing, so `Ok` alone does not
+/// say this run counted; the job row does. The first applied record stands -- a repeat of the same
+/// attempt carries the same record anyway.
+///
+/// Never fails the callback: the translations are already applied, and losing a measurement must
+/// not make the worker retry a page.
+async fn record_refusal_run(
+    state: &AppState,
+    identity: &coordinator::CallbackIdentity,
+    image_id: Uuid,
+    page_id: Option<Uuid>,
+    record: &Value,
+) {
+    let Some(fields) = record.as_object() else {
+        return;
+    };
+    let text = |key: &str| {
+        fields
+            .get(key)
+            .and_then(Value::as_str)
+            .map(|value| value.chars().take(255).collect::<String>())
+    };
+    let outcome = |key: &str| {
+        fields
+            .get("outcomes")
+            .and_then(|outcomes| outcomes.get(key))
+            .and_then(Value::as_i64)
+            .and_then(|count| i32::try_from(count).ok())
+            .unwrap_or(0)
+    };
+    let regions = fields
+        .get("regions")
+        .and_then(Value::as_i64)
+        .and_then(|count| i32::try_from(count).ok())
+        .unwrap_or(0);
+    let refusals = fields
+        .get("refusals")
+        .filter(|list| list.is_array())
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+    let job_id = identity.job_id.as_str();
+    let result = sqlx::query(
+        "INSERT INTO translation_refusal_runs (job_id, image_id, page_id, channel, tl_provider, \
+           tl_model, use_fallback_models, response_format, regions, translated, refused, \
+           unreadable, unavailable, rejected, refusals) \
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15 \
+         WHERE EXISTS (SELECT 1 FROM jobs WHERE id = $1 AND callback_applied_at IS NOT NULL \
+                         AND attempt = $16 AND input_generation = $17 AND lease_token = $18) \
+         ON CONFLICT (job_id) DO NOTHING",
+    )
+    .bind(job_id)
+    .bind(image_id)
+    .bind(page_id)
+    .bind(text("channel").unwrap_or_else(|| "off".into()))
+    .bind(text("tlProvider"))
+    .bind(text("tlModel"))
+    .bind(fields.get("useFallbackModels").and_then(Value::as_bool))
+    .bind(text("responseFormat"))
+    .bind(regions)
+    .bind(outcome("translated"))
+    .bind(outcome("refused"))
+    .bind(outcome("unreadable"))
+    .bind(outcome("unavailable"))
+    .bind(outcome("rejected"))
+    .bind(refusals)
+    .bind(identity.attempt)
+    .bind(identity.input_generation)
+    .bind(&identity.lease_token)
+    .execute(&state.pool)
+    .await;
+    if let Err(err) = result {
+        tracing::warn!("Could not record the refusal A/B run for job {job_id}: {err}");
+    }
+}
+
 /// POST /api/internal/ocr-regions/{id}/callback — single-region redo result.
 pub async fn region_callback(
     State(state): State<AppState>,
@@ -1751,7 +1844,31 @@ pub async fn region_callback(
         return internal_error_text("payload must be an object");
     };
 
-    let translated = fields.contains_key("translatedText");
+    // Which redo this callback belongs to, and -- separately -- whether it produced anything.
+    //
+    // These were one flag (`contains_key("translatedText")`), which made them impossible to tell
+    // apart: the worker had to send the key even on failure, or the claim below would look up a
+    // `region-redo-ocr` job, mismatch the real `region-redo-tl` one and return NotCurrent (see
+    // claim_callback_tx), answer 409, and send the worker into an RQ retry. So the worker sends
+    // `redoType` now; `contains_key` stays as the fallback for a worker that predates it.
+    let redo_type = fields.get("redoType").and_then(Value::as_str);
+    let translated = match redo_type {
+        Some(kind) => kind.eq_ignore_ascii_case("translation"),
+        None => fields.contains_key("translatedText"),
+    };
+    let translation_failed_flag = fields
+        .get("translationFailed")
+        .and_then(Value::as_str)
+        .map(|s| s.eq_ignore_ascii_case("true"))
+        .or_else(|| fields.get("translationFailed").and_then(Value::as_bool))
+        .unwrap_or(false);
+    // A refusal, a provider failure or an empty string are all "this attempt said nothing".
+    let produced = translated
+        && !translation_failed_flag
+        && fields
+            .get("translatedText")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty());
 
     // Resolved once and reused: the claim below and the cost write both need it.
     let image_id: Option<Uuid> = sqlx::query_scalar(
@@ -1820,30 +1937,58 @@ pub async fn region_callback(
         }
     }
 
+    // A redo that produced nothing leaves the previous translation exactly as it was.
+    //
+    // Why a redo produced nothing, for the Reader to show. This route has its own UPDATE -- the
+    // page-translation path in `coordinator.rs` is a different statement -- so the reason has to
+    // be written here too, or a refused redo reports nothing and looks exactly like a redo that
+    // quietly did nothing. Written only on a translation redo (`$6`), because an OCR redo says
+    // nothing about translation, and cleared whenever the redo produced text (`$4`). A redo that
+    // fails without stating a reason keeps the last one stated.
+    let failure_reason = fields
+        .get("failureReason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(|reason| reason.chars().take(32).collect::<String>());
+    let refusal_detail = fields
+        .get("refusalDetail")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|detail| !detail.is_empty())
+        .map(|detail| detail.chars().take(500).collect::<String>());
+
+    // This used to write `translated_text = $5` whenever the key was present and, in the same
+    // breath, `translation_failed = FALSE` -- so a failed redo nulled a good translation *and*
+    // cleared the flag that marks it unusable. One click on "Redo TL" against a model that
+    // refuses was enough to lose the text, which is what made the bare and no-fallback variants
+    // unsafe to offer. `translation_failed` is raised only when there is nothing to fall back on.
     if let Err(err) = sqlx::query(
         "UPDATE ocr_regions SET \
            text = COALESCE($2, text), \
            detected_language = COALESCE($3, detected_language), \
            translated_text = CASE WHEN $4 THEN $5 ELSE translated_text END, \
-           translation_failed = CASE WHEN $4 THEN FALSE WHEN $6 THEN $7 ELSE translation_failed END, \
-           confidence = COALESCE($8, confidence) \
+           translation_failed = CASE WHEN $4 THEN FALSE \
+                                     WHEN $6 AND (translated_text IS NULL OR translated_text = '') THEN TRUE \
+                                     ELSE translation_failed END, \
+           confidence = COALESCE($7, confidence), \
+           translation_failure_reason = CASE WHEN $4 THEN NULL \
+                                            WHEN $6 THEN $8 \
+                                            ELSE translation_failure_reason END, \
+           translation_refusal_detail = CASE WHEN $4 THEN NULL \
+                                            WHEN $6 THEN COALESCE($9, translation_refusal_detail) \
+                                            ELSE translation_refusal_detail END \
          WHERE id = $1",
     )
     .bind(region_id)
     .bind(fields.get("text").and_then(Value::as_str))
     .bind(fields.get("detectedLanguage").and_then(Value::as_str))
-    .bind(translated)
+    .bind(produced)
     .bind(fields.get("translatedText").and_then(Value::as_str))
-    .bind(fields.contains_key("translationFailed"))
-    .bind(
-        fields
-            .get("translationFailed")
-            .and_then(Value::as_str)
-            .map(|s| s.eq_ignore_ascii_case("true"))
-            .or_else(|| fields.get("translationFailed").and_then(Value::as_bool))
-            .unwrap_or(false),
-    )
+    .bind(translated)
     .bind(fields.get("confidence").and_then(Value::as_f64))
+    .bind(&failure_reason)
+    .bind(&refusal_detail)
     .execute(&mut *tx)
     .await
     {
@@ -1863,18 +2008,39 @@ pub async fn region_callback(
     } else {
         ("ocr", fields.get("text").and_then(Value::as_str))
     };
+    // No overlay for a redo that produced nothing. The overlay is a new layer at the top of the
+    // stack, visible for a translation, carrying this redo's text -- so writing one with no text
+    // would cover the reading it was meant to replace with a blank, which is the same data loss
+    // the UPDATE above now avoids, arriving by a different route. There is also nothing to record:
+    // an overlay exists to let someone compare two readings, and a refusal is not a reading.
+    //
+    // Only the overlay is skipped. The attempt was still paid for, and its cost is saved below in
+    // the same transaction as the claim: returning here, as this once did, committed the claim and
+    // dropped the cost, and a redelivery could not repair it because the callback was applied.
+    let has_text = new_text.is_some_and(|text| !text.trim().is_empty());
+    if !has_text {
+        tracing::info!(
+            "Region {region_id} {layer_type} redo produced no text; keeping the previous reading \
+             and writing no overlay"
+        );
+    }
+
     // Ok(None) means there was nothing to supersede, which is fine. An Err means the history layer
     // genuinely failed to write, and acknowledging that would leave the canonical text changed with
     // no record of what it replaced and no retry able to repair it.
-    match coordinator::create_region_redo_overlay(
-        &mut tx,
-        region_id,
-        new_text,
-        layer_type,
-        claim_job_id,
-    )
-    .await
-    {
+    let overlay = if has_text {
+        coordinator::create_region_redo_overlay(
+            &mut tx,
+            region_id,
+            new_text,
+            layer_type,
+            claim_job_id,
+        )
+        .await
+    } else {
+        Ok(None)
+    };
+    match overlay {
         // A new overlay changes what the page draws, so the page advances with it; otherwise the
         // render and export kept showing the reading this redo replaced.
         Ok(Some(_)) => {
@@ -1945,8 +2111,16 @@ pub async fn region_callback(
     // Enqueued after the commit, so it cannot be rolled back once queued. The cost of that
     // ordering is that a failure here leaves a re-read page with its old translation and no
     // retry to fix it — logged loudly, and recoverable by redoing the translation by hand.
-    if !translated
-        && let Err(err) = coordinator::trigger_redo(&state, region_id, "translation").await
+    // Only after a re-read that produced text: an empty one changed nothing to re-translate.
+    if has_text
+        && !translated
+        && let Err(err) = coordinator::trigger_redo(
+            &state,
+            region_id,
+            "translation",
+            coordinator::RedoOptions::default(),
+        )
+        .await
     {
         tracing::error!(
             "Region {region_id} was re-read but its translation could not be requeued ({err}) \

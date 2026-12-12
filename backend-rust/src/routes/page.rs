@@ -2395,7 +2395,26 @@ pub async fn redo_ocr_region(
             .into_response();
     };
 
-    match crate::jobs::coordinator::trigger_redo(&state, id, redo_type).await {
+    // Two optional switches for a translation redo, from the Element Inspector's "More retry
+    // options" row. Query parameters on the existing route: the handler already takes the query
+    // as a map, and the frontend posts with no body.
+    let flag = |name: &str| {
+        params
+            .get(name)
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false)
+    };
+    let options = crate::jobs::coordinator::RedoOptions {
+        bare_context: flag("bareContext"),
+        start_at_fallback: flag("startAtFallback"),
+    };
+
+    match crate::jobs::coordinator::trigger_redo(&state, id, redo_type, options).await {
         Ok(()) => {}
         Err(err) => {
             tracing::error!("Failed to trigger region redo: {err}");

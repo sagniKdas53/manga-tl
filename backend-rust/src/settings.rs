@@ -11,6 +11,8 @@
 
 use sqlx::PgPool;
 
+use crate::providers::ProviderConfigCache;
+
 /// Env-derived defaults, captured once at startup like Spring's @Value injection.
 #[derive(Debug, Clone)]
 pub struct PipelineDefaults {
@@ -97,6 +99,15 @@ pub struct GlobalSettings {
     /// Cleanup erases the outline or glow round lettering on art (`cleanupHaloGrow`, default on,
     /// as the worker's CLEANUP_HALO_GROW).
     pub cleanup_halo_grow: bool,
+    /// Translation asks the model to declare a refusal in `refused` + `refusalReason` on every
+    /// region (`refusalFields`, default off). Global only; the worker reads it from each job.
+    pub refusal_fields: bool,
+    /// Vision QA sees a sheet of region crops instead of the whole page (`qaVisionCrops`, default
+    /// off). Global only.
+    pub qa_vision_crops: bool,
+    /// With crops on, a region that cannot be cropped is left out of vision QA and flagged for
+    /// review, instead of the whole page being sent (`qaSkipUncroppable`, default off).
+    pub qa_skip_uncroppable: bool,
     /// ProviderConfigCache.getDefaultModel("local","ocr") once Phase 3 lands; until then
     /// only the PADDLEOCR_REC_MODEL fallback path exists (documented deviation).
     pub local_ocr_model: String,
@@ -237,42 +248,92 @@ pub async fn save_setting(pool: &PgPool, key: &str, value: &str) -> Result<(), s
     Ok(())
 }
 
-pub async fn load_global_settings(pool: &PgPool, defaults: &PipelineDefaults) -> GlobalSettings {
+/// A global model slot: the saved choice, else the deployment's env variable, else the model the
+/// provider catalog names as the default for `provider`.
+///
+/// Without the last step a fresh install showed every model blank -- `.env` ships those variables
+/// commented out -- and `qaMode: auto` with no models silently skipped QA.
+///
+/// Nothing is written back. A blank saved row counts as unset: the settings dialog saves every
+/// field, so a save made while a slot was blank leaves an empty string behind, and that must not
+/// keep the slot blank for good. With no catalog yet (the worker publishes it) the slot is empty.
+async fn model_setting(
+    pool: &PgPool,
+    providers: &ProviderConfigCache,
+    key: &str,
+    from_env: String,
+    provider: &str,
+    task: &str,
+) -> String {
+    let saved = setting_value(pool, key, "").await;
+    if !saved.trim().is_empty() {
+        return saved;
+    }
+    if !from_env.is_empty() {
+        return from_env;
+    }
+    providers
+        .get_default_model(provider, task)
+        .unwrap_or_default()
+}
+
+pub async fn load_global_settings(
+    pool: &PgPool,
+    defaults: &PipelineDefaults,
+    providers: &ProviderConfigCache,
+) -> GlobalSettings {
     // Compose ships these two env vars with real values; application.yml defaults are
     // openrouter/auto. Empty env falls back to those same constants.
     let ocr_provider = or_default(defaults.ocr_provider.clone(), "openrouter");
     let tl_provider = or_default(defaults.tl_provider.clone(), "openrouter");
     let qa_provider = or_default(defaults.qa_provider.clone(), "openrouter");
 
+    // The providers come first: an unset model takes the default of the provider in force.
+    let ocr_provider = setting_value(pool, "ocrProvider", &ocr_provider).await;
+    let tl_provider = setting_value(pool, "tlProvider", &tl_provider).await;
+    let qa_provider = setting_value(pool, "qaProvider", &qa_provider).await;
+
     GlobalSettings {
-        ocr_model: setting_value(
+        ocr_model: model_setting(
             pool,
+            providers,
             "ocrModel",
-            &effective(&defaults.ocr_model, &defaults.ocr_model_list),
+            effective(&defaults.ocr_model, &defaults.ocr_model_list),
+            &ocr_provider,
+            "ocr",
         )
         .await,
-        ocr_provider: setting_value(pool, "ocrProvider", &ocr_provider).await,
-        tl_model: setting_value(
+        tl_model: model_setting(
             pool,
+            providers,
             "tlModel",
-            &effective(&defaults.tl_model, &defaults.tl_model_list),
+            effective(&defaults.tl_model, &defaults.tl_model_list),
+            &tl_provider,
+            "tl",
         )
         .await,
-        tl_provider: setting_value(pool, "tlProvider", &tl_provider).await,
-        qa_llm_model: setting_value(
+        qa_llm_model: model_setting(
             pool,
+            providers,
             "qaLlmModel",
-            &effective(&defaults.qa_llm_model, &defaults.qa_llm_model_list),
+            effective(&defaults.qa_llm_model, &defaults.qa_llm_model_list),
+            &qa_provider,
+            "qaLLM",
         )
         .await,
         qa_mode: setting_value(pool, "qaMode", "auto").await,
-        qa_provider: setting_value(pool, "qaProvider", &qa_provider).await,
-        qa_vlm_model: setting_value(
+        qa_vlm_model: model_setting(
             pool,
+            providers,
             "qaVlmModel",
-            &effective(&defaults.qa_vlm_model, &defaults.qa_vlm_model_list),
+            effective(&defaults.qa_vlm_model, &defaults.qa_vlm_model_list),
+            &qa_provider,
+            "qaVLM",
         )
         .await,
+        ocr_provider,
+        tl_provider,
+        qa_provider,
         routing_strategy: setting_value(pool, "routingStrategy", "lowest-cost").await,
         use_fallback_models: setting_value(pool, "useFallbackModels", "true").await == "true",
         cleanup_mode: cleanup_mode(&setting_value(pool, "cleanupMode", "auto").await),
@@ -285,6 +346,12 @@ pub async fn load_global_settings(pool: &PgPool, defaults: &PipelineDefaults) ->
         ),
         ocr_text_angle: setting_value(pool, "ocrTextAngle", "true").await.trim() != "false",
         cleanup_halo_grow: setting_value(pool, "cleanupHaloGrow", "true").await.trim() != "false",
+        refusal_fields: setting_value(pool, "refusalFields", "false").await.trim() == "true",
+        qa_vision_crops: setting_value(pool, "qaVisionCrops", "false").await.trim() == "true",
+        qa_skip_uncroppable: setting_value(pool, "qaSkipUncroppable", "false")
+            .await
+            .trim()
+            == "true",
         local_ocr_model: defaults.paddle_rec_model.clone(),
     }
 }

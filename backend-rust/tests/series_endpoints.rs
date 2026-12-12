@@ -2,6 +2,8 @@
 //! wire contract: language fallbacks, 409 duplicates, resolved model slots, pagination,
 //! ADMIN-only series deletion, cover recalculation.
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -10,7 +12,6 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use manga_backend::config::{DatabaseConfig, MinioConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::state::AppState;
@@ -35,7 +36,7 @@ fn db_config_from_env() -> Option<DatabaseConfig> {
 }
 
 async fn app() -> Option<(Router, sqlx::PgPool, JwtUtils)> {
-    let pool = db::connect(&db_config_from_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_env()?).await.ok()?;
     let config = manga_backend::config::Config {
         context_path: "/tlhub".into(),
         port: 0,

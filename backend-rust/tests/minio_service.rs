@@ -12,6 +12,8 @@
 //!
 //! CI (ci-cargo.yml) starts the same image with `docker run` and exports the same variables.
 
+mod common;
+
 use manga_backend::config::MinioConfig;
 use manga_backend::minio::MinioService;
 use tokio::io::AsyncReadExt;
@@ -29,6 +31,7 @@ fn test_service() -> Option<MinioService> {
         );
         return None;
     };
+    common::assert_disposable_services();
     Some(MinioService::new(&MinioConfig {
         endpoint,
         external_url: None,

@@ -5,6 +5,9 @@ import Tooltip from "@mui/material/Tooltip";
 import IconButton from "@mui/material/IconButton";
 import Button from "@mui/material/Button";
 import CircularProgress from "@mui/material/CircularProgress";
+import Collapse from "@mui/material/Collapse";
+import ExpandLessIcon from "@mui/icons-material/ExpandLess";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import TextField from "@mui/material/TextField";
 import Select from "@mui/material/Select";
 import MenuItem from "@mui/material/MenuItem";
@@ -565,7 +568,14 @@ export interface ReaderRightSidebarProps extends Partial<LayerActions> {
   handleDeleteElement: (id: string) => void;
   ocrRegions: OcrRegion[];
   isRedoingRegionOcr: boolean;
-  handleRedoRegion: (region: OcrRegion, type: "ocr" | "translation") => void;
+  handleRedoRegion: (
+    region: OcrRegion,
+    type: "ocr" | "translation",
+    options?: { bareContext?: boolean; startAtFallback?: boolean },
+  ) => void;
+  /// The chapter's resolved "Use Fallback Models" setting. The fallback retry variants are
+  /// disabled when it is off rather than quietly overriding it -- the switch is the user's.
+  useFallbackModels?: boolean;
   isRedoingRegionTl: boolean;
   /** The page's review tally from the Reader: every issue seen here, settled or not. */
   reviewRows?: ReviewRow[];
@@ -602,6 +612,8 @@ const ReaderRightSidebar: React.FC<ReaderRightSidebarProps> = (props) => {
   );
   // The tab the user picked; until then Review when the page has issues, else Layers.
   const [pickedTab, setPickedTab] = React.useState<SidebarTab | null>(null);
+  // Collapsed by default: the common case stays two buttons.
+  const [retryOptionsOpen, setRetryOptionsOpen] = React.useState(false);
   // F3: groups start folded, so a page's re-run history takes one row.
   const [openGroups, setOpenGroups] = React.useState<Set<string>>(
     () => new Set(),
@@ -658,6 +670,7 @@ const ReaderRightSidebar: React.FC<ReaderRightSidebarProps> = (props) => {
     ocrRegions,
     isRedoingRegionOcr,
     handleRedoRegion,
+    useFallbackModels = true,
     isRedoingRegionTl,
     issues,
     reviewRows = [],
@@ -1620,6 +1633,143 @@ const ReaderRightSidebar: React.FC<ReaderRightSidebarProps> = (props) => {
                     </Button>
                   </Grid>
                 </Grid>
+              )}
+
+              {/* More retry options.
+               *
+               * "Redo TL" above sends the page's context on the pinned model. These three are the
+               * other corners of the same two choices, and they exist to be *measured*: clicking
+               * "bare" on a region a model refused is the cheapest test of whether the breadth of
+               * the prompt is what it is objecting to, and the result is evidence rather than a
+               * guess. Collapsed by default so the common case stays two buttons.
+               *
+               * The labels avoid "Redo translation", which the Review tab already uses for the
+               * whole-page action (regionIssues.ts).
+               */}
+              {selectedItem.regionId && (
+                <Box sx={{ mt: 1 }}>
+                  <Box
+                    sx={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      cursor: "pointer",
+                    }}
+                    onClick={() => setRetryOptionsOpen(!retryOptionsOpen)}
+                  >
+                    <FieldLabel htmlFor="more-retry-options">
+                      More retry options
+                    </FieldLabel>
+                    <IconButton
+                      id="more-retry-options"
+                      aria-label={
+                        retryOptionsOpen
+                          ? "Collapse more retry options"
+                          : "Expand more retry options"
+                      }
+                      aria-expanded={retryOptionsOpen}
+                      size="small"
+                    >
+                      {retryOptionsOpen ? (
+                        <ExpandLessIcon fontSize="small" />
+                      ) : (
+                        <ExpandMoreIcon fontSize="small" />
+                      )}
+                    </IconButton>
+                  </Box>
+                  {/* unmountOnExit: a collapsed Collapse keeps its children mounted, so
+                   * without it these three stay in the DOM as tab stops behind a shut row. */}
+                  <Collapse
+                    in={retryOptionsOpen}
+                    unmountOnExit
+                  >
+                    <Grid
+                      container
+                      spacing={1}
+                      sx={{ mt: 0.5 }}
+                    >
+                      {[
+                        {
+                          key: "bare",
+                          label: "No context",
+                          title:
+                            "Translate this region from its own source text alone — no page " +
+                            "context, no series metadata. Same model.",
+                          options: { bareContext: true },
+                          needsFallback: false,
+                        },
+                        {
+                          key: "fallback",
+                          label: "Fallback model",
+                          title:
+                            "Translate this region with the page's context, starting one rung " +
+                            "down the model ladder.",
+                          options: { startAtFallback: true },
+                          needsFallback: true,
+                        },
+                        {
+                          key: "bare-fallback",
+                          label: "No context + fallback",
+                          title:
+                            "Translate this region from its own source text alone, one rung down " +
+                            "the model ladder.",
+                          options: { bareContext: true, startAtFallback: true },
+                          needsFallback: true,
+                        },
+                      ].map((variant) => {
+                        const blocked =
+                          variant.needsFallback && !useFallbackModels;
+                        const button = (
+                          <Button
+                            fullWidth
+                            variant="outlined"
+                            size="small"
+                            style={{
+                              justifyContent: "center",
+                              fontSize: "11px",
+                              padding: "6px 4px",
+                              height: "32px",
+                              textTransform: "none",
+                            }}
+                            disabled={isRedoingRegionTl || blocked}
+                            onClick={() => {
+                              const actualRegion = ocrRegions.find(
+                                (r) => r.id === selectedItem.regionId,
+                              );
+                              if (actualRegion)
+                                handleRedoRegion(
+                                  actualRegion,
+                                  "translation",
+                                  variant.options,
+                                );
+                            }}
+                          >
+                            {variant.label}
+                          </Button>
+                        );
+                        return (
+                          <Grid
+                            size={12}
+                            key={variant.key}
+                          >
+                            {/* A disabled MUI Button swallows `title`, so the tooltip goes on a
+                             * wrapper (the same reason LayerPanelMenus.tsx wraps its own). */}
+                            <span
+                              title={
+                                blocked
+                                  ? "This chapter has Use Fallback Models switched off"
+                                  : variant.title
+                              }
+                              style={{ display: "block" }}
+                            >
+                              {button}
+                            </span>
+                          </Grid>
+                        );
+                      })}
+                    </Grid>
+                  </Collapse>
+                </Box>
               )}
             </SidebarSection>
 

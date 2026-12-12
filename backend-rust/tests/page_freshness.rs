@@ -1,7 +1,9 @@
 //! Real-PostgreSQL contract for transactional page-render freshness.
 
+mod common;
+
 use manga_backend::config::DatabaseConfig;
-use manga_backend::{db, page_freshness::advance_page_revision};
+use manga_backend::page_freshness::advance_page_revision;
 use uuid::Uuid;
 
 fn db_config_from_env() -> DatabaseConfig {
@@ -31,7 +33,7 @@ fn db_config_from_env() -> DatabaseConfig {
 
 #[tokio::test]
 async fn page_revision_commits_with_its_caller_transaction() {
-    let pool = db::connect(&db_config_from_env())
+    let pool = common::connect(&db_config_from_env())
         .await
         .expect("isolated Postgres must be reachable");
 

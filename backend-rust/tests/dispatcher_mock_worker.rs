@@ -6,6 +6,8 @@
 //! Mutates jobs rows ⇒ runs ONLY against JOBS_E2E_DATABASE_URL (throwaway DB),
 //! like jobs_endpoints.rs.
 
+mod common;
+
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -16,7 +18,6 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use manga_backend::config::{DatabaseConfig, MinioConfig};
-use manga_backend::db;
 use manga_backend::jobs::dispatcher::Dispatcher;
 use manga_backend::minio::MinioService;
 use manga_backend::redis_service::RedisService;
@@ -88,7 +89,7 @@ async fn mock_server(state: MockState) -> String {
 }
 
 async fn app_with_mock(mock_url: &str) -> Option<(sqlx::PgPool, Arc<RedisService>, AppState)> {
-    let pool = db::connect(&db_config_from_jobs_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_jobs_env()?).await.ok()?;
     let addr = std::env::var("REDIS_TEST_ADDR").ok()?;
     let (host, port) = addr.split_once(':')?;
     let redis = Arc::new(

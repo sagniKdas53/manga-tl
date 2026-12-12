@@ -6,6 +6,8 @@
 //! The system_settings table is GLOBAL state on a shared database: every key this suite
 //! writes is snapshotted first and restored afterwards.
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -14,14 +16,13 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use manga_backend::config::{DatabaseConfig, MinioConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::state::AppState;
 
 const SECRET: &str = "test-secret-long-enough-for-hmac-signing-1234567890";
 const CATALOG_KEY: &str = "system:providers:config";
-const SETTING_KEYS: [&str; 17] = [
+const SETTING_KEYS: [&str; 20] = [
     "ocrProvider",
     "ocrModel",
     "tlProvider",
@@ -39,6 +40,9 @@ const SETTING_KEYS: [&str; 17] = [
     "textBoxPaddingMinPx",
     "ocrMergeThreshold",
     "customModels",
+    "refusalFields",
+    "qaVisionCrops",
+    "qaSkipUncroppable",
 ];
 
 fn db_config_from_env() -> Option<DatabaseConfig> {
@@ -65,7 +69,7 @@ async fn app() -> Option<(
     manga_backend::redis_service::RedisService,
     AppState,
 )> {
-    let pool = db::connect(&db_config_from_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_env()?).await.ok()?;
     let redis_addr = std::env::var("REDIS_TEST_ADDR").ok()?;
     let (r_host, r_port) = redis_addr.split_once(':')?;
     let redis = manga_backend::redis_service::RedisService::connect(
@@ -294,6 +298,10 @@ async fn settings_get_put_roundtrip_and_validate_overrides() {
     ] {
         assert!(body.get(field).is_some(), "DTO missing {field}");
     }
+    // The refusal fields and the vision-QA crop switches are global only, and off until switched on.
+    for switch in ["refusalFields", "qaVisionCrops", "qaSkipUncroppable"] {
+        assert_eq!(body[switch], false, "{switch} is off by default");
+    }
 
     // --- PUT persists every field; response echoes the saved view ---
     let put_body = serde_json::json!({
@@ -305,6 +313,7 @@ async fn settings_get_put_roundtrip_and_validate_overrides() {
         "disableLocalOcr": false, "localOcrModel": "", "disableLocalLlm": false,
         "qaMode": "auto", "useFallbackModels": true,
         "activeProviders": [], "activeOcrProviders": [], "providerModelsMap": {},
+        "refusalFields": true, "qaVisionCrops": true, "qaSkipUncroppable": true,
     });
     let (status, _, echoed) = send(
         app.clone(),
@@ -317,6 +326,26 @@ async fn settings_get_put_roundtrip_and_validate_overrides() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(echoed["ocrProvider"], "__e2e-ocr__");
     assert_eq!(echoed["routingStrategy"], "quality-first");
+    for switch in ["refusalFields", "qaVisionCrops", "qaSkipUncroppable"] {
+        assert_eq!(echoed[switch], true, "{switch} saved");
+    }
+    // A PUT that leaves the switches out does not turn them off.
+    let mut partial = put_body.clone();
+    for switch in ["refusalFields", "qaVisionCrops", "qaSkipUncroppable"] {
+        partial.as_object_mut().unwrap().remove(switch);
+    }
+    let (_, _, kept) = send(
+        app.clone(),
+        "PUT",
+        "/tlhub/api/settings",
+        Some(&token),
+        Some(partial.to_string()),
+    )
+    .await;
+    assert_eq!(
+        kept["refusalFields"], true,
+        "an absent switch is left as it was"
+    );
 
     // Per-key persistence in system_settings (SystemSettingsServiceTest.updateSettings).
     let ocr_provider: String = sqlx::query_scalar(

@@ -167,6 +167,36 @@ CREATE TABLE public.job_costs (
 
 ALTER TABLE public.job_costs OWNER TO tladmin;
 
+CREATE TABLE IF NOT EXISTS public.translation_refusal_runs (
+    -- One row per translation run, for the refusal-channel A/B (TL_STRUCTURED_REFUSAL). Keyed by
+    -- job id with no foreign key to jobs, so "Clear queue" -- which deletes jobs -- keeps the result.
+    job_id text NOT NULL PRIMARY KEY,
+    image_id uuid,
+    page_id uuid,
+    -- The arm in force: off, optional or required.
+    channel text NOT NULL,
+    tl_provider text,
+    tl_model text,
+    use_fallback_models boolean,
+    -- The form of structured output the pinned model got: loose, strict or json_object.
+    response_format text,
+    regions integer NOT NULL DEFAULT 0,
+    -- Final outcome of every region. Counted as well as refusals, or an arm whose answers could not
+    -- be read would look perfect.
+    translated integer NOT NULL DEFAULT 0,
+    refused integer NOT NULL DEFAULT 0,
+    unreadable integer NOT NULL DEFAULT 0,
+    unavailable integer NOT NULL DEFAULT 0,
+    rejected integer NOT NULL DEFAULT 0,
+    -- Every non-OK answer by model, ladder rungs included: [{provider, model, outcome, reason,
+    -- stage, count}]. reason "declared_refusal" is the model using the field; the rest are prose.
+    refusals jsonb NOT NULL DEFAULT '[]'::jsonb,
+    created_at timestamp with time zone NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_translation_refusal_runs_arm
+    ON public.translation_refusal_runs USING btree (channel, tl_model);
+ALTER TABLE public.translation_refusal_runs OWNER TO tladmin;
+
 --
 -- Name: jobs; Type: TABLE; Schema: public; Owner: tladmin
 --
@@ -342,6 +372,11 @@ CREATE TABLE public.ocr_regions (
     text text,
     translated_text text,
     translation_failed boolean,
+    -- Why the last translation attempt produced nothing, for the Reader to show. Never read to
+    -- decide routing, and cleared the moment an attempt produces text. 'refused' means a model
+    -- declined; the detail is its last stated reason, kept across later attempts that state none.
+    translation_failure_reason character varying(32),
+    translation_refusal_detail character varying(500),
     translation_score double precision,
     page_id uuid NOT NULL,
     panel_id uuid,

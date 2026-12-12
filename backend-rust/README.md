@@ -29,7 +29,7 @@ Everyday commands:
 | Command | What it does | Java equivalent |
 |---|---|---|
 | `cargo run` | compile (debug) + start server | `mvn spring-boot:run` |
-| `cargo test` | run all tests | `mvn test` |
+| `scripts/test-env.sh run` | run all tests, on throwaway services | `mvn test` |
 | `cargo clippy --all-targets -- -D warnings` | linter, fails on any warning | SpotBugs/PMD |
 | `cargo fmt` | auto-format everything | Spotless |
 | `cargo build --release` | optimized build | `mvn package -Pprod` |

@@ -4,6 +4,8 @@
 //!
 //! Requires a REAL Postgres + Valkey (env-gated like every integration suite).
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -14,7 +16,6 @@ use tower::ServiceExt;
 
 use manga_backend::config::Config;
 use manga_backend::config::{DatabaseConfig, MinioConfig, RedisConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::redis_service::RedisService;
@@ -47,7 +48,7 @@ async fn app() -> Option<(
     manga_backend::state::AppState,
 )> {
     let database = db_config_from_env()?;
-    let pool = match db::connect(&database).await {
+    let pool = match common::connect(&database).await {
         Ok(pool) => pool,
         Err(err) => {
             eprintln!("skipping internal endpoint tests: database connection failed: {err}");
@@ -875,7 +876,14 @@ async fn full_pipeline_walks_every_stage() {
         "translations": [
             {"regionId": dialogue_id, "translatedText": "Hello", "translationFailed": false, "translationScore": 0.95, "modelIdentifier": "openai/gpt-4o", "confidence": 0.9}
         ],
-        "cost": {"estimated_cost": 0.002, "provider": "openai", "model": "gpt-4o"}
+        "cost": {"estimated_cost": 0.002, "provider": "openai", "model": "gpt-4o"},
+        "refusalAb": {
+            "channel": "required", "tlProvider": "openrouter", "tlModel": "m/one",
+            "useFallbackModels": false, "responseFormat": "strict", "regions": 1,
+            "outcomes": {"translated": 1, "refused": 0, "unreadable": 0, "unavailable": 0, "rejected": 0},
+            "refusals": [{"provider": "openrouter", "model": "m/two", "outcome": "refused",
+                          "reason": "declared_refusal", "stage": "batch_item", "count": 1}]
+        }
     });
     let (status, _, body) = worker_runs(
         &app,
@@ -885,6 +893,74 @@ async fn full_pipeline_walks_every_stage() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The refusal-channel A/B keeps one row per applied run.
+    let tl_job_id = tl_payload["jobId"].as_str().expect("job id").to_string();
+    let run: (
+        String,
+        Option<String>,
+        Option<String>,
+        i32,
+        i32,
+        i32,
+        serde_json::Value,
+    ) = sqlx::query_as(
+        "SELECT channel, tl_model, response_format, regions, translated, refused, refusals \
+         FROM translation_refusal_runs WHERE job_id = $1",
+    )
+    .bind(&tl_job_id)
+    .fetch_one(&pool)
+    .await
+    .expect("a run row for the applied translation callback");
+    assert_eq!(
+        (run.0.as_str(), run.1.as_deref(), run.2.as_deref()),
+        ("required", Some("m/one"), Some("strict"))
+    );
+    assert_eq!((run.3, run.4, run.5), (1, 1, 0));
+    assert_eq!(run.6[0]["reason"], "declared_refusal");
+
+    // A repeated delivery is acknowledged but applies nothing, and must not rewrite the record.
+    let mut replay = translation_callback.clone();
+    replay["refusalAb"]["channel"] = serde_json::json!("off");
+    worker_post(
+        &app,
+        &pool,
+        "/tlhub/api/internal/jobs/callback/translation",
+        &replay,
+    )
+    .await;
+    // Nor may an attempt other than the applied one: the handler answers it Ok as well.
+    let mut stale_headers = worker_headers(&pool, &tl_job_id).await;
+    for (name, value) in &mut stale_headers {
+        if name == "X-Job-Attempt" {
+            *value = "99".into();
+        }
+    }
+    request_with_headers(
+        &app,
+        "POST",
+        "/tlhub/api/internal/jobs/callback/translation",
+        &stale_headers,
+        Some(replay.to_string()),
+    )
+    .await;
+    let (rows, channel): (i64, Option<String>) = sqlx::query_as(
+        "SELECT COUNT(*), MIN(channel) FROM translation_refusal_runs WHERE job_id = $1",
+    )
+    .bind(&tl_job_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (rows, channel.as_deref()),
+        (1, Some("required")),
+        "only the applied run is recorded"
+    );
+    sqlx::query("DELETE FROM translation_refusal_runs WHERE job_id = $1")
+        .bind(&tl_job_id)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let layer_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM layers WHERE page_id=$1 AND type='translation'")
@@ -969,6 +1045,10 @@ async fn full_pipeline_walks_every_stage() {
         .expect("qa queued");
     let qa_payload: serde_json::Value = serde_json::from_str(&qa_raw).unwrap();
     assert_eq!(qa_payload["qaPass"], 1);
+    // The QA a render queues -- the path real pages take -- carries the global crop switches, so
+    // the worker never has to guess them. Off until switched on.
+    assert_eq!(qa_payload["qaVisionCrops"], false, "{qa_payload}");
+    assert_eq!(qa_payload["qaSkipUncroppable"], false, "{qa_payload}");
     // QA is bound to the ledger's immutable copy of exactly these bytes, not the staging key.
     assert_eq!(qa_payload["renderArtifact"]["sha256"], rendered_sha);
     assert_eq!(qa_payload["renderArtifact"]["byteLength"], rendered.len());

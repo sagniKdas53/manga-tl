@@ -338,6 +338,10 @@ building for tail latency and multi-worker resilience, not for throughput.
 
 ## Testing & QA
 
+- [ ] **Manual checks before trusting the refusal and crop switches** — run
+  [docs/guides/manual_test_checklist.md](docs/guides/manual_test_checklist.md): whether asking
+  models to flag refusals makes them decline more, and whether vision QA on region crops judges as
+  well as on the whole page. Both switches are global settings, off by default.
 - [x] Concurrency defaults raised (`CONCURRENT_JOBS=5`, `MAX_HEAVY_SLOTS=1`,
   `MAX_LIGHT_SLOTS=4`) and confirmed via a drained capture — see
   [docs/archive/history.md](docs/archive/history.md).

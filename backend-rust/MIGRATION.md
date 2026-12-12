@@ -139,7 +139,9 @@ every env var to the manga-test-* containers — the serving ruststack (55432/56
 is unreachable from a test run by construction. Tests seed users, PUT global settings
 keys and can clobber the provider catalog blob on a crash; all of that lands in tmpfs,
 never in the live stack. Manual env-var invocations of `cargo test` against the live DB
-are FORBIDDEN after 2026-08-26 (they left 16 stray users behind once already).
+are FORBIDDEN after 2026-08-26 (they left 16 stray users behind once already). It happened
+again on 2026-12-10, so the tests now enforce it: `tests/common` refuses any database not marked
+disposable, which only `test-env.sh` and CI do.
 
 ## Key decisions & documented deviations
 
@@ -740,9 +742,7 @@ zip (archives), hex, base64.
 
 ```bash
 cd backend-rust
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-APP_PROFILE=test SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/manga_library \
-SPRING_DATASOURCE_USERNAME=<user> SPRING_DATASOURCE_PASSWORD=<pw> cargo test   # integration
+scripts/test-env.sh run   # fmt + clippy + every test, on throwaway services
 ```
 
 ---

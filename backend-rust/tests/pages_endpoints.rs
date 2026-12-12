@@ -1,6 +1,8 @@
 //! End-to-end tests for /api/images + /api/pages against REAL Postgres + MinIO.
 //! Requires SPRING_DATASOURCE_URL and MINIO_TEST_ENDPOINT; skips otherwise.
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -9,7 +11,6 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use manga_backend::config::{DatabaseConfig, MinioConfig, RedisConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::state::AppState;
@@ -48,7 +49,7 @@ fn minio_config_from_env() -> Option<MinioConfig> {
 }
 
 async fn app() -> Option<(Router, sqlx::PgPool)> {
-    let pool = db::connect(&db_config_from_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_env()?).await.ok()?;
     let minio = MinioConfig {
         endpoint: std::env::var("MINIO_TEST_ENDPOINT").ok()?,
         external_url: None,

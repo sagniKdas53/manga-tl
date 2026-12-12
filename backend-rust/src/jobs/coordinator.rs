@@ -152,6 +152,27 @@ pub enum QaRejection {
     Incomplete(Vec<String>),
 }
 
+/// Regions the worker deliberately left out of vision QA (`qaSkipped`: `[{regionId, reason}]`),
+/// because crops were on, the region could not be cropped, and `qaSkipUncroppable` said to leave
+/// it out rather than send the whole page. Entries without a region id are dropped here and
+/// reported by [`qa_coverage_problems`].
+pub fn qa_skipped(accounting: &Value) -> Vec<(String, String)> {
+    accounting
+        .get("qaSkipped")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry.get("regionId").and_then(Value::as_str)?;
+            let reason = entry
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("could not be cropped");
+            Some((id.to_owned(), reason.chars().take(200).collect()))
+        })
+        .collect()
+}
+
 /// Checks the verdict set against the stated targets and the worker's raw-response integrity
 /// report. Pure, so every rejection rule is unit-tested without a database.
 pub fn qa_coverage_problems(
@@ -181,10 +202,33 @@ pub fn qa_coverage_problems(
         ),
         None => problems.push("QA callback carries no response-integrity report".into()),
     }
+    // A skipped region was accounted for, not forgotten: it is flagged for review instead of
+    // judged. It may not also be a target -- then it would be judged and skipped at once.
+    let skipped_entries = accounting
+        .get("qaSkipped")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let skipped: std::collections::BTreeSet<String> = qa_skipped(accounting)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    if skipped.len() != skipped_entries {
+        problems.push("malformed or duplicate skipped region".into());
+    }
+    for id in &skipped {
+        if Uuid::parse_str(id).is_err() {
+            problems.push(format!("malformed skipped region {id}"));
+        }
+        if targets.contains(id) {
+            problems.push(format!("region {id} is both judged and skipped"));
+        }
+    }
     for missing in displayed_region_ids.difference(&targets) {
-        problems.push(format!(
-            "displayed region {missing} was not submitted to QA"
-        ));
+        if !skipped.contains(missing) {
+            problems.push(format!(
+                "displayed region {missing} was not submitted to QA"
+            ));
+        }
     }
     let mut judged = std::collections::BTreeSet::new();
     for result in results {
@@ -318,7 +362,27 @@ pub async fn check_qa_callback(
         return Ok(Some(QaRejection::Stale(reason)));
     }
     let displayed = displayed_translation_regions(state, page.id).await?;
-    let problems = qa_coverage_problems(results, accounting, &displayed);
+    let mut problems = qa_coverage_problems(results, accounting, &displayed);
+    // A skipped region must be one of this page's own: a worker bug must not be able to flag
+    // regions elsewhere for review.
+    let skipped = qa_skipped(accounting);
+    if !skipped.is_empty() {
+        let on_page: std::collections::BTreeSet<String> =
+            sqlx::query_scalar::<_, String>("SELECT id::text FROM ocr_regions WHERE page_id = $1")
+                .bind(page.id)
+                .fetch_all(&state.pool)
+                .await
+                .map_err(|err| err.to_string())?
+                .into_iter()
+                .collect();
+        for (id, _) in &skipped {
+            if !on_page.contains(id) {
+                problems.push(format!("skipped region {id} is not on this page"));
+            }
+        }
+        problems.sort();
+        problems.dedup();
+    }
     Ok((!problems.is_empty()).then_some(QaRejection::Incomplete(problems)))
 }
 
@@ -819,7 +883,7 @@ pub async fn enqueue_job_with_ledger(
                 job.insert("seriesTitle".into(), json!(series.title));
 
                 let defaults = crate::settings::PipelineDefaults::from_env();
-                let settings = load_global_settings(&state.pool, &defaults).await;
+                let settings = load_global_settings(&state.pool, &defaults, &state.providers).await;
 
                 let ch_ocr_provider = chapter.ocr_provider.as_deref();
                 let s_ocr_provider = series.ocr_provider.as_deref();
@@ -897,6 +961,14 @@ pub async fn enqueue_job_with_ledger(
                     "qaVLM",
                 );
                 job.insert("qaVlmModel".into(), json!(resolved_qa_vlm.clone()));
+                // Global only, read at queue time: a job keeps the value it was queued with, so
+                // flipping a switch never changes a job already in flight.
+                job.insert("refusalFields".into(), json!(settings.refusal_fields));
+                job.insert("qaVisionCrops".into(), json!(settings.qa_vision_crops));
+                job.insert(
+                    "qaSkipUncroppable".into(),
+                    json!(settings.qa_skip_uncroppable),
+                );
 
                 let mut resolved_qa_mode = resolve_model(
                     chapter.qa_mode.as_deref(),
@@ -1285,10 +1357,29 @@ fn has_usable_model(state: &AppState, provider: &str, model: &str, task: &str) -
 // ---------------------------------------------------------------------------
 
 /// POST /api/ocr-regions/{id}/redo backend: enqueue region-redo-{ocr|tl} with high priority.
+/// How a region translation redo should be asked, beyond "do it again".
+///
+/// Carried as payload keys on the existing `region-redo-tl` job rather than as a new job type: a
+/// new type would have to be added to roughly nine registries across both repos, and
+/// `region_callback` infers the job kind from the payload anyway. These cost none of that.
+///
+/// Both default to false, which is the behaviour every existing caller had.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RedoOptions {
+    /// Send the instruction and the region's own source text, and nothing else -- no page
+    /// manifest, no series metadata, no sibling lines. The cheapest test of whether the breadth
+    /// of the prompt is what a model is objecting to.
+    pub bare_context: bool,
+    /// Start one rung down the ladder, on the same provider. For a region the pinned model has
+    /// already refused, asking it again is the one thing guaranteed not to help.
+    pub start_at_fallback: bool,
+}
+
 pub async fn trigger_redo(
     state: &AppState,
     region_id: Uuid,
     redo_type: &str,
+    options: RedoOptions,
 ) -> Result<(), String> {
     let region: OcrRegion = sqlx::query_as("SELECT * FROM ocr_regions WHERE id = $1")
         .bind(region_id)
@@ -1328,6 +1419,10 @@ pub async fn trigger_redo(
         move |job| {
             job.insert("regionId".into(), json!(region_str));
             job.insert("redoType".into(), json!(redo));
+            // Always written, so the worker reads an explicit value rather than inferring a
+            // default from a missing key.
+            job.insert("bareContext".into(), json!(options.bare_context));
+            job.insert("startAtFallback".into(), json!(options.start_at_fallback));
         },
     )
     .await;
@@ -3136,6 +3231,62 @@ pub async fn handle_translation_callback(
     .await
     .map_err(|e| e.to_string())?;
 
+    // Why each region produced nothing, recorded before the all-failed exit below.
+    //
+    // This has to run here, not in the per-region loop further down, because that loop sits after
+    // `if success_count == 0 { ... return }` -- so a page where *every* region was refused, which
+    // is the shape an operator actually meets when a model objects to a plate, stored no reason
+    // for any of it. That is precisely the ambiguity these columns exist to remove, so the
+    // all-refused page was the one case that still could not say what happened.
+    //
+    // The reason word describes the last attempt. The model's stated reason is kept until an
+    // attempt produces text: a later attempt that fails without stating one -- with the refusal
+    // fields switched off, say -- leaves the last stated reason in place rather than erasing it.
+    for t in translations {
+        let Some(region_id) = t
+            .get("regionId")
+            .and_then(|v| v.as_str())
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            continue;
+        };
+        let failed = t.get("translationFailed").map(falsy).unwrap_or(false);
+        let produced = !failed
+            && t.get("translatedText")
+                .and_then(|v| v.as_str())
+                .is_some_and(|text| !text.trim().is_empty());
+        let reason = t
+            .get("failureReason")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .map(|reason| reason.chars().take(32).collect::<String>());
+        let detail = t
+            .get("refusalDetail")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|detail| !detail.is_empty())
+            .map(|detail| detail.chars().take(500).collect::<String>());
+        if let Err(err) = sqlx::query(
+            "UPDATE ocr_regions SET \
+               translation_failure_reason = CASE WHEN $2 THEN NULL ELSE $3 END, \
+               translation_refusal_detail = CASE WHEN $2 THEN NULL \
+                                            ELSE COALESCE($4, translation_refusal_detail) END \
+             WHERE id = $1",
+        )
+        .bind(region_id)
+        .bind(produced)
+        .bind(&reason)
+        .bind(&detail)
+        .execute(&state.pool)
+        .await
+        {
+            tracing::warn!(
+                "Could not record the translation failure reason for {region_id}: {err}"
+            );
+        }
+    }
+
     // AUDIT-B13: a page with nothing translatable on it is a warning, not a failure.
     //
     // This used to mark the job FAILED, which put a red row in the queue that the user had to
@@ -3359,6 +3510,13 @@ pub async fn handle_translation_callback(
         None => None,
     };
     let neighbour_boxes = page_text_boxes(&page_regions, bounds);
+    // The translation layers on screen before this callback hid them. Read from the list loaded
+    // above, which predates the hide: by now the transaction has already turned them off.
+    let shown_layer_ids: Vec<Uuid> = existing_translation_layers
+        .iter()
+        .filter(|layer| layer.visible.unwrap_or(true))
+        .map(|layer| layer.id)
+        .collect();
 
     for t in translations {
         let Some(region_id) = t
@@ -3374,14 +3532,38 @@ pub async fn handle_translation_callback(
             .map(str::to_string);
         let failed = t.get("translationFailed").map(falsy).unwrap_or(false);
         let score = t.get("translationScore").and_then(|v| v.as_f64());
+        // Did this attempt actually produce a translation? Anything else -- a refusal, a
+        // transient provider failure, an empty string -- is an attempt that said nothing.
+        let produced = !failed
+            && translated_text
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty());
 
-        // Backward-compatible OcrRegion fields.
+        // An attempt that said nothing must not erase what the page already has.
+        //
+        // This used to be an unconditional `SET translated_text=$2`, and the worker sends null
+        // for a region it could not translate, so one refused re-translation blanked a good
+        // translation. That is reachable without anyone asking for a re-translation: a QA
+        // verdict of `failed` sets needs_retry, which re-runs page translation, so a QA model
+        // that overstepped on a correct line could wipe it. A refusal is a property of the
+        // attempt, not of the region.
+        //
+        // `translation_failed` is only *raised* when there is nothing to fall back on. A region
+        // that already carries a good translation stays usable, because that translation is
+        // still the best answer anyone has; marking it failed would hide it and push the scene
+        // to `review` over a model's mood.
         sqlx::query(
-            "UPDATE ocr_regions SET translated_text=$2, translation_failed=$3, translation_score=$4 WHERE id=$1",
+            "UPDATE ocr_regions SET \
+               translated_text = CASE WHEN $3 THEN $2 ELSE translated_text END, \
+               translation_failed = CASE WHEN $3 THEN FALSE \
+                                        WHEN translated_text IS NULL OR translated_text = '' THEN TRUE \
+                                        ELSE translation_failed END, \
+               translation_score = CASE WHEN $3 THEN $4 ELSE translation_score END \
+             WHERE id=$1",
         )
         .bind(region_id)
         .bind(&translated_text)
-        .bind(failed)
+        .bind(produced)
         .bind(score)
         .execute(&mut *tx)
         .await
@@ -3408,13 +3590,18 @@ pub async fn handle_translation_callback(
             (Some(element), Some(region)) => {
                 let manually_edited = element.is_manually_edited.unwrap_or(false);
                 if manually_edited {
-                    // Never touch a hand-tuned layout — text only.
-                    sqlx::query("UPDATE layer_elements SET text=$2 WHERE id=$1")
-                        .bind(element.id)
-                        .bind(&translated_text)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                    // Never touch a hand-tuned layout — text only, and only when this attempt
+                    // actually produced some (see the ocr_regions write above).
+                    sqlx::query(
+                        "UPDATE layer_elements SET text = CASE WHEN $3 THEN $2 ELSE text END \
+                         WHERE id=$1",
+                    )
+                    .bind(element.id)
+                    .bind(&translated_text)
+                    .bind(produced)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 } else {
                     let box_geom = grow_into_safe_text(
                         text_box_for(&state.pool, region).await,
@@ -3423,9 +3610,19 @@ pub async fn handle_translation_callback(
                         &neighbour_boxes,
                     );
                     let uncertain = awaits_uncertain_check(region);
+                    // Geometry always refreshes; the text and its visibility only move when
+                    // this attempt produced a translation. An element that already carries one
+                    // keeps it, and keeps being drawn — a refusal must not blank the page.
                     sqlx::query(
-                        "UPDATE layer_elements SET text=$2, x=$3, y=$4, max_width=$5, max_height=$6, mask_polygon=$7, visible=$8, \
-                         rotation=$9 WHERE id=$1",
+                        "UPDATE layer_elements SET \
+                           text = CASE WHEN $10 THEN $2 ELSE text END, \
+                           x=$3, y=$4, max_width=$5, max_height=$6, mask_polygon=$7, \
+                           visible = CASE WHEN $10 THEN $8 \
+                                          WHEN $11 THEN FALSE \
+                                          WHEN text IS NOT NULL AND text <> '' THEN visible \
+                                          ELSE FALSE END, \
+                           rotation=$9 \
+                         WHERE id=$1",
                     )
                     .bind(element.id)
                     .bind(&translated_text)
@@ -3433,22 +3630,74 @@ pub async fn handle_translation_callback(
                     .bind(box_geom.y)
                     .bind(box_geom.w)
                     .bind(box_geom.h)
-                    .bind(if uncertain { None } else { region.mask_polygon.clone() })
+                    .bind(if uncertain {
+                        None
+                    } else {
+                        region.mask_polygon.clone()
+                    })
                     .bind(!failed && !uncertain)
                     .bind(element_rotation(region))
+                    .bind(produced)
+                    // A cleanup_review region stays hidden until vision QA says what is really
+                    // there, whatever text it is carrying, so the preserve clause above must not
+                    // reveal it.
+                    .bind(uncertain)
                     .execute(&mut *tx)
                     .await
                     .map_err(|e| e.to_string())?;
                 }
             }
             (_, Some(region)) => {
+                let uncertain = awaits_uncertain_check(region);
+                // An attempt that said nothing keeps what was on screen. The region kept its
+                // canonical text above, so the scene builder still draws its cleanup patch; an
+                // element left empty here erased the balloon and drew nothing back. The element
+                // is copied rather than rebuilt from `translated_text` because a hand edit lives
+                // only on the element (the editor never writes it back to the region), and the
+                // newest one wins, so a region redo overlay beats the layer under it.
+                let carried: Option<Uuid> = if produced || shown_layer_ids.is_empty() {
+                    None
+                } else {
+                    sqlx::query_scalar(
+                        "SELECT le.id FROM layer_elements le JOIN layers l ON l.id = le.layer_id \
+                         WHERE le.region_id = $1 AND le.layer_id = ANY($2) \
+                         ORDER BY l.z_order DESC LIMIT 1",
+                    )
+                    .bind(region_id)
+                    .bind(&shown_layer_ids)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?
+                };
+                if let Some(previous) = carried {
+                    // A cleanup_review region still waits for vision QA, as in the arms above.
+                    sqlx::query(
+                        "INSERT INTO layer_elements (id, layer_id, region_id, auto_size, background_color, \
+                         box_shape, edited_at, font, font_style, font_weight, is_manually_edited, mask_polygon, \
+                         max_height, max_width, overflow, rotation, size, text, text_color, visible, word_wrap, \
+                         x, y, cleanup_ref, opacity, hidden_with_text) \
+                         SELECT $1, $2, region_id, auto_size, background_color, box_shape, edited_at, font, \
+                         font_style, font_weight, is_manually_edited, \
+                         CASE WHEN $4 THEN NULL ELSE mask_polygon END, max_height, max_width, overflow, \
+                         rotation, size, text, text_color, COALESCE(visible, FALSE) AND NOT $4, word_wrap, \
+                         x, y, cleanup_ref, opacity, hidden_with_text \
+                         FROM layer_elements WHERE id = $3",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(layer_id)
+                    .bind(previous)
+                    .bind(uncertain)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    continue;
+                }
                 let box_geom = grow_into_safe_text(
                     text_box_for(&state.pool, region).await,
                     region,
                     &page_regions,
                     &neighbour_boxes,
                 );
-                let uncertain = awaits_uncertain_check(region);
                 // visible = !failed. The worker reports a region it could not translate as
                 // translationFailed:true with a null translatedText, having already tried the
                 // batch, a retry pass and a per-region fallback. Creating that element visible
@@ -3488,13 +3737,21 @@ pub async fn handle_translation_callback(
                 .map_err(|e| e.to_string())?;
             }
             (Some(element), None) => {
-                sqlx::query("UPDATE layer_elements SET text=$2, visible=$3 WHERE id=$1")
-                    .bind(element.id)
-                    .bind(&translated_text)
-                    .bind(!failed)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                sqlx::query(
+                    "UPDATE layer_elements SET \
+                       text = CASE WHEN $4 THEN $2 ELSE text END, \
+                       visible = CASE WHEN $4 THEN $3 \
+                                      WHEN text IS NOT NULL AND text <> '' THEN visible \
+                                      ELSE FALSE END \
+                     WHERE id=$1",
+                )
+                .bind(element.id)
+                .bind(&translated_text)
+                .bind(!failed)
+                .bind(produced)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
             }
             (None, None) => {}
         }
@@ -4013,7 +4270,15 @@ pub async fn handle_qa_re_ocr_callback(
         else {
             continue;
         };
-        let text = r.get("text").and_then(|v| v.as_str());
+        // Blank is not a reading. COALESCE below guards NULL only, so "" replaced the source
+        // text with nothing and stamped the region re_ocr_completed over it -- a re-OCR that
+        // found no glyphs, or a model that declined and answered with an empty string, erased
+        // what the first pass had read.
+        let text = r
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
         let confidence = r.get("confidence").and_then(|v| v.as_f64());
         let language = r.get("detectedLanguage").and_then(|v| v.as_str());
         let _ = sqlx::query(
@@ -4106,29 +4371,47 @@ pub async fn prepare_hybrid_qa(
             .unwrap_or(false)
             && r.get("directFix").is_some()
         {
-            let corrected = r
-                .get("directFix")
-                .and_then(|df| df.get("correctedText"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let font_size = r
-                .get("directFix")
-                .and_then(|df| df.get("suggestedFontSize"))
-                .and_then(|v| v.as_f64());
-            let fixed =
-                apply_direct_fix(state, region_id, latest_translation, corrected, font_size).await;
-            // direct_fix lands as "fixed" (Java overwrote the status after fixing) -- but only
-            // when the correction actually reached an element. Stamping "fixed" over a write that
-            // did not happen is what let the dropped-bubble bug stay invisible.
-            let _ = sqlx::query(
-                "UPDATE ocr_regions SET qa_status=$4, qa_score=$2, qa_feedback=$3 WHERE id=$1",
-            )
-            .bind(region_id)
-            .bind(score)
-            .bind(feedback)
-            .bind(if fixed { "fixed" } else { "failed" })
-            .execute(&state.pool)
-            .await;
+            match usable_direct_fix(r) {
+                Some((corrected, font_size)) => {
+                    let fixed = apply_direct_fix(
+                        state,
+                        region_id,
+                        latest_translation,
+                        corrected,
+                        font_size,
+                    )
+                    .await;
+                    // direct_fix lands as "fixed" (Java overwrote the status after fixing) -- but
+                    // only when the correction actually reached an element. Stamping "fixed" over
+                    // a write that did not happen is what let the dropped-bubble bug stay
+                    // invisible.
+                    let _ = sqlx::query(
+                        "UPDATE ocr_regions SET qa_status=$4, qa_score=$2, qa_feedback=$3 WHERE id=$1",
+                    )
+                    .bind(region_id)
+                    .bind(score)
+                    .bind(feedback)
+                    .bind(if fixed { "fixed" } else { "failed" })
+                    .execute(&state.pool)
+                    .await;
+                }
+                None => {
+                    // Score and feedback are recorded; the status is left as it was, because this
+                    // pass produced no verdict for the region.
+                    tracing::warn!(
+                        "QA direct_fix for region {region_id} carried nothing to apply; leaving \
+                         its status as it was rather than marking it failed"
+                    );
+                    let _ = sqlx::query(
+                        "UPDATE ocr_regions SET qa_score=$2, qa_feedback=$3 WHERE id=$1",
+                    )
+                    .bind(region_id)
+                    .bind(score)
+                    .bind(feedback)
+                    .execute(&state.pool)
+                    .await;
+                }
+            }
         } else if status
             .map(|s| s.eq_ignore_ascii_case("reject_sfx"))
             .unwrap_or(false)
@@ -4233,6 +4516,31 @@ async fn qa_may_edit(
     .flatten()
 }
 
+/// The usable part of a `directFix`, or `None` when it carries nothing to apply.
+///
+/// A verdict with neither replacement text nor a font size is not a correction, and the region it
+/// names was not judged -- so it must not be stamped `failed` either. `failed` feeds the page's
+/// open-region set, which is what sends a page to manual review, so stamping it would let a
+/// model's unwillingness stand as a verdict on the artwork. That is the thing a refusal is least
+/// able to tell us: another model usually corrects the same region without complaint.
+///
+/// Kept separate from `apply_direct_fix` returning false, which means the correction *was*
+/// usable and the write still did not land -- a real failure, and one worth flagging.
+fn usable_direct_fix(result: &Value) -> Option<(Option<String>, Option<f64>)> {
+    let direct_fix = result.get("directFix")?;
+    let corrected = direct_fix
+        .get("correctedText")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    let font_size = direct_fix.get("suggestedFontSize").and_then(|v| v.as_f64());
+    if corrected.is_none() && font_size.is_none() {
+        return None;
+    }
+    Some((corrected, font_size))
+}
+
 async fn apply_direct_fix(
     state: &AppState,
     region_id: Uuid,
@@ -4240,6 +4548,23 @@ async fn apply_direct_fix(
     corrected_text: Option<String>,
     font_size: Option<f64>,
 ) -> bool {
+    // A correction that is empty or only whitespace is not a correction. COALESCE guards NULL
+    // only, so " " used to be written straight through -- to the element *and* to
+    // ocr_regions.translated_text, erasing a good translation in both places. The mask has
+    // already taken the artwork out from under it, so the page then renders an empty bubble.
+    //
+    // This is the shape a model produces when it declines a region but still fills the schema it
+    // was given: the verdict arrives complete, with nothing in it. The worker screens refusal
+    // prose out of correctedText before sending, but a blank is not prose and "the worker checked"
+    // is not a guarantee the backend should rest on -- a verdict is an instruction from outside.
+    let corrected_text = corrected_text.filter(|text| !text.trim().is_empty());
+    if corrected_text.is_none() && font_size.is_none() {
+        tracing::warn!(
+            "QA direct_fix for region {region_id} carried neither usable text nor a font size; \
+             keeping what the page already had"
+        );
+        return false;
+    }
     let Some(layer_id) = qa_may_edit(state, region_id, latest_translation).await else {
         tracing::warn!(
             "QA direct_fix for region {region_id} matched no translation element — \
@@ -4266,11 +4591,16 @@ async fn apply_direct_fix(
         return false;
     }
     if corrected_text.is_some() {
-        let _ = sqlx::query("UPDATE ocr_regions SET translated_text=$2 WHERE id=$1")
-            .bind(region_id)
-            .bind(corrected_text)
-            .execute(&state.pool)
-            .await;
+        // Clearing the failure reason too: a correction that lands is an attempt that produced
+        // text, so a "the model refused" left from an earlier attempt is now stale.
+        let _ = sqlx::query(
+            "UPDATE ocr_regions SET translated_text=$2, translation_failure_reason=NULL, \
+             translation_refusal_detail=NULL WHERE id=$1",
+        )
+        .bind(region_id)
+        .bind(corrected_text)
+        .execute(&state.pool)
+        .await;
     }
     true
 }
@@ -5166,16 +5496,9 @@ pub async fn handle_qa_callback(
         if let Some(mut region) = existing {
             let mut final_status = status_before.to_string();
 
-            if status_before.eq_ignore_ascii_case("direct_fix") && r.get("directFix").is_some() {
-                let corrected = r
-                    .get("directFix")
-                    .and_then(|df| df.get("correctedText"))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                let font_size = r
-                    .get("directFix")
-                    .and_then(|df| df.get("suggestedFontSize"))
-                    .and_then(|v| v.as_f64());
+            if status_before.eq_ignore_ascii_case("direct_fix")
+                && let Some((corrected, font_size)) = usable_direct_fix(r)
+            {
                 let fixed =
                     apply_direct_fix(state, region_id, latest_translation, corrected, font_size)
                         .await;
@@ -5198,16 +5521,30 @@ pub async fn handle_qa_callback(
                     final_status = "manual_review".into();
                 } else if flag("needsReOcr") {
                     regions_to_re_ocr.push(region_id.to_string());
-                } else if flag("ocrBad") && escalation.get("correctedSourceText").is_some() {
-                    let _ = sqlx::query("UPDATE ocr_regions SET text=$2 WHERE id=$1")
-                        .bind(region_id)
-                        .bind(
-                            escalation
-                                .get("correctedSourceText")
-                                .and_then(Value::as_str),
-                        )
-                        .execute(&state.pool)
-                        .await;
+                } else if flag("ocrBad") {
+                    // `is_some()` was true for a JSON null and for "", and the UPDATE had no
+                    // COALESCE, so either wiped the region's source text -- the text every later
+                    // retranslation reads. Losing it is worse than losing a translation: the
+                    // region cannot be translated again at all. A model that declines a region
+                    // while still filling the schema it was handed sends exactly this.
+                    let corrected = escalation
+                        .get("correctedSourceText")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty());
+                    match corrected {
+                        Some(text) => {
+                            let _ = sqlx::query("UPDATE ocr_regions SET text=$2 WHERE id=$1")
+                                .bind(region_id)
+                                .bind(text)
+                                .execute(&state.pool)
+                                .await;
+                        }
+                        None => tracing::warn!(
+                            "QA called region {region_id}'s OCR bad but sent no replacement \
+                             source text; keeping what was already read"
+                        ),
+                    }
                 }
                 if flag("orderBad") && escalation.get("suggestedReadingOrderIndex").is_some() {
                     let order = escalation
@@ -5278,6 +5615,44 @@ pub async fn handle_qa_callback(
                 needs_manual_intervention = true;
             } else {
                 needs_retry = true;
+            }
+        }
+    }
+
+    // Regions vision QA was not shown: crops were on, the region could not be cropped, and the
+    // owner chose to leave such regions out rather than send the whole page. Each is flagged for
+    // review with the reason, so the page reads "needs review" rather than "passed". Unlike the
+    // uncertain regions below this does not halt the pipeline: the rest of the page was judged,
+    // and a failed region there should still be re-translated. An uncertain region keeps its
+    // status -- that decides whether it is shown -- and only gets the note.
+    let skipped_regions = qa_skipped(accounting);
+    if let Some(page) = &qa_page {
+        for (region_id, reason) in &skipped_regions {
+            let Ok(region_uuid) = Uuid::parse_str(region_id) else {
+                continue;
+            };
+            let feedback = format!("Not checked by vision QA: {reason}");
+            let flagged: Option<String> = sqlx::query_scalar(
+                "UPDATE ocr_regions SET \
+                   qa_status = CASE WHEN COALESCE(qa_status, '') IN ('cleanup_review', 'rejected') \
+                                    THEN qa_status ELSE 'manual_review' END, \
+                   qa_feedback = $3 \
+                 WHERE id = $1 AND page_id = $2 RETURNING qa_status",
+            )
+            .bind(region_uuid)
+            .bind(page.id)
+            .bind(&feedback)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            if flagged.as_deref() == Some("manual_review") {
+                stats[0] += 1;
+                stats[4] += 1;
+                failed_regions_list.push(json!({
+                    "regionId": region_id,
+                    "qaStatus": "manual_review",
+                    "qaFeedback": feedback,
+                }));
             }
         }
     }
@@ -6234,6 +6609,66 @@ mod qa_coverage_tests {
     }
     fn verdict(region: &str, status: &str) -> Value {
         json!({"regionId": region, "qaStatus": status})
+    }
+
+    fn skipping(targets: &[&String], skipped: &[&String]) -> Value {
+        let mut acc = accounting(targets, true);
+        acc["qaSkipped"] = json!(
+            skipped
+                .iter()
+                .map(|id| json!({"regionId": id, "reason": "the region has no box"}))
+                .collect::<Vec<_>>()
+        );
+        acc
+    }
+
+    #[test]
+    fn a_skipped_region_counts_as_accounted_for() {
+        let (a, b) = (id(), id());
+        let shown: BTreeSet<String> = [a.clone(), b.clone()].into();
+        let results = [verdict(&a, "passed")];
+        assert!(qa_coverage_problems(&results, &skipping(&[&a], &[&b]), &shown).is_empty());
+        // Without the skip report the same callback is a gap, as before.
+        let problems = qa_coverage_problems(&results, &accounting(&[&a], true), &shown);
+        assert_eq!(
+            problems,
+            vec![format!("displayed region {b} was not submitted to QA")]
+        );
+    }
+
+    #[test]
+    fn a_skipped_region_cannot_also_be_judged() {
+        let a = id();
+        let shown: BTreeSet<String> = [a.clone()].into();
+        let problems =
+            qa_coverage_problems(&[verdict(&a, "passed")], &skipping(&[&a], &[&a]), &shown);
+        assert!(
+            problems.contains(&format!("region {a} is both judged and skipped")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_verdict_for_a_skipped_region_is_foreign() {
+        let (a, b) = (id(), id());
+        let shown: BTreeSet<String> = [a.clone(), b.clone()].into();
+        let results = [verdict(&a, "passed"), verdict(&b, "failed")];
+        let problems = qa_coverage_problems(&results, &skipping(&[&a], &[&b]), &shown);
+        assert!(
+            problems.contains(&format!("verdict for foreign region {b}")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_malformed_skip_report_is_rejected() {
+        let a = id();
+        let shown: BTreeSet<String> = [a.clone()].into();
+        let mut acc = accounting(&[&a], true);
+        acc["qaSkipped"] = json!([{"reason": "no id"}]);
+        assert!(!qa_coverage_problems(&[verdict(&a, "passed")], &acc, &shown).is_empty());
+        acc["qaSkipped"] = json!([{"regionId": "not-a-uuid"}]);
+        assert!(!qa_coverage_problems(&[verdict(&a, "passed")], &acc, &shown).is_empty());
     }
 
     #[test]

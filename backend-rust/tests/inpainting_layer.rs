@@ -7,6 +7,8 @@
 //!
 //! Requires REAL Postgres + Valkey + MinIO (env-gated like every integration suite).
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -17,7 +19,6 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use manga_backend::config::{Config, DatabaseConfig, MinioConfig, RedisConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::redis_service::RedisService;
@@ -44,7 +45,7 @@ fn db_config_from_env() -> Option<DatabaseConfig> {
 }
 
 async fn app() -> Option<(Router, sqlx::PgPool, AppState)> {
-    let pool = db::connect(&db_config_from_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_env()?).await.ok()?;
     let addr = std::env::var("REDIS_TEST_ADDR").ok()?;
     let (host, port) = addr.split_once(':')?;
     let redis = Arc::new(

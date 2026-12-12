@@ -1,8 +1,9 @@
 //! Cloning OCR data onto a duplicate upload (`clone::clone_ocr_data`). Needs only Postgres.
 //! Skipped (prints "skipping") when SPRING_DATASOURCE_URL is unset.
 
+mod common;
+
 use manga_backend::config::DatabaseConfig;
-use manga_backend::db;
 use uuid::Uuid;
 
 async fn test_pool() -> Option<sqlx::PgPool> {
@@ -20,7 +21,7 @@ async fn test_pool() -> Option<sqlx::PgPool> {
         user: std::env::var("SPRING_DATASOURCE_USERNAME").unwrap_or_else(|_| "postgres".into()),
         password: std::env::var("SPRING_DATASOURCE_PASSWORD").unwrap_or_default(),
     };
-    db::connect(&config).await.ok()
+    common::connect(&config).await.ok()
 }
 
 /// A series with one chapter, one page and an OCR layer. Returns (series, page).

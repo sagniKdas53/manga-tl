@@ -5,12 +5,13 @@
 //!
 //! Requires REAL Postgres + Valkey + the throwaway MinIO on :19000.
 
+mod common;
+
 use axum::Router;
 use std::io::Read;
 use uuid::Uuid;
 
 use manga_backend::config::{DatabaseConfig, MinioConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::redis_service::RedisService;
@@ -46,7 +47,7 @@ fn minio_from_env() -> Option<MinioConfig> {
 }
 
 async fn app() -> Option<(Router, sqlx::PgPool, AppState, RedisService)> {
-    let pool = db::connect(&db_config_from_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_env()?).await.ok()?;
     let addr = std::env::var("REDIS_TEST_ADDR").ok()?;
     let (host, port) = addr.split_once(':')?;
     let redis = RedisService::connect(host, port.parse().expect("numeric port"))

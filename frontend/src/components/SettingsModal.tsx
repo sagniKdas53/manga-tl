@@ -646,6 +646,32 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
             </Grid>
 
             <Grid size={12}>
+              <FormControl
+                fullWidth
+                size="small"
+              >
+                <InputLabel id="refusal-fields-label">
+                  Ask Models to Flag Refusals
+                </InputLabel>
+                <Select
+                  labelId="refusal-fields-label"
+                  value={settings.refusalFields === true ? "true" : "false"}
+                  label="Ask Models to Flag Refusals"
+                  onChange={(e) =>
+                    handleChange("refusalFields", e.target.value === "true")
+                  }
+                >
+                  <MenuItem value="true">Enabled</MenuItem>
+                  <MenuItem value="false">Disabled</MenuItem>
+                </Select>
+                <FormHelperText>
+                  Each translated line also says whether the model declined it,
+                  and why. Refusals are still detected when this is off
+                </FormHelperText>
+              </FormControl>
+            </Grid>
+
+            <Grid size={12}>
               <Typography
                 variant="overline"
                 sx={{
@@ -805,6 +831,57 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                     settings.qaVlmModel,
                   )}
                 </Select>
+              </FormControl>
+            </Grid>
+
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <FormControl
+                fullWidth
+                size="small"
+              >
+                <InputLabel id="qa-vision-crops-label">
+                  Vision QA Shows
+                </InputLabel>
+                <Select
+                  labelId="qa-vision-crops-label"
+                  value={settings.qaVisionCrops === true ? "true" : "false"}
+                  label="Vision QA Shows"
+                  onChange={(e) =>
+                    handleChange("qaVisionCrops", e.target.value === "true")
+                  }
+                >
+                  <MenuItem value="false">The Whole Page</MenuItem>
+                  <MenuItem value="true">Region Crops</MenuItem>
+                </Select>
+                <FormHelperText>
+                  Crops show the model each region instead of the full page
+                </FormHelperText>
+              </FormControl>
+            </Grid>
+
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <FormControl
+                fullWidth
+                size="small"
+                disabled={settings.qaVisionCrops !== true}
+              >
+                <InputLabel id="qa-skip-uncroppable-label">
+                  Region That Can&apos;t Be Cropped
+                </InputLabel>
+                <Select
+                  labelId="qa-skip-uncroppable-label"
+                  value={settings.qaSkipUncroppable === true ? "true" : "false"}
+                  label="Region That Can't Be Cropped"
+                  onChange={(e) =>
+                    handleChange("qaSkipUncroppable", e.target.value === "true")
+                  }
+                >
+                  <MenuItem value="false">Send the Whole Page</MenuItem>
+                  <MenuItem value="true">Skip It, Flag for Review</MenuItem>
+                </Select>
+                <FormHelperText>
+                  Rare: a region with no usable box on the page
+                </FormHelperText>
               </FormControl>
             </Grid>
 

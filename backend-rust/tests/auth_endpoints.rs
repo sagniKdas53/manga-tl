@@ -4,6 +4,8 @@
 //!
 //! Uses throwaway `__auth-e2e-*` accounts and deletes them afterwards.
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -11,7 +13,6 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 use manga_backend::config::{DatabaseConfig, MinioConfig};
-use manga_backend::db;
 use manga_backend::jwt::JwtUtils;
 use manga_backend::minio::MinioService;
 use manga_backend::state::AppState;
@@ -53,7 +54,7 @@ async fn app() -> Option<(Router, sqlx::PgPool)> {
 }
 
 async fn app_with(self_hosted_admin: bool) -> Option<(Router, sqlx::PgPool)> {
-    let pool = db::connect(&db_config_from_env()?).await.ok()?;
+    let pool = common::connect(&db_config_from_env()?).await.ok()?;
     let config = manga_backend::config::Config {
         context_path: "/tlhub".into(),
         port: 0,

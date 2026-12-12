@@ -1281,6 +1281,8 @@ mod tests {
             text: None,
             translated_text: None,
             translation_failed: None,
+            translation_failure_reason: None,
+            translation_refusal_detail: None,
             translation_score: None,
             page_id: Uuid::nil(),
             panel_id: None,
