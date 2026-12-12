@@ -124,4 +124,32 @@ describe("reasoning efforts", () => {
       ),
     ).toEqual([undefined, "v2"]);
   });
+
+  it("counts a QA model usable only when the catalog lists it", () => {
+    // A stale vision ID the catalog no longer lists: auto runs text QA, as the backend does.
+    expect(
+      ids(qaStageModels({ ...base, qaMode: "auto", qaVlmModel: "gone" })),
+    ).toEqual(["l1"]);
+    expect(
+      ids(qaStageModels({ ...base, qaMode: "vlm", qaVlmModel: "gone" })),
+    ).toEqual(["l1"]);
+    // Placeholders never count, and IDs match without regard to case.
+    expect(
+      ids(qaStageModels({ ...base, qaMode: "auto", qaVlmModel: "default" })),
+    ).toEqual(["l1"]);
+    expect(
+      ids(qaStageModels({ ...base, qaMode: "auto", qaVlmModel: "V1" })),
+    ).toEqual([undefined, "v2"]);
+    // An empty catalog is permissive, like the backend before its catalog loads.
+    expect(
+      ids(
+        qaStageModels({
+          ...base,
+          qaMode: "auto",
+          qaVlmModel: "gone",
+          providerModelsMap: {},
+        }),
+      ),
+    ).toEqual([undefined, undefined]);
+  });
 });
