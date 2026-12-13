@@ -1089,19 +1089,21 @@ pub async fn enqueue_job_returning_id(
                 // snapshotted at queue time like every switch above, so a Settings edit affects
                 // the next job and never one in flight. Always written (an empty array included):
                 // the worker reads its environment only for a job queued without the key.
-                let tl_refusal_list =
-                    if resolved_tl_provider.eq_ignore_ascii_case(&settings.tl_provider) {
-                        settings.tl_refusal_fallback_models.clone()
-                    } else {
-                        crate::settings::model_list_setting(
-                            &state.pool,
-                            crate::settings::TL_REFUSAL_FALLBACK_MODELS,
-                            &resolved_tl_provider,
-                            &defaults.env_tl_provider(),
-                            &defaults.tl_refusal_fallback_models,
-                        )
-                        .await
-                    };
+                // Chapter, then series, then System Settings for the resolved provider (§4).
+                let tl_refusal_list = crate::settings::resolve_tl_refusal_list(
+                    &state.pool,
+                    &settings,
+                    &resolved_tl_provider,
+                    chapter
+                        .tl_refusal_fallback_models
+                        .as_ref()
+                        .map(|l| l.0.as_slice()),
+                    series
+                        .tl_refusal_fallback_models
+                        .as_ref()
+                        .map(|l| l.0.as_slice()),
+                )
+                .await;
                 job.insert("tlRefusalFallbackModels".into(), json!(tl_refusal_list));
                 let qa_vlm_list =
                     if resolved_qa_provider.eq_ignore_ascii_case(&settings.qa_provider) {

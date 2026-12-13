@@ -117,6 +117,13 @@
           "cleanupHaloGrow": {
             "description": "Cleanup erases the outline or glow round lettering on art; null inherits.",
             "type": "boolean"
+          },
+          "tlRefusalFallbackModels": {
+            "description": "Refusal plan section 4: this chapter's own ordered models to try when a model refuses. null inherits the series' list, then System Settings; an empty list means none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -1171,6 +1178,13 @@
           "cleanupHaloGrow": {
             "description": "Cleanup erases the outline or glow round lettering on art; null inherits.",
             "type": "boolean"
+          },
+          "tlRefusalFallbackModels": {
+            "description": "Refusal plan section 4: this series' own ordered models to try when a model refuses. null inherits System Settings; an empty list means none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "kind": {
             "description": "series or oneshot (a series holding exactly one chapter, #226).",
