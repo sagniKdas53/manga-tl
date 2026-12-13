@@ -1,8 +1,8 @@
 /**
  * Same-tab signal that a page's review state may have changed: a region resolved, a redo settled,
- * a translation typed. The Reader announces it and the Queue's "Needs review" bucket refetches,
- * coalesced. Other tabs (and devices) hear about the same edit from the backend's
- * `review_changed` SSE event, which the Queue handles the same way.
+ * a translation typed. The Reader announces it and the notification drawer's "Needs review" list
+ * refetches, coalesced (`useReviewPages`). Other tabs (and devices) hear about the same edit from
+ * the backend's `review_changed` SSE event, which lands on the same timer.
  */
 export const REVIEW_PAGES_CHANGED = "review-pages-changed";
 
