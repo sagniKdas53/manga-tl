@@ -2,11 +2,8 @@ import React from "react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Typography from "@mui/material/Typography";
-import type { ReviewPage } from "./QueueManager";
-
-/** The Reader path for a page: `/chapters/{id}/reader/{pageNumber}`. */
-const reviewPagePath = (page: ReviewPage) =>
-  `/chapters/${page.chapterId}/reader/${page.pageNumber}`;
+import type { ReviewPage } from "../hooks/useReviewPages";
+import { readerPagePath } from "../utils/readerPath";
 
 const pageLocation = (page: ReviewPage) => {
   const chapter =
@@ -17,41 +14,26 @@ const pageLocation = (page: ReviewPage) => {
 };
 
 /**
- * The Queue's "Needs review" bucket (refusal plan §7): one row per page with unresolved regions,
- * keyed by page ID, linking to the Reader. Not a job: no Retry, Pause or Delete here, and resolving
- * the page there never rewrites a job's history.
+ * The notification drawer's "Needs review" list (#421; refusal plan §7): one row per page with
+ * unresolved regions, keyed by page ID, linking to the Reader. Not a job and not a dismissable
+ * notification: a row stays until the page's review is done, and resolving the page never
+ * rewrites a job's history.
  */
 export const ReviewPagesSection: React.FC<{
   pages: ReviewPage[];
   failed: boolean;
   onOpenPage?: (path: string) => void;
   onRetry: () => void;
-  /** In the All view an empty bucket takes no room. */
-  hideWhenEmpty: boolean;
-}> = ({ pages, failed, onOpenPage, onRetry, hideWhenEmpty }) => {
-  if (hideWhenEmpty && pages.length === 0 && !failed) return null;
+}> = ({ pages, failed, onOpenPage, onRetry }) => {
   return (
     <Box
       component="section"
       aria-label="Needs review"
-      sx={{ borderBottom: 1, borderColor: "divider" }}
     >
-      <Typography
-        component="h3"
-        sx={{
-          px: 2,
-          pt: 1.25,
-          pb: 0.5,
-          fontSize: "0.875rem",
-          fontWeight: 600,
-        }}
-      >
-        Needs review
-      </Typography>
       {failed && (
         <Box
           role="alert"
-          sx={{ px: 2, pb: 1, display: "flex", alignItems: "center", gap: 1 }}
+          sx={{ px: 2, py: 1, display: "flex", alignItems: "center", gap: 1 }}
         >
           <Typography
             variant="body2"
@@ -69,12 +51,16 @@ export const ReviewPagesSection: React.FC<{
         </Box>
       )}
       {pages.length === 0 && !failed ? (
-        <Typography
-          variant="body2"
-          sx={{ px: 2, pb: 1.25, color: "text.secondary" }}
+        <Box
+          sx={{
+            px: 2,
+            py: 6,
+            textAlign: "center",
+            color: "text.secondary",
+          }}
         >
           Nothing needs review.
-        </Typography>
+        </Box>
       ) : (
         <Box
           role="list"
@@ -90,6 +76,8 @@ export const ReviewPagesSection: React.FC<{
                 gap: 1,
                 px: 2,
                 py: 0.75,
+                borderBottom: 1,
+                borderColor: "divider",
               }}
             >
               <Box sx={{ flex: 1, minWidth: 0 }}>
@@ -117,7 +105,9 @@ export const ReviewPagesSection: React.FC<{
                 variant="outlined"
                 disabled={!onOpenPage}
                 aria-label={`Open page ${page.pageNumber} of ${pageLocation(page)} in Reader`}
-                onClick={() => onOpenPage?.(reviewPagePath(page))}
+                onClick={() =>
+                  onOpenPage?.(readerPagePath(page.chapterId, page.pageNumber))
+                }
                 sx={{ textTransform: "none", flexShrink: 0 }}
               >
                 Open in Reader

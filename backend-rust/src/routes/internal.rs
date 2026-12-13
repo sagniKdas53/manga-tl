@@ -1966,46 +1966,14 @@ pub async fn qa_callback(
     }
 }
 
-/// Series/chapter/page labels appended to callback notifications (" (Series Ch.2 p.14)").
+/// Series/chapter/page labels appended to callback notifications (" (Series Ch.2 p.14)"), plus
+/// the IDs the client needs to open the page. See [`coordinator::notification_context`].
 async fn resolve_notification_context(
     state: &AppState,
     image_id: Uuid,
     callback_page_id: Option<Uuid>,
 ) -> HashMap<String, String> {
-    let mut context = HashMap::new();
-    let pages: Vec<Page> = sqlx::query_as("SELECT * FROM pages WHERE image_id = $1")
-        .bind(image_id)
-        .fetch_all(&state.pool)
-        .await
-        .unwrap_or_default();
-    let Some(page) = callback_page_id
-        .and_then(|pid| pages.iter().find(|p| p.id == pid))
-        .or_else(|| pages.first())
-    else {
-        return context;
-    };
-    context.insert("pageNumber".into(), page.page_number.to_string());
-
-    let chapter: Option<Chapter> = sqlx::query_as("SELECT * FROM chapters WHERE id = $1")
-        .bind(page.chapter_id)
-        .fetch_optional(&state.pool)
-        .await
-        .ok()
-        .flatten();
-    if let Some(chapter) = chapter {
-        context.insert("chapterNumber".into(), chapter.chapter_number.to_string());
-        context.insert("chapterTitle".into(), chapter.title.unwrap_or_default());
-        let series: Option<Series> = sqlx::query_as("SELECT * FROM series WHERE id = $1")
-            .bind(chapter.series_id)
-            .fetch_optional(&state.pool)
-            .await
-            .ok()
-            .flatten();
-        if let Some(series) = series {
-            context.insert("seriesTitle".into(), series.title);
-        }
-    }
-    context
+    coordinator::notification_context(&state.pool, image_id, callback_page_id).await
 }
 
 fn format_message(base: &str, ctx: &HashMap<String, String>) -> String {

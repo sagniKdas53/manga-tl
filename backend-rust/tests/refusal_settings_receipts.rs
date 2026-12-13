@@ -921,6 +921,27 @@ async fn review_pages_count_open_regions_per_page_until_the_last_is_settled() {
         vec![(pages[0].to_string(), 2), (pages[1].to_string(), 1)],
         "per page, overlapping causes once, settled regions and clean pages left out"
     );
+    // The notification drawer's own endpoint (#421) answers the same rows.
+    let (status, _, alone) = send(
+        app.clone(),
+        "GET",
+        "/tlhub/api/jobs/review-pages",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ours(&alone), ours(&body));
+
+    // A page notification names the page it is about, so the drawer can open it (#421): the
+    // callback's own page when it is on the image, not the image's first page.
+    let ctx =
+        manga_backend::jobs::coordinator::notification_context(&pool, image_id, Some(pages[1]))
+            .await;
+    assert_eq!(ctx["pageId"], pages[1].to_string());
+    assert_eq!(ctx["chapterId"], chapter_id.to_string());
+    assert_eq!(ctx["pageNumber"], "2");
+    assert_eq!(ctx["chapterNumber"], "3");
     let row = body["reviewPages"]
         .as_array()
         .unwrap()

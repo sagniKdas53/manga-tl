@@ -3527,6 +3527,20 @@
               "default": false,
               "type": "boolean"
             }
+          },
+          {
+            "description": "waiting (PENDING and PAUSED), failed (FAILED) or all (adds PROCESSING). Without it, force=true means all and the default is waiting and failed together.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "enum": [
+                "waiting",
+                "failed",
+                "all"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3539,6 +3553,35 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "description": "Unknown scope"
+          }
+        },
+        "tags": [
+          "job-controller"
+        ]
+      }
+    },
+    "/api/jobs/review-pages": {
+      "get": {
+        "operationId": "getReviewPages",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "object"
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "500": {
+            "description": "The review pages could not be loaded"
           }
         },
         "tags": [
