@@ -558,6 +558,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/review-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getReviewPages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/pause": {
         parameters: {
             query?: never;
@@ -3085,6 +3101,8 @@ export interface operations {
         parameters: {
             query?: {
                 force?: boolean;
+                /** @description waiting (PENDING and PAUSED), failed (FAILED) or all (adds PROCESSING). Without it, force=true means all and the default is waiting and failed together. */
+                scope?: "waiting" | "failed" | "all";
             };
             header?: never;
             path?: never;
@@ -3100,6 +3118,42 @@ export interface operations {
                 content: {
                     "*/*": Record<string, never>;
                 };
+            };
+            /** @description Unknown scope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getReviewPages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": {
+                        [key: string]: Record<string, never>;
+                    };
+                };
+            };
+            /** @description The review pages could not be loaded */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
