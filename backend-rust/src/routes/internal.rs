@@ -1145,7 +1145,8 @@ pub async fn translation_callback(
 /// The translation stage's verdict once its callback has committed (refusal plan §7).
 ///
 /// Failure rate = regions that exhausted operational or format recovery ("unavailable",
-/// "rejected") over the regions that were translated or failed that way. Declines, blocks and
+/// "rejected", and "delivery_uncertain": a reply lost in transit, which the worker never re-sends
+/// on its own) over the regions that were translated or failed that way. Declines, blocks and
 /// unreadable sources are explained work for a person, not a failed stage, so they are in neither
 /// count; settled and skipped regions are not in the callback at all. At half or more of a nonzero
 /// denominator the stage is FAILED (retryable from the Queue). Below it, a page left with open
@@ -1166,7 +1167,9 @@ pub fn translation_stage_failed(translations: &[Value]) -> Option<(usize, usize)
             continue;
         }
         match entry.get("failureReason").and_then(Value::as_str) {
-            Some("unavailable") | Some("rejected") | None => exhausted += 1,
+            Some("unavailable") | Some("rejected") | Some("delivery_uncertain") | None => {
+                exhausted += 1
+            }
             _ => {}
         }
     }
@@ -2644,6 +2647,9 @@ mod stage_verdict_tests {
         assert_eq!(translation_stage_failed(&at), Some((1, 2)));
         let above = [ok(), failed("unavailable"), failed("rejected")];
         assert_eq!(translation_stage_failed(&above), Some((2, 3)));
+        // A lost reply is operational too: the stage fails, and a retry is the user's call.
+        let lost = [ok(), failed("delivery_uncertain")];
+        assert_eq!(translation_stage_failed(&lost), Some((1, 2)));
     }
 
     #[test]

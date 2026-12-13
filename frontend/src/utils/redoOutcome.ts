@@ -69,6 +69,16 @@ export function redoOutcomeNotice(
         keptNote,
     };
   }
+  if (why === "delivery_uncertain") {
+    return {
+      title: "The reply was lost",
+      message:
+        "The request reached the provider but its reply never arrived, so the call may " +
+        "have been charged. It was not sent again on its own; redo it if you want another " +
+        "try." +
+        keptNote,
+    };
+  }
   if (why === "unavailable") {
     return {
       title: "No answer from the provider",

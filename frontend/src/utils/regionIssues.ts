@@ -216,6 +216,18 @@ export function regionIssue(
         actions: NO_TEXT_ACTIONS,
       };
     }
+    if (reason === "delivery_uncertain") {
+      return {
+        ...base,
+        kind: "failed",
+        title: "Reply lost; the call may have been charged",
+        explanation:
+          "The request reached the provider but its reply never arrived (a timeout or a dropped " +
+          "connection), so the original is left showing. It was not sent again on its own, so " +
+          "you are not charged twice. Redo it when you're ready, or translate it yourself.",
+        actions: NO_TEXT_ACTIONS,
+      };
+    }
     if (reason === "unavailable") {
       return {
         ...base,
