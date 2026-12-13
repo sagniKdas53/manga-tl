@@ -170,6 +170,7 @@ export function useSSE(
         "queue_paused",
         "queue_resumed",
         "queue_cleared",
+        "review_changed",
       ];
 
       listeners.forEach((evtType) => {

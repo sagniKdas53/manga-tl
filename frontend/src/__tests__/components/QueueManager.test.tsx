@@ -1257,4 +1257,47 @@ describe("QueueManager: Needs review", () => {
     );
     expect(fetches.length).toBe(before + 1);
   });
+
+  it("refetches when another tab settles a review, once for a burst", async () => {
+    let emit: ((event: { type: string; data: string }) => void) | null = null;
+    (useNotifications as Mock).mockReturnValue({
+      subscribe: vi.fn((cb) => {
+        emit = cb;
+        return () => {};
+      }),
+    });
+    const fetches: string[] = [];
+    let pages = [reviewPage()];
+    (safeFetch as Mock).mockImplementation((url: string) => {
+      fetches.push(url);
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ isPaused: false, jobs: [], reviewPages: pages }),
+      });
+    });
+    render(<Wrapper />);
+    fireEvent.click(screen.getByTitle("Queue Manager"));
+    await waitFor(() =>
+      expect(screen.getByText(/3 regions to review/)).toBeVisible(),
+    );
+
+    // Another tab accepts the last two regions: two events, no job involved.
+    pages = [];
+    const before = fetches.length;
+    act(() => {
+      emit!({
+        type: "review_changed",
+        data: JSON.stringify({ pageId: "page-1" }),
+      });
+      emit!({
+        type: "review_changed",
+        data: JSON.stringify({ pageId: "page-1" }),
+      });
+    });
+    await waitFor(
+      () => expect(screen.queryByText(/regions to review/)).toBeNull(),
+      { timeout: 4000 },
+    );
+    expect(fetches.length).toBe(before + 1);
+  });
 });

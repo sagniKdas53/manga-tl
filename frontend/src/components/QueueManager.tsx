@@ -25,7 +25,10 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import MoreVertIcon from "@mui/icons-material/MoreVert";
 import { safeFetch } from "../utils";
 import { ReviewPagesSection } from "./QueueReview";
-import { REVIEW_PAGES_CHANGED } from "../utils/reviewEvents";
+import {
+  REVIEW_CHANGED_EVENT,
+  REVIEW_PAGES_CHANGED,
+} from "../utils/reviewEvents";
 import { useNotifications } from "./useNotifications";
 import { useToast } from "./ToastContext";
 import ConfirmModal from "./ConfirmModal";
@@ -604,6 +607,10 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
         } catch (e) {
           console.error("Failed to parse notification", e);
         }
+      } else if (event.type === REVIEW_CHANGED_EVENT) {
+        // A review edit committed in another tab or on another device (or in this one: the
+        // same-tab signal lands on the same coalescing timer, so it is still one fetch).
+        scheduleReviewRefresh();
       } else if (event.type === "queue_paused") {
         setIsPaused(true);
       } else if (event.type === "queue_resumed") {
