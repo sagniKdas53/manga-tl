@@ -44,6 +44,35 @@ graph TD
 * `OPENAI_API_KEY`: Direct API key for OpenAI.
 * `API_KEY`: Generic fallback key used if a provider-specific key is missing.
 
+#### Provider pins (BYOK keys on OpenRouter)
+
+A provider key added to OpenRouter as BYOK (Bring Your Own Key) is billed to that provider's credits,
+but OpenRouter still routes the same model to other hosts on OpenRouter credits whenever its routing
+prefers them (Gemini to Vertex, for example), whatever the OpenRouter dashboard says. A pin stops
+that in the request: a pinned model is sent with `provider.only = [slug]` and
+`allow_fallbacks: false`, and without Routing Strategy's `sort` or the host filters.
+
+* Pins live in `config/providers.json`, as `providerPins` on the `openrouter` entry: exact model ID →
+  OpenRouter provider slug. The worker reloads them with the file. No prefixes, and `:free` models
+  are never pinned.
+* `OPENROUTER_PROVIDER_PINS` (a JSON object of the same shape) overrides the file when set.
+* A slug may name a tier: `google-ai-studio` allows the flex, standard and priority endpoints of
+  your key, `google-ai-studio/flex` only the flex one.
+* A pinned call that fails is handled like any other failed call (the app-level fallback runs, if
+  "Use Fallback Models" is on). Its log line reads `BYOK pin failed: model=… provider=…`.
+
+**Checking that pinning works.** Every OpenRouter call logs one line:
+
+```
+LLM call: model=google/gemini-3.8-flash served_by=Google AI Studio pin=google-ai-studio byok=yes tokens=… cost=$… latency=…ms
+```
+
+`served_by` should be the pinned host and `byok=yes` should appear. A pinned call served elsewhere
+logs a WARN (`Pinned model … was served by 'Google', not its pin …`; Vertex reports itself as
+`Google`), and the catalog refresh warns about a pin whose model OpenRouter no longer lists. For a
+BYOK call the cost includes what your key was billed (`BYOK: $… billed to your … key + $… OpenRouter
+fee`), not only OpenRouter's fee.
+
 ---
 
 ### 2. OCR Configuration

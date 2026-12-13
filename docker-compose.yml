@@ -375,6 +375,8 @@ services:
       - OPENROUTER_QUANTIZATIONS=${OPENROUTER_QUANTIZATIONS-fp8,mxfp8,fp16,bf16,fp32,unknown}
       - OPENROUTER_IGNORE_PROVIDERS=${OPENROUTER_IGNORE_PROVIDERS-relace,open-inference,wafer}
       - OPENROUTER_REQUIRE_PARAMETERS=${OPENROUTER_REQUIRE_PARAMETERS:-true}
+      # Overrides config/providers.json openrouter.providerPins (BYOK pins) when set; unset uses the file.
+      - OPENROUTER_PROVIDER_PINS=${OPENROUTER_PROVIDER_PINS:-}
       # AUDIT-W2: unset, i.e. unlimited. Every provider in config/providers.json carries its own
       # `rateLimits`; this is only the fallback for one that does not, and it used to default to
       # 10 RPM, so such a provider silently inherited one call every 6 seconds.
