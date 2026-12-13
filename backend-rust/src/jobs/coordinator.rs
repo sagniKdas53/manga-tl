@@ -11,6 +11,8 @@
 //!     worker callbacks after a recovery requeue are dropped, not reapplied.
 //!   * trace ids: `pipeline:trace:{imageId}` with a 12h TTL refreshed on every enqueue.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -1089,19 +1091,21 @@ pub async fn enqueue_job_returning_id(
                 // snapshotted at queue time like every switch above, so a Settings edit affects
                 // the next job and never one in flight. Always written (an empty array included):
                 // the worker reads its environment only for a job queued without the key.
-                let tl_refusal_list =
-                    if resolved_tl_provider.eq_ignore_ascii_case(&settings.tl_provider) {
-                        settings.tl_refusal_fallback_models.clone()
-                    } else {
-                        crate::settings::model_list_setting(
-                            &state.pool,
-                            crate::settings::TL_REFUSAL_FALLBACK_MODELS,
-                            &resolved_tl_provider,
-                            &defaults.env_tl_provider(),
-                            &defaults.tl_refusal_fallback_models,
-                        )
-                        .await
-                    };
+                // Chapter, then series, then System Settings for the resolved provider (§4).
+                let tl_refusal_list = crate::settings::resolve_tl_refusal_list(
+                    &state.pool,
+                    &settings,
+                    &resolved_tl_provider,
+                    chapter
+                        .tl_refusal_fallback_models
+                        .as_ref()
+                        .map(|l| l.0.as_slice()),
+                    series
+                        .tl_refusal_fallback_models
+                        .as_ref()
+                        .map(|l| l.0.as_slice()),
+                )
+                .await;
                 job.insert("tlRefusalFallbackModels".into(), json!(tl_refusal_list));
                 let qa_vlm_list =
                     if resolved_qa_provider.eq_ignore_ascii_case(&settings.qa_provider) {
@@ -3386,6 +3390,54 @@ async fn add_untranslated_region_rows(
     Ok(())
 }
 
+/// Where a page notification points: series/chapter/page labels for the message, and the page
+/// and chapter IDs the client needs to open the page in the Reader (#421).
+///
+/// The page is the callback's own page when it names one on this image, else the image's first
+/// page. Empty when the image has no page. Labels and IDs only, never page text.
+pub async fn notification_context(
+    pool: &PgPool,
+    image_id: Uuid,
+    callback_page_id: Option<Uuid>,
+) -> HashMap<String, String> {
+    let mut context = HashMap::new();
+    let pages: Vec<Page> = sqlx::query_as("SELECT * FROM pages WHERE image_id = $1")
+        .bind(image_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    let Some(page) = callback_page_id
+        .and_then(|pid| pages.iter().find(|p| p.id == pid))
+        .or_else(|| pages.first())
+    else {
+        return context;
+    };
+    context.insert("pageNumber".into(), page.page_number.to_string());
+    context.insert("pageId".into(), page.id.to_string());
+    context.insert("chapterId".into(), page.chapter_id.to_string());
+
+    let chapter: Option<Chapter> = sqlx::query_as("SELECT * FROM chapters WHERE id = $1")
+        .bind(page.chapter_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    if let Some(chapter) = chapter {
+        context.insert("chapterNumber".into(), chapter.chapter_number.to_string());
+        context.insert("chapterTitle".into(), chapter.title.unwrap_or_default());
+        let series: Option<Series> = sqlx::query_as("SELECT * FROM series WHERE id = $1")
+            .bind(chapter.series_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+        if let Some(series) = series {
+            context.insert("seriesTitle".into(), series.title);
+        }
+    }
+    context
+}
+
 pub async fn handle_translation_callback(
     state: &AppState,
     job_id: Option<&str>,
@@ -3549,6 +3601,8 @@ pub async fn handle_translation_callback(
                     )
                     .await;
             }
+            let ctx =
+                notification_context(&state.pool, image_id, page.as_ref().map(|p| p.id)).await;
             state
                 .sse
                 .emit_notification_for_image(
@@ -3556,7 +3610,7 @@ pub async fn handle_translation_callback(
                     "WARNING",
                     "Cleanup Review Required",
                     &message,
-                    None,
+                    Some(&ctx),
                 )
                 .await;
             return Ok(());
@@ -3586,6 +3640,7 @@ pub async fn handle_translation_callback(
                 )
                 .await;
         }
+        let ctx = notification_context(&state.pool, image_id, page.as_ref().map(|p| p.id)).await;
         state
             .sse
             .emit_notification_for_image(
@@ -3596,7 +3651,7 @@ pub async fn handle_translation_callback(
                     "Nothing on this page could be translated — all {} detected region(s) came back empty. The page is left as it is.",
                     translations.len()
                 ),
-                None,
+                Some(&ctx),
             )
             .await;
         return Ok(());

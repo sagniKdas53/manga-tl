@@ -194,4 +194,15 @@ describe("declined and blocked regions get their own kinds and actions", () => {
     expect(issue?.title).toBe("No other model to try");
     expect(issue?.explanation).toContain("nothing was sent");
   });
+
+  it("tells a lost reply apart from no answer, and says it was not re-sent", () => {
+    const issue = regionIssue(
+      region({ translationFailureReason: "delivery_uncertain" }),
+      undefined,
+      false,
+    );
+    expect(issue?.kind).toBe("failed");
+    expect(issue?.title).toBe("Reply lost; the call may have been charged");
+    expect(issue?.explanation).toContain("not charged twice");
+  });
 });

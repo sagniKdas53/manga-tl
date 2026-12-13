@@ -1286,7 +1286,7 @@ export const Reader: React.FC<ReaderProps> = ({
     reviewable,
   });
   const markActedOn = reviewTally.markActedOn;
-  // Settling a region here also tells the Queue's "Needs review" bucket to look again.
+  // Settling a region here also tells the notification drawer's "Needs review" list to look again.
   const markRegionSettled = useCallback(
     (regionId: string) => {
       markActedOn(regionId);

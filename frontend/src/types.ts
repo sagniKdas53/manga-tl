@@ -31,6 +31,8 @@ export interface Series {
   cleanupHaloGrow?: boolean | null;
   useFallbackModels?: boolean | null;
   resolvedUseFallbackModels?: boolean;
+  /** Refusal plan §4: own "models to try when a model refuses"; null inherits, [] is none. */
+  tlRefusalFallbackModels?: string[] | null;
   createdAt?: string;
   updatedAt?: string;
   /** #226: a one-shot is a series holding exactly one chapter. */
@@ -79,6 +81,8 @@ export interface Chapter {
   cleanupHaloGrow?: boolean | null;
   useFallbackModels?: boolean | null;
   resolvedUseFallbackModels?: boolean;
+  /** Refusal plan §4: own "models to try when a model refuses"; null inherits, [] is none. */
+  tlRefusalFallbackModels?: string[] | null;
   /**
    * The ordered refusal alternates of the chapter's resolved translation provider: what a region
    * redo's job will carry. "Try another model" can run only when one of them differs from the
@@ -171,6 +175,9 @@ export interface OcrRegion {
    * error, so the fix is to try again. "provider_blocked" means the provider's own filter stopped
    * the request, so no model on that provider is asked again for it. "no_alternate" means "Try
    * another model" was asked for with no eligible model to try, so nothing was asked at all.
+   * "delivery_uncertain" means the request reached the provider but the reply was lost (a read
+   * timeout or a dropped connection), so the call may have been charged; it is not re-sent on its
+   * own, to avoid paying twice.
    *
    * Describes the last attempt, and the backend clears it as soon as an attempt produces text.
    * Never use it to decide whether to offer a retry.
@@ -182,6 +189,7 @@ export interface OcrRegion {
     | "rejected"
     | "provider_blocked"
     | "no_alternate"
+    | "delivery_uncertain"
     | null;
   /**
    * The model's last stated reason for declining. It can come from an earlier attempt than the

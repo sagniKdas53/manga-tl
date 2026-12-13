@@ -558,6 +558,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/review-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getReviewPages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/pause": {
         parameters: {
             query?: never;
@@ -1325,6 +1341,8 @@ export interface components {
             ocrTextAngle?: boolean;
             /** @description Cleanup erases the outline or glow round lettering on art; null inherits. */
             cleanupHaloGrow?: boolean;
+            /** @description Refusal plan section 4: this chapter's own ordered models to try when a model refuses. null inherits the series' list, then System Settings; an empty list means none. */
+            tlRefusalFallbackModels?: string[];
         };
         CleanupCallbackDto: {
             /** @description Echo of the digest of the dispatched region list. */
@@ -1764,6 +1782,8 @@ export interface components {
             ocrTextAngle?: boolean;
             /** @description Cleanup erases the outline or glow round lettering on art; null inherits. */
             cleanupHaloGrow?: boolean;
+            /** @description Refusal plan section 4: this series' own ordered models to try when a model refuses. null inherits System Settings; an empty list means none. */
+            tlRefusalFallbackModels?: string[];
             /**
              * @description series or oneshot (a series holding exactly one chapter, #226).
              * @enum {string}
@@ -3081,6 +3101,8 @@ export interface operations {
         parameters: {
             query?: {
                 force?: boolean;
+                /** @description waiting (PENDING and PAUSED), failed (FAILED) or all (adds PROCESSING). Without it, force=true means all and the default is waiting and failed together. */
+                scope?: "waiting" | "failed" | "all";
             };
             header?: never;
             path?: never;
@@ -3096,6 +3118,42 @@ export interface operations {
                 content: {
                     "*/*": Record<string, never>;
                 };
+            };
+            /** @description Unknown scope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getReviewPages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": {
+                        [key: string]: Record<string, never>;
+                    };
+                };
+            };
+            /** @description The review pages could not be loaded */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -7,7 +7,7 @@ export type SSEEvent = {
 
 export interface Notification {
   id: string;
-  type: "INFO" | "WARNING" | "ERROR" | "EXPORT_SUCCESS";
+  type: "INFO" | "SUCCESS" | "WARNING" | "ERROR" | "EXPORT_SUCCESS";
   title: string;
   message: string;
   timestamp: number;
@@ -18,6 +18,9 @@ export interface Notification {
     chapterNumber?: string;
     chapterTitle?: string;
     pageNumber?: string;
+    /** The page's chapter and ID, so the notification can open it in the Reader (#421). */
+    chapterId?: string;
+    pageId?: string;
     exportId?: string;
   };
 }

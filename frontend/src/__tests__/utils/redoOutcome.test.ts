@@ -203,4 +203,14 @@ describe("the notices for a redo that could not ask anyone", () => {
     expect(notice?.title).toBe("No other model to try");
     expect(notice?.message).toContain("Nothing was sent.");
   });
+
+  it("says a lost reply may have been charged and was not re-sent", () => {
+    const notice = redoOutcomeNotice(
+      region({ translationFailureReason: "delivery_uncertain" }),
+      "translation",
+    );
+    expect(notice?.title).toBe("The reply was lost");
+    expect(notice?.message).toContain("may have been charged");
+    expect(notice?.message).toContain("not sent again on its own");
+  });
 });

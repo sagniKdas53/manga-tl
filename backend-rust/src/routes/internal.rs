@@ -1145,7 +1145,8 @@ pub async fn translation_callback(
 /// The translation stage's verdict once its callback has committed (refusal plan §7).
 ///
 /// Failure rate = regions that exhausted operational or format recovery ("unavailable",
-/// "rejected") over the regions that were translated or failed that way. Declines, blocks and
+/// "rejected", and "delivery_uncertain": a reply lost in transit, which the worker never re-sends
+/// on its own) over the regions that were translated or failed that way. Declines, blocks and
 /// unreadable sources are explained work for a person, not a failed stage, so they are in neither
 /// count; settled and skipped regions are not in the callback at all. At half or more of a nonzero
 /// denominator the stage is FAILED (retryable from the Queue). Below it, a page left with open
@@ -1166,7 +1167,9 @@ pub fn translation_stage_failed(translations: &[Value]) -> Option<(usize, usize)
             continue;
         }
         match entry.get("failureReason").and_then(Value::as_str) {
-            Some("unavailable") | Some("rejected") | None => exhausted += 1,
+            Some("unavailable") | Some("rejected") | Some("delivery_uncertain") | None => {
+                exhausted += 1
+            }
             _ => {}
         }
     }
@@ -1963,46 +1966,14 @@ pub async fn qa_callback(
     }
 }
 
-/// Series/chapter/page labels appended to callback notifications (" (Series Ch.2 p.14)").
+/// Series/chapter/page labels appended to callback notifications (" (Series Ch.2 p.14)"), plus
+/// the IDs the client needs to open the page. See [`coordinator::notification_context`].
 async fn resolve_notification_context(
     state: &AppState,
     image_id: Uuid,
     callback_page_id: Option<Uuid>,
 ) -> HashMap<String, String> {
-    let mut context = HashMap::new();
-    let pages: Vec<Page> = sqlx::query_as("SELECT * FROM pages WHERE image_id = $1")
-        .bind(image_id)
-        .fetch_all(&state.pool)
-        .await
-        .unwrap_or_default();
-    let Some(page) = callback_page_id
-        .and_then(|pid| pages.iter().find(|p| p.id == pid))
-        .or_else(|| pages.first())
-    else {
-        return context;
-    };
-    context.insert("pageNumber".into(), page.page_number.to_string());
-
-    let chapter: Option<Chapter> = sqlx::query_as("SELECT * FROM chapters WHERE id = $1")
-        .bind(page.chapter_id)
-        .fetch_optional(&state.pool)
-        .await
-        .ok()
-        .flatten();
-    if let Some(chapter) = chapter {
-        context.insert("chapterNumber".into(), chapter.chapter_number.to_string());
-        context.insert("chapterTitle".into(), chapter.title.unwrap_or_default());
-        let series: Option<Series> = sqlx::query_as("SELECT * FROM series WHERE id = $1")
-            .bind(chapter.series_id)
-            .fetch_optional(&state.pool)
-            .await
-            .ok()
-            .flatten();
-        if let Some(series) = series {
-            context.insert("seriesTitle".into(), series.title);
-        }
-    }
-    context
+    coordinator::notification_context(&state.pool, image_id, callback_page_id).await
 }
 
 fn format_message(base: &str, ctx: &HashMap<String, String>) -> String {
@@ -2644,6 +2615,9 @@ mod stage_verdict_tests {
         assert_eq!(translation_stage_failed(&at), Some((1, 2)));
         let above = [ok(), failed("unavailable"), failed("rejected")];
         assert_eq!(translation_stage_failed(&above), Some((2, 3)));
+        // A lost reply is operational too: the stage fails, and a retry is the user's call.
+        let lost = [ok(), failed("delivery_uncertain")];
+        assert_eq!(translation_stage_failed(&lost), Some((1, 2)));
     }
 
     #[test]

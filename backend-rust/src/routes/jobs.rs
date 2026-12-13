@@ -4,7 +4,7 @@
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
@@ -106,6 +106,24 @@ pub async fn review_pages(pool: &sqlx::PgPool) -> Result<Vec<Value>, sqlx::Error
         .collect())
 }
 
+/// The SSE event that tells every open tab a page's review rows may have changed.
+pub const REVIEW_CHANGED_EVENT: &str = "review_changed";
+
+/// Tell every open tab that a page's review state may have changed: a region accepted, rejected,
+/// masked, deleted, merged or retyped, or the page removed. Sent after the change commits. A job
+/// settling already says so through `job_update`; this covers the edits a person makes, so the
+/// notification drawer's "Needs review" rows in another tab (or on another device) refetch without a reopen.
+///
+/// Every connected user gets it, because the review rows are not filtered per user
+/// ([`review_pages`]). Live only, never queued: a tab that connects later fetches anyway. The
+/// payload is the page ID and nothing else.
+pub fn announce_review_change(state: &AppState, page_id: uuid::Uuid) {
+    state.sse.emit_event_to_all_users(
+        REVIEW_CHANGED_EVENT,
+        &json!({ "pageId": page_id }).to_string(),
+    );
+}
+
 /// POST /api/jobs/pause
 pub async fn pause_queue(State(state): State<AppState>, _user: AuthUser) -> Response {
     if let Some(r) = redis(&state).await {
@@ -141,17 +159,41 @@ fn queue_keys() -> impl Iterator<Item = &'static str> {
         .chain(["queue:region-redo"])
 }
 
-/// DELETE /api/jobs/clear?force=
+/// Which jobs a queue clear removes (#421). `waiting` is PENDING and PAUSED, `failed` is FAILED,
+/// `all` adds the running jobs. No scope keeps the old meaning, waiting and failed together, and
+/// `force=true` (the old spelling) is `all`.
+fn clear_statuses(scope: Option<&str>, force: bool) -> Option<Vec<&'static str>> {
+    match scope {
+        Some("waiting") => Some(vec!["PENDING", "PAUSED"]),
+        Some("failed") => Some(vec!["FAILED"]),
+        Some("all") => Some(vec!["PENDING", "PAUSED", "FAILED", "PROCESSING"]),
+        Some(_) => None,
+        None if force => Some(vec!["PENDING", "PAUSED", "FAILED", "PROCESSING"]),
+        None => Some(vec!["PENDING", "PAUSED", "FAILED"]),
+    }
+}
+
+/// DELETE /api/jobs/clear?scope=waiting|failed|all (or the older `?force=true`)
+///
+/// A clear that removes waiting jobs also empties the Redis queues, so no worker pops a payload
+/// whose row is gone. Clearing only failed jobs leaves the queues alone: a failed job has no
+/// payload there, and the waiting jobs' payloads must stay.
+///
+/// The `queue_cleared` event lists the statuses it removed, so every open Queue drops the same
+/// rows.
 pub async fn clear_queue(
     State(state): State<AppState>,
     _user: AuthUser,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let force = params.get("force").map(|v| v == "true").unwrap_or(false);
-    let statuses: Vec<&str> = if force {
-        vec!["PENDING", "PAUSED", "FAILED", "PROCESSING"]
-    } else {
-        vec!["PENDING", "PAUSED", "FAILED"]
+    let scope = params.get("scope").map(String::as_str);
+    let Some(statuses) = clear_statuses(scope, force) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "scope must be waiting, failed or all" })),
+        )
+            .into_response();
     };
 
     let result = sqlx::query("DELETE FROM jobs WHERE status = ANY($1)")
@@ -161,19 +203,26 @@ pub async fn clear_queue(
 
     match result {
         Ok(res) => {
-            if let Some(r) = redis(&state).await {
+            if statuses.contains(&"PENDING")
+                && let Some(r) = redis(&state).await
+            {
                 for key in queue_keys() {
                     let _ = r.delete(key).await;
                 }
             }
             tracing::info!(
-                "Cleared queue via API (force={force}): removing {} jobs",
+                "Cleared queue via API ({statuses:?}): removing {} jobs",
                 res.rows_affected()
             );
             let cleared = res.rows_affected() as i64;
             state.sse.emit_event_to_all_users(
                 "queue_cleared",
-                &json!({ "event": "queue_cleared", "clearedCount": cleared }).to_string(),
+                &json!({
+                    "event": "queue_cleared",
+                    "clearedCount": cleared,
+                    "statuses": statuses,
+                })
+                .to_string(),
             );
             StatusCode::OK.into_response()
         }
@@ -182,6 +231,25 @@ pub async fn clear_queue(
             Json(json!({ "error": err.to_string() })),
         )
             .into_response(),
+    }
+}
+
+/// GET /api/jobs/review-pages — the pages that need a person, on their own (#421).
+///
+/// The same rows as `reviewPages` on `GET /api/jobs` ([`review_pages`]), for the notification
+/// drawer, which lists review work without loading the queue. A failed query is a 500, so a client
+/// can tell "could not load" from "nothing to review".
+pub async fn get_review_pages(State(state): State<AppState>, _user: AuthUser) -> Response {
+    match review_pages(&state.pool).await {
+        Ok(pages) => Json(json!({ "reviewPages": pages })).into_response(),
+        Err(err) => {
+            tracing::warn!("Could not load the review pages: {err}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Could not load the review pages" })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -381,6 +449,7 @@ pub fn router() -> Router<AppState> {
         .route("/pause", post(pause_queue))
         .route("/resume", post(resume_queue))
         .route("/clear", axum::routing::delete(clear_queue))
+        .route("/review-pages", get(get_review_pages))
         .route("/{id}/retry", post(retry_job))
         .route("/{id}/pause", post(pause_job))
         .route("/{id}/resume", post(resume_job))
@@ -392,4 +461,32 @@ pub fn router() -> Router<AppState> {
 
 fn get_jobs_route() -> axum::routing::MethodRouter<AppState> {
     axum::routing::get(get_jobs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clear_statuses;
+
+    #[test]
+    fn clear_scopes_name_their_statuses() {
+        assert_eq!(
+            clear_statuses(Some("waiting"), false),
+            Some(vec!["PENDING", "PAUSED"])
+        );
+        assert_eq!(clear_statuses(Some("failed"), true), Some(vec!["FAILED"]));
+        assert_eq!(
+            clear_statuses(Some("all"), false),
+            Some(vec!["PENDING", "PAUSED", "FAILED", "PROCESSING"])
+        );
+        assert_eq!(clear_statuses(Some("running"), false), None);
+        // The older spellings keep their meaning.
+        assert_eq!(
+            clear_statuses(None, true),
+            Some(vec!["PENDING", "PAUSED", "FAILED", "PROCESSING"])
+        );
+        assert_eq!(
+            clear_statuses(None, false),
+            Some(vec!["PENDING", "PAUSED", "FAILED"])
+        );
+    }
 }

@@ -434,3 +434,14 @@ def test_a_request_with_no_targets_is_a_fixture_miss_not_an_empty_success(router
 
     unknown_model = batch_request("not-in-the-fixture", [], SOURCES)
     assert call(base, "/v1/chat/completions", unknown_model)[0] == 500
+
+
+def test_a_scenario_file_is_only_ever_one_of_the_listed_files(router):
+    _, base = router
+    for name in ("../mock_router.py", "/etc/hostname", "scenarios/faults.json", "missing.json"):
+        status, _, body = call(base, "/__control", {"action": "load", "file": name})
+        assert status == 400, name
+        assert body["error"]["code"] == "bad_scenario"
+    status, _, body = call(base, "/__control", {"action": "load", "file": "faults.json", "case": "no-such-case"})
+    assert status == 400
+    load(base, "faults.json", "truncated")

@@ -765,7 +765,11 @@ def make_handler(router: Router):
             if action == "load":
                 spec = body.get("scenario")
                 if spec is None and body.get("file"):
-                    spec = load_scenario_file(str(body["file"]), body.get("case"))
+                    try:
+                        spec = load_scenario_file(str(body["file"]), body.get("case"))
+                    except (ValueError, KeyError) as error:
+                        self._send(400, {"error": {"code": "bad_scenario", "message": str(error)}})
+                        return
                 if not isinstance(spec, dict):
                     self._send(400, {"error": {"code": "bad_scenario"}})
                     return
@@ -785,9 +789,12 @@ def make_handler(router: Router):
 
 def load_scenario_file(name: str, case: str | None = None) -> dict:
     """A scenario from ``scenarios/``; a file holding ``cases`` needs ``case`` to pick one."""
-    path = (SCENARIO_DIR / name).resolve()
-    if SCENARIO_DIR not in path.parents:
-        raise ValueError(f"scenario {name!r} is outside {SCENARIO_DIR}")
+    # Look the name up among the files that are there rather than joining it onto the directory,
+    # so a request can only ever pick one of them (no "../", no absolute path, no subfolder).
+    scenarios = {p.name: p for p in SCENARIO_DIR.glob("*.json") if p.is_file()}
+    path = scenarios.get(name)
+    if path is None:
+        raise ValueError(f"no scenario {name!r} in {SCENARIO_DIR}; have {sorted(scenarios)}")
     spec = json.loads(path.read_text(encoding="utf-8"))
     if "cases" in spec:
         shared = {k: v for k, v in spec.items() if k != "cases"}

@@ -86,6 +86,9 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
   const [cleanupHaloGrow, setCleanupHaloGrow] = useState<boolean | null>(
     editingSeries?.cleanupHaloGrow ?? null,
   );
+  const [tlRefusalFallbackModels, setTlRefusalFallbackModels] = useState<
+    string[] | null
+  >(editingSeries?.tlRefusalFallbackModels ?? null);
   const [useFallbackModels, setUseFallbackModels] = useState<boolean | null>(
     editingSeries?.useFallbackModels ?? null,
   );
@@ -120,6 +123,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
       setOcrMergeThreshold(editingSeries.ocrMergeThreshold ?? null);
       setOcrTextAngle(editingSeries.ocrTextAngle ?? null);
       setCleanupHaloGrow(editingSeries.cleanupHaloGrow ?? null);
+      setTlRefusalFallbackModels(editingSeries.tlRefusalFallbackModels ?? null);
       setUseFallbackModels(editingSeries.useFallbackModels ?? null);
     } else {
       setTitle("");
@@ -139,6 +143,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
       setOcrMergeThreshold(null);
       setOcrTextAngle(null);
       setCleanupHaloGrow(null);
+      setTlRefusalFallbackModels(null);
       setUseFallbackModels(null);
     }
   } else if (!open && prevOpen) {
@@ -173,6 +178,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
     ocrTextAngle,
     cleanupHaloGrow,
     useFallbackModels,
+    tlRefusalFallbackModels,
   };
 
   const overrideSetters: {
@@ -191,6 +197,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
     ocrMergeThreshold: setOcrMergeThreshold,
     ocrTextAngle: setOcrTextAngle,
     cleanupHaloGrow: setCleanupHaloGrow,
+    tlRefusalFallbackModels: setTlRefusalFallbackModels,
     useFallbackModels: setUseFallbackModels,
   };
 
@@ -235,6 +242,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
           ocrTextAngle,
           cleanupHaloGrow,
           useFallbackModels: useFallbackModels,
+          tlRefusalFallbackModels,
         }),
       });
       if (!res.ok) throw new Error();
@@ -362,6 +370,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
               ocrTextAngle: settings?.ocrTextAngle,
               cleanupHaloGrow: settings?.cleanupHaloGrow,
               useFallbackModels: settings?.useFallbackModels,
+              tlRefusalFallbackModels: settings?.tlRefusalFallbackModels,
             }}
           />
         )}

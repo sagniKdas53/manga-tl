@@ -81,6 +81,10 @@ pub struct Series {
     /// backend starts.
     #[sqlx(default)]
     pub kind: String,
+    /// Refusal plan §4: the ordered refusal alternates for this series' chapters. NULL inherits
+    /// System Settings; an empty list means none.
+    #[sqlx(default)]
+    pub tl_refusal_fallback_models: Option<sqlx::types::Json<Vec<String>>>,
 }
 
 // ---------------------------------------------------------------- chapters
@@ -116,6 +120,9 @@ pub struct Chapter {
     #[sqlx(default)]
     pub cleanup_halo_grow: Option<bool>,
     pub series_id: Uuid,
+    /// Refusal plan §4: NULL inherits the series' list, then System Settings; empty means none.
+    #[sqlx(default)]
+    pub tl_refusal_fallback_models: Option<sqlx::types::Json<Vec<String>>>,
 }
 
 // ---------------------------------------------------------------- pages

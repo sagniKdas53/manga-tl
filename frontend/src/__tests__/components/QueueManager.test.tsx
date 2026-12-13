@@ -26,6 +26,12 @@ vi.mock("../../hooks/useColorMode", () => ({
   useColorMode: vi.fn(),
 }));
 
+// Wide by default (jsdom has no media queries); one test sets it narrow.
+const mockNarrow = { value: false };
+vi.mock("@mui/material/useMediaQuery", () => ({
+  default: () => mockNarrow.value,
+}));
+
 vi.mock("../../components/ToastContext", () => ({
   useToast: () => ({
     showToast: vi.fn(),
@@ -126,17 +132,12 @@ describe("QueueManager", () => {
       ).toBeInTheDocument();
     });
 
-    // Queue-wide clears live in the drawer's menu, not as two icons on every open.
-    fireEvent.click(screen.getByLabelText("Queue actions"));
+    // #421: the queue-wide actions are four buttons at the top, not a kebab menu.
+    const toolbar = screen.getByRole("toolbar", { name: "Queue actions" });
     expect(
-      screen.getByRole("menuitem", { name: "Clear waiting and failed jobs" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("menuitem", {
-        name: "Clear everything, including running jobs",
-      }),
-    ).toBeInTheDocument();
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      Array.from(toolbar.querySelectorAll("button")).map((b) => b.textContent),
+    ).toEqual(["Pause all", "Clear all", "Clear waiting", "Clear failed"]);
+    expect(screen.queryByRole("menu")).toBeNull();
 
     expect(screen.getByText(/My Manga/i)).toBeInTheDocument();
     expect(screen.getByText(/The Beginning/i)).toBeInTheDocument();
@@ -223,52 +224,134 @@ describe("QueueManager", () => {
     expect(order).toEqual(["Page 3", "Page 2", "Page 1"]);
   });
 
-  it("force kills/flushes the whole queue via /api/jobs/clear?force=true", async () => {
-    (safeFetch as Mock).mockImplementation(
-      (url: string, init?: RequestInit) => {
-        if (url === "/api/jobs") {
-          return Promise.resolve({
-            ok: true,
-            json: async () => ({ isPaused: false, jobs: mockJobs }),
-          });
-        }
-        if (url === "/api/jobs/clear?force=true" && init?.method === "DELETE") {
-          return Promise.resolve({ ok: true });
-        }
-        return Promise.reject(new Error("Unknown URL"));
-      },
-    );
+  it.each([
+    ["Clear all", "all", /including those currently running/i, []],
+    ["Clear waiting", "waiting", /waiting to start/i, ["Page 4"]],
+    ["Clear failed", "failed", /every failed job/i, ["Page 3"]],
+  ])(
+    "%s clears with scope=%s and drops only those rows",
+    async (label, scope, confirmText, left) => {
+      (safeFetch as Mock).mockImplementation(
+        (url: string, init?: RequestInit) => {
+          if (url === "/api/jobs") {
+            return Promise.resolve({
+              ok: true,
+              json: async () => ({ isPaused: false, jobs: mockJobs }),
+            });
+          }
+          if (
+            url === `/api/jobs/clear?scope=${scope}` &&
+            init?.method === "DELETE"
+          ) {
+            return Promise.resolve({ ok: true });
+          }
+          return Promise.reject(new Error("Unknown URL"));
+        },
+      );
 
+      render(<QueueManagerWrapper />);
+      fireEvent.click(screen.getByTitle("Queue Manager"));
+      await waitFor(() =>
+        expect(
+          screen.getByRole("listitem", { name: "Page 3: Waiting for OCR" }),
+        ).toBeInTheDocument(),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      await waitFor(() =>
+        expect(screen.getByText(confirmText)).toBeInTheDocument(),
+      );
+      fireEvent.click(screen.getByText("Confirm"));
+
+      await waitFor(() => {
+        expect(safeFetch).toHaveBeenCalledWith(
+          `/api/jobs/clear?scope=${scope}`,
+          expect.objectContaining({ method: "DELETE" }),
+        );
+      });
+      await waitFor(() =>
+        expect(
+          screen
+            .queryAllByRole("listitem")
+            .map((row) => row.getAttribute("aria-label")?.split(":")[0]),
+        ).toEqual(left),
+      );
+    },
+  );
+
+  it("disables a clear that has nothing to remove", async () => {
+    (safeFetch as Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ isPaused: false, jobs: [mockJobs[0]] }),
+    });
     render(<QueueManagerWrapper />);
     fireEvent.click(screen.getByTitle("Queue Manager"));
-
-    await waitFor(() => {
-      expect(screen.getByLabelText("Queue actions")).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByLabelText("Queue actions"));
-    fireEvent.click(
-      screen.getByRole("menuitem", {
-        name: "Clear everything, including running jobs",
-      }),
-    );
-
-    await waitFor(() => {
+    await waitFor(() =>
       expect(
-        screen.getByText(
-          /immediately clear all jobs, including those currently running/i,
-        ),
-      ).toBeInTheDocument();
-    });
+        screen.getByRole("button", { name: "Clear waiting" }),
+      ).toBeEnabled(),
+    );
+    expect(screen.getByRole("button", { name: "Clear all" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Clear failed" })).toBeDisabled();
+  });
 
-    fireEvent.click(screen.getByText("Confirm"));
-
-    await waitFor(() => {
-      expect(safeFetch).toHaveBeenCalledWith(
-        "/api/jobs/clear?force=true",
-        expect.objectContaining({ method: "DELETE" }),
+  it("folds the clears into one menu on a narrow screen", async () => {
+    mockNarrow.value = true;
+    try {
+      (safeFetch as Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({ isPaused: false, jobs: mockJobs }),
+      });
+      render(<QueueManagerWrapper />);
+      fireEvent.click(screen.getByTitle("Queue Manager"));
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Clear jobs" }),
+        ).toBeVisible(),
       );
+      expect(screen.getByLabelText("Pause Queue")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Clear failed" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Clear jobs" }));
+      expect(
+        screen.getAllByRole("menuitem").map((item) => item.textContent),
+      ).toEqual(["Clear all", "Clear waiting", "Clear failed"]);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Clear failed" }));
+      await waitFor(() =>
+        expect(screen.getByText(/every failed job/i)).toBeInTheDocument(),
+      );
+    } finally {
+      mockNarrow.value = false;
+    }
+  });
+
+  it("drops the rows a queue_cleared event names, from any tab", async () => {
+    let emit: ((event: { type: string; data: string }) => void) | null = null;
+    (useNotifications as Mock).mockReturnValue({
+      subscribe: vi.fn((cb) => {
+        emit = cb;
+        return () => {};
+      }),
     });
+    (safeFetch as Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ isPaused: false, jobs: mockJobs }),
+    });
+    render(<QueueManagerWrapper />);
+    fireEvent.click(screen.getByTitle("Queue Manager"));
+    await waitFor(() =>
+      expect(screen.getAllByRole("listitem")).toHaveLength(2),
+    );
+    act(() => {
+      emit!({
+        type: "queue_cleared",
+        data: JSON.stringify({ clearedCount: 1, statuses: ["FAILED"] }),
+      });
+    });
+    expect(
+      screen
+        .getAllByRole("listitem")
+        .map((row) => row.getAttribute("aria-label")),
+    ).toEqual(["Page 3: Waiting for OCR"]);
   });
 
   it("toggles global queue status (pause/resume) with modal", async () => {
@@ -1055,206 +1138,5 @@ describe("QueueManager", () => {
     expect(
       await screen.findByRole("dialog", { name: "Full error" }),
     ).toHaveTextContent(longError);
-  });
-});
-
-describe("QueueManager: Needs review", () => {
-  const reviewPage = (over: Record<string, unknown> = {}) => ({
-    pageId: "page-1",
-    pageNumber: 5,
-    chapterId: "ch-1",
-    chapterNumber: 2,
-    chapterTitle: null,
-    seriesId: "s-1",
-    seriesTitle: "A Series",
-    openRegions: 3,
-    ...over,
-  });
-
-  const Wrapper = ({ onOpenPage }: { onOpenPage?: (p: string) => void }) => {
-    const [open, setOpen] = React.useState(false);
-    return (
-      <QueueManager
-        token="t"
-        forceOpen={open}
-        onRequestOpen={() => setOpen(true)}
-        onClose={() => setOpen(false)}
-        onOpenPage={onOpenPage}
-      />
-    );
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    (useColorMode as Mock).mockReturnValue({ mode: "dark" });
-    (useNotifications as Mock).mockReturnValue({
-      subscribe: vi.fn(() => () => {}),
-    });
-  });
-
-  it("lists pages with open regions, by page, and opens them in the Reader", async () => {
-    (safeFetch as Mock).mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        isPaused: false,
-        jobs: [],
-        // Two pages sharing an image are two rows.
-        reviewPages: [
-          reviewPage(),
-          reviewPage({ pageId: "page-2", pageNumber: 9, openRegions: 1 }),
-        ],
-      }),
-    });
-    const onOpenPage = vi.fn();
-    render(<Wrapper onOpenPage={onOpenPage} />);
-    fireEvent.click(screen.getByTitle("Queue Manager"));
-    await waitFor(() =>
-      expect(screen.getByText(/Page 5 · 3 regions to review/)).toBeVisible(),
-    );
-    expect(screen.getByText(/Page 9 · 1 region to review/)).toBeVisible();
-    expect(
-      screen.getByRole("tab", { name: "Needs review 2" }),
-    ).toBeInTheDocument();
-    // A review row is not a job: no Retry, Pause or Delete on it.
-    const section = screen.getByRole("region", { name: "Needs review" });
-    expect(section.querySelectorAll("button")).toHaveLength(2);
-    fireEvent.click(screen.getAllByText("Open in Reader")[0]);
-    expect(onOpenPage).toHaveBeenCalledWith("/chapters/ch-1/reader/5");
-  });
-
-  it("tells a failed load apart from nothing to review", async () => {
-    (safeFetch as Mock).mockResolvedValue({
-      ok: true,
-      json: async () => ({ isPaused: false, jobs: [], reviewPages: null }),
-    });
-    render(<Wrapper />);
-    fireEvent.click(screen.getByTitle("Queue Manager"));
-    await waitFor(() =>
-      expect(
-        screen.getByText(/The review list could not be loaded/),
-      ).toBeVisible(),
-    );
-    expect(screen.queryByText("Nothing needs review.")).toBeNull();
-  });
-
-  it.each([
-    [
-      "an HTTP error",
-      () => Promise.resolve({ ok: false, json: async () => ({}) }),
-    ],
-    ["a network error", () => Promise.reject(new Error("offline"))],
-  ])(
-    "says the review list is unavailable after %s, keeping the last pages",
-    async (_, fail) => {
-      let emit: ((event: { type: string; data: string }) => void) | null = null;
-      (useNotifications as Mock).mockReturnValue({
-        subscribe: vi.fn((cb) => {
-          emit = cb;
-          return () => {};
-        }),
-      });
-      let failing = false;
-      (safeFetch as Mock).mockImplementation(() =>
-        failing
-          ? fail()
-          : Promise.resolve({
-              ok: true,
-              json: async () => ({
-                isPaused: false,
-                jobs: [],
-                reviewPages: [reviewPage()],
-              }),
-            }),
-      );
-      render(<Wrapper />);
-      fireEvent.click(screen.getByTitle("Queue Manager"));
-      await waitFor(() =>
-        expect(screen.getByText(/3 regions to review/)).toBeVisible(),
-      );
-
-      // A redo finishing asks for the list again, and that request fails.
-      failing = true;
-      act(() => {
-        emit!({
-          type: "job_update",
-          data: JSON.stringify({
-            id: "j9",
-            type: "region-redo-tl",
-            imageId: "img-9",
-            status: "COMPLETED",
-          }),
-        });
-      });
-      await waitFor(
-        () =>
-          expect(
-            screen.getByText(/could not be loaded; showing the last one/),
-          ).toBeVisible(),
-        { timeout: 4000 },
-      );
-      expect(screen.getByText(/3 regions to review/)).toBeVisible();
-    },
-  );
-
-  it("says the review list is unavailable when the first load fails", async () => {
-    (safeFetch as Mock).mockRejectedValue(new Error("offline"));
-    render(<Wrapper />);
-    fireEvent.click(screen.getByTitle("Queue Manager"));
-    await waitFor(() =>
-      expect(
-        screen.getByText(/The review list could not be loaded\./),
-      ).toBeVisible(),
-    );
-    expect(screen.queryByText("Nothing needs review.")).toBeNull();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
-  });
-
-  it("keeps review rows through a queue clear, and refetches after review work settles", async () => {
-    let emit: ((event: { type: string; data: string }) => void) | null = null;
-    (useNotifications as Mock).mockReturnValue({
-      subscribe: vi.fn((cb) => {
-        emit = cb;
-        return () => {};
-      }),
-    });
-    const fetches: string[] = [];
-    let pages = [reviewPage()];
-    (safeFetch as Mock).mockImplementation((url: string) => {
-      fetches.push(url);
-      return Promise.resolve({
-        ok: true,
-        json: async () => ({ isPaused: false, jobs: [], reviewPages: pages }),
-      });
-    });
-    render(<Wrapper />);
-    fireEvent.click(screen.getByTitle("Queue Manager"));
-    await waitFor(() =>
-      expect(screen.getByText(/3 regions to review/)).toBeVisible(),
-    );
-
-    act(() => {
-      emit!({ type: "queue_cleared", data: JSON.stringify({ force: true }) });
-    });
-    expect(screen.getByText(/3 regions to review/)).toBeVisible();
-
-    // The last issue is settled in the Reader; the redo's job finishing brings the refetch.
-    pages = [];
-    const before = fetches.length;
-    act(() => {
-      emit!({
-        type: "job_update",
-        data: JSON.stringify({
-          id: "j9",
-          type: "region-redo-tl",
-          imageId: "img-9",
-          status: "COMPLETED",
-        }),
-      });
-    });
-    await waitFor(
-      () => expect(screen.queryByText(/regions to review/)).toBeNull(),
-      { timeout: 4000 },
-    );
-    expect(fetches.length).toBe(before + 1);
   });
 });

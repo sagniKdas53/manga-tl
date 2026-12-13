@@ -1463,6 +1463,7 @@ pub async fn delete_page(
         .await
         .expect("resequence renumber");
     tx.commit().await.expect("page delete commit");
+    super::jobs::announce_review_change(&state, page_id);
     if let Some(image) = &image {
         // Only remove the image when no other page references it (Java deletes via pageService;
         // its deletePageDb collects paths from the page's own image only).
@@ -1779,6 +1780,7 @@ pub async fn update_ocr_region(
         .map(str::to_string);
     let approved = payload.get("approved").and_then(|v| v.as_bool());
     let confidence = payload.get("confidence").and_then(|v| v.as_f64());
+    let translated_text_set = translated_text.is_some();
 
     let updated: OcrRegion = sqlx::query_as(
         "UPDATE ocr_regions SET \
@@ -1798,6 +1800,10 @@ pub async fn update_ocr_region(
     .await
     .expect("ocr region update");
     let _ = region;
+    if translated_text_set {
+        // A typed translation clears the region's failed flag: it may leave "Needs review".
+        super::jobs::announce_review_change(&state, updated.page_id);
+    }
 
     Json(updated).into_response()
 }
@@ -1957,6 +1963,7 @@ pub async fn review_ocr_region(
     .await;
     match result {
         Ok(()) => {
+            super::jobs::announce_review_change(&state, region.page_id);
             Json(serde_json::json!({ "regionId": id, "pageId": region.page_id, "action": action }))
                 .into_response()
         }
@@ -2265,6 +2272,8 @@ pub async fn merge_ocr_regions(
         }
     };
 
+    // The fragments the merge deleted may have been open review items.
+    super::jobs::announce_review_change(&state, page_id);
     let queued = queue_region_cleanup(&state, page_id, &merged).await;
     if let Err(err) = &queued {
         tracing::error!(
