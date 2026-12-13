@@ -56,8 +56,10 @@ that in the request: a pinned model is sent with `provider.only = [slug]` and
   OpenRouter provider slug. The worker reloads them with the file. No prefixes, and `:free` models
   are never pinned.
 * `OPENROUTER_PROVIDER_PINS` (a JSON object of the same shape) overrides the file when set.
-* A slug may name a tier: `google-ai-studio` allows the flex, standard and priority endpoints of
-  your key, `google-ai-studio/flex` only the flex one.
+* Google endpoints come in tiers (flex, standard, priority), all billed to your key. A pinned call
+  prefers the tier its Routing Strategy asks for: **Lowest Cost → flex**, **Highest Throughput →
+  priority**, then the pin's other endpoints if the model has no such tier. A pin that names a tier
+  itself (`google-ai-studio/flex`) uses only that tier.
 * A pinned call that fails is handled like any other failed call (the app-level fallback runs, if
   "Use Fallback Models" is on). Its log line reads `BYOK pin failed: model=… provider=…`.
 
