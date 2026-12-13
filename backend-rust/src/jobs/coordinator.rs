@@ -3042,7 +3042,9 @@ pub fn page_text_boxes(
 /// - free-standing text (LOCK-1) and turned text, which has its own box until E3;
 /// - a `safe_text` box equal to the balloon, as the worker writes for a contour-recovered balloon:
 ///   it would put the text right against the outline;
-/// - growth that would run into a neighbour's box (#182).
+/// - growth that would run into a neighbour's box (#182). Only the overlap the growth adds counts:
+///   a box that already touched its neighbour, such as a tall column sitting on top of a short
+///   line in the same balloon, may still grow sideways past the strip they already share.
 pub fn grow_into_safe_text(
     inset: TextBox,
     region: &OcrRegion,
@@ -3071,9 +3073,9 @@ pub fn grow_into_safe_text(
         .filter(|(id, _)| *id != region.id)
         .any(|(_, neighbour)| {
             let shared = overlap_area(box_rect(grown), box_rect(*neighbour));
+            let added = shared - overlap_area(box_rect(inset), box_rect(*neighbour));
             let smaller = box_area(grown).min(box_area(*neighbour));
-            shared > overlap_area(box_rect(inset), box_rect(*neighbour))
-                && shared > NEIGHBOUR_OVERLAP_LIMIT * smaller
+            added > 0.0 && added > NEIGHBOUR_OVERLAP_LIMIT * smaller
         });
     if runs_into_neighbour { inset } else { grown }
 }
@@ -6803,6 +6805,24 @@ mod textbox_tests {
         neighbour["bubbleId"] = serde_json::json!("bubble_0");
         let neighbour = region(neighbour);
         assert_eq!(grown(&r, &[r.clone(), neighbour]), INSET_BOX);
+    }
+
+    #[test]
+    fn f5_an_overlap_the_box_already_had_does_not_stop_it_growing() {
+        // A tall column above a short line in the same balloon: today's box already reaches 40 px
+        // into the line's box. Growing sideways makes that strip wider (11,200 to 16,800 px², over
+        // the limit of 11,760), but adds only 5,600, so the column still gets its room.
+        let (r, _) = sharing_with_room(50, 500);
+        let below = region(bubble_region(60, 540, 440, 300));
+        assert_eq!(
+            grown(&r, &[r.clone(), below]),
+            TextBox {
+                x: 50.0,
+                y: 210.0,
+                w: 500,
+                h: 380
+            }
+        );
     }
 
     #[test]
