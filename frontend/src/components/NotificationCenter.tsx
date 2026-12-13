@@ -19,28 +19,42 @@ import ClearIcon from "@mui/icons-material/Clear";
 import CloseIcon from "@mui/icons-material/Close";
 import { useNotifications, type Notification } from "./useNotifications";
 import { safeFetch } from "../utils";
+import { useReviewPages } from "../hooks/useReviewPages";
+import { ReviewPagesSection } from "./NotificationReview";
+import { notificationPagePath } from "../utils/readerPath";
 import { useToast } from "./ToastContext";
 import ConfirmModal from "./ConfirmModal";
 
 const severityColor: Record<Notification["type"], string> = {
+  SUCCESS: "#4caf50",
   EXPORT_SUCCESS: "#4caf50",
   ERROR: "#f44336",
   WARNING: "#ff9800",
   INFO: "#2196f3",
 };
 
+type Tab = "activity" | "review";
+
 interface Props {
   forceOpen: boolean;
   onRequestOpen: () => void;
   onClose: () => void;
   token?: string | null;
+  /** Close the drawer and open a Reader path. */
+  onOpenPage?: (path: string) => void;
 }
 
+/**
+ * Two kinds of notification (#421): activity (a page finished, failed or wants attention: each
+ * one dismissable, each that names a page opens it) and "Needs review" (pages with open regions,
+ * from the server's current state: a row stays until the review is done, across restarts).
+ */
 export const NotificationCenter: React.FC<Props> = ({
   forceOpen,
   onRequestOpen,
   onClose,
   token,
+  onOpenPage,
 }) => {
   const {
     notifications,
@@ -49,8 +63,11 @@ export const NotificationCenter: React.FC<Props> = ({
     markAllAsRead,
     clearAll,
     dismissNotification,
+    subscribe,
   } = useNotifications();
   const { showToast } = useToast();
+  const review = useReviewPages(token, subscribe, forceOpen);
+  const [tab, setTab] = useState<Tab>("activity");
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const [confirmModal, setConfirmModal] = useState<{
@@ -72,7 +89,7 @@ export const NotificationCenter: React.FC<Props> = ({
       isOpen: true,
       title: "Clear All Notifications",
       message:
-        "Are you sure you want to clear all notifications? This cannot be undone.",
+        "Are you sure you want to clear all activity notifications? This cannot be undone. Pages that need review stay listed until their review is done.",
       isDangerous: true,
       action: () => {
         setConfirmModal((prev) => ({ ...prev, isOpen: false }));
@@ -163,9 +180,9 @@ export const NotificationCenter: React.FC<Props> = ({
         title="Notifications"
       >
         <Badge
-          badgeContent={unreadCount}
+          badgeContent={unreadCount + review.pages.length}
           color="primary"
-          invisible={unreadCount === 0}
+          invisible={unreadCount + review.pages.length === 0}
         >
           <NotificationsIcon />
         </Badge>
@@ -184,7 +201,7 @@ export const NotificationCenter: React.FC<Props> = ({
         anchor="right"
         open={forceOpen}
         onClose={onClose}
-        slotProps={{ paper: { sx: { width: 520 } } }}
+        slotProps={{ paper: { sx: { width: { xs: "100vw", sm: 520 } } } }}
       >
         <Box sx={{ display: "flex", flexDirection: "column", height: "100%" }}>
           <Box
@@ -205,22 +222,26 @@ export const NotificationCenter: React.FC<Props> = ({
               Notifications
             </Typography>
             <Box sx={{ display: "flex", gap: 1 }}>
-              <Tooltip title="Mark All Read">
-                <IconButton
-                  size="small"
-                  onClick={markAllAsRead}
-                >
-                  <DoneAllIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
-              <Tooltip title="Clear All">
-                <IconButton
-                  size="small"
-                  onClick={handleClearAll}
-                >
-                  <ClearAllIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
+              {tab === "activity" && (
+                <>
+                  <Tooltip title="Mark All Read">
+                    <IconButton
+                      size="small"
+                      onClick={markAllAsRead}
+                    >
+                      <DoneAllIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                  <Tooltip title="Clear All">
+                    <IconButton
+                      size="small"
+                      onClick={handleClearAll}
+                    >
+                      <ClearAllIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                </>
+              )}
               <Tooltip title="Close">
                 <IconButton
                   size="small"
@@ -232,7 +253,86 @@ export const NotificationCenter: React.FC<Props> = ({
             </Box>
           </Box>
 
-          {notifications.length === 0 ? (
+          <Box
+            role="tablist"
+            aria-label="Notification kinds"
+            sx={{
+              display: "flex",
+              gap: 0.5,
+              px: 2,
+              borderBottom: 1,
+              borderColor: "divider",
+            }}
+          >
+            {(
+              [
+                {
+                  key: "activity",
+                  label: "Activity",
+                  count: unreadCount,
+                },
+                {
+                  key: "review",
+                  label: "Needs review",
+                  count: review.pages.length,
+                },
+              ] as { key: Tab; label: string; count: number }[]
+            ).map((t) => {
+              const active = tab === t.key;
+              return (
+                <Box
+                  key={t.key}
+                  component="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-label={`${t.label} ${t.count}`}
+                  onClick={() => setTab(t.key)}
+                  sx={{
+                    all: "unset",
+                    cursor: "pointer",
+                    px: 1,
+                    py: 1,
+                    fontSize: "0.8125rem",
+                    fontWeight: 600,
+                    color: active ? "text.primary" : "text.secondary",
+                    borderBottom: "2px solid",
+                    borderColor: active ? "primary.main" : "transparent",
+                    "&:focus-visible": {
+                      outline: "2px solid",
+                      outlineColor: "primary.main",
+                      outlineOffset: -2,
+                    },
+                  }}
+                >
+                  {t.label}
+                  <Box
+                    component="span"
+                    sx={{
+                      ml: 0.75,
+                      color:
+                        t.key === "review" && t.count > 0
+                          ? "warning.main"
+                          : "text.secondary",
+                      fontWeight: 500,
+                    }}
+                  >
+                    {t.count}
+                  </Box>
+                </Box>
+              );
+            })}
+          </Box>
+
+          {tab === "review" ? (
+            <Box sx={{ flex: 1, overflowY: "auto" }}>
+              <ReviewPagesSection
+                pages={review.pages}
+                failed={review.failed}
+                onOpenPage={onOpenPage}
+                onRetry={review.refresh}
+              />
+            </Box>
+          ) : notifications.length === 0 ? (
             <Box
               sx={{
                 flex: 1,
@@ -245,163 +345,186 @@ export const NotificationCenter: React.FC<Props> = ({
               No notifications
             </Box>
           ) : (
-            <Table
-              size="small"
-              stickyHeader
-            >
-              <TableHead>
-                <TableRow>
-                  <TableCell sx={{ px: 2 }}>Notification</TableCell>
-                  <TableCell
-                    sx={{ px: 2 }}
-                    align="right"
-                  >
-                    Time
-                  </TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {notifications.map((n: Notification) => {
-                  const color = severityColor[n.type] || "#2196f3";
-                  return (
-                    <TableRow
-                      key={n.id}
-                      onClick={() => markAsRead(n.id)}
-                      sx={{
-                        cursor: "pointer",
-                        bgcolor: n.read ? "transparent" : "action.hover",
-                        "&:last-child td, &:last-child th": {
-                          borderBottom: 0,
-                        },
-                      }}
+            <Box sx={{ flex: 1, overflowY: "auto" }}>
+              <Table
+                size="small"
+                stickyHeader
+              >
+                <TableHead>
+                  <TableRow>
+                    <TableCell sx={{ px: 2 }}>Notification</TableCell>
+                    <TableCell
+                      sx={{ px: 2 }}
+                      align="right"
                     >
-                      <TableCell sx={{ px: 2 }}>
-                        <Box
-                          sx={{
-                            display: "flex",
-                            alignItems: "flex-start",
-                            gap: 1.5,
-                          }}
-                        >
+                      Time
+                    </TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {notifications.map((n: Notification) => {
+                    const color = severityColor[n.type] || "#2196f3";
+                    const pagePath = notificationPagePath(n);
+                    return (
+                      <TableRow
+                        key={n.id}
+                        onClick={() => markAsRead(n.id)}
+                        sx={{
+                          cursor: "pointer",
+                          bgcolor: n.read ? "transparent" : "action.hover",
+                          "&:last-child td, &:last-child th": {
+                            borderBottom: 0,
+                          },
+                        }}
+                      >
+                        <TableCell sx={{ px: 2 }}>
                           <Box
                             sx={{
-                              width: 10,
-                              height: 10,
-                              borderRadius: "50%",
-                              backgroundColor: color,
-                              boxShadow: n.read ? "none" : `0 0 6px ${color}66`,
-                              flexShrink: 0,
-                              mt: 0.6,
+                              display: "flex",
+                              alignItems: "flex-start",
+                              gap: 1.5,
                             }}
-                          />
-                          <Box>
-                            <Typography
-                              variant="body2"
-                              sx={{ fontWeight: 600, fontSize: "13px" }}
-                            >
-                              {n.title}
-                            </Typography>
-                            <Typography
-                              variant="caption"
+                          >
+                            <Box
                               sx={{
-                                display: "block",
-                                color: "text.secondary",
-                                fontSize: "12px",
+                                width: 10,
+                                height: 10,
+                                borderRadius: "50%",
+                                backgroundColor: color,
+                                boxShadow: n.read
+                                  ? "none"
+                                  : `0 0 6px ${color}66`,
+                                flexShrink: 0,
+                                mt: 0.6,
                               }}
-                            >
-                              {n.message}
-                            </Typography>
-                            {n.context && (
+                            />
+                            <Box>
+                              <Typography
+                                variant="body2"
+                                sx={{ fontWeight: 600, fontSize: "13px" }}
+                              >
+                                {n.title}
+                              </Typography>
                               <Typography
                                 variant="caption"
                                 sx={{
                                   display: "block",
-                                  color: "primary.main",
-                                  opacity: 0.8,
-                                  fontSize: "10px",
-                                  mt: 0.25,
+                                  color: "text.secondary",
+                                  fontSize: "12px",
                                 }}
                               >
-                                {[
-                                  n.context.seriesTitle,
-                                  n.context.chapterNumber
-                                    ? `Ch.${n.context.chapterNumber}`
-                                    : null,
-                                  n.context.pageNumber
-                                    ? `Page ${n.context.pageNumber}`
-                                    : null,
-                                ]
-                                  .filter(Boolean)
-                                  .join(" › ")}
+                                {n.message}
                               </Typography>
-                            )}
-                            {n.type === "EXPORT_SUCCESS" &&
-                              n.context?.exportId && (
+                              {n.context && (
+                                <Typography
+                                  variant="caption"
+                                  sx={{
+                                    display: "block",
+                                    color: "primary.main",
+                                    opacity: 0.8,
+                                    fontSize: "10px",
+                                    mt: 0.25,
+                                  }}
+                                >
+                                  {[
+                                    n.context.seriesTitle,
+                                    n.context.chapterNumber
+                                      ? `Ch.${n.context.chapterNumber}`
+                                      : null,
+                                    n.context.pageNumber
+                                      ? `Page ${n.context.pageNumber}`
+                                      : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" › ")}
+                                </Typography>
+                              )}
+                              {pagePath && (
                                 <Box sx={{ mt: 1 }}>
                                   <Button
                                     size="small"
                                     variant="outlined"
-                                    disabled={
-                                      downloadingId === n.context.exportId
-                                    }
-                                    startIcon={
-                                      downloadingId === n.context.exportId ? (
-                                        <CircularProgress
-                                          size={12}
-                                          color="inherit"
-                                        />
-                                      ) : undefined
-                                    }
+                                    disabled={!onOpenPage}
+                                    aria-label={`Open page ${n.context?.pageNumber} in Reader`}
+                                    sx={{ textTransform: "none" }}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      handleDownload(
-                                        n.context!.exportId!,
-                                        n.context?.seriesTitle,
-                                        n.context?.chapterNumber,
-                                      );
+                                      markAsRead(n.id);
+                                      onOpenPage?.(pagePath);
                                     }}
                                   >
-                                    {downloadingId === n.context.exportId
-                                      ? "Downloading…"
-                                      : "Download ZIP"}
+                                    Open in Reader
                                   </Button>
                                 </Box>
                               )}
+                              {n.type === "EXPORT_SUCCESS" &&
+                                n.context?.exportId && (
+                                  <Box sx={{ mt: 1 }}>
+                                    <Button
+                                      size="small"
+                                      variant="outlined"
+                                      disabled={
+                                        downloadingId === n.context.exportId
+                                      }
+                                      startIcon={
+                                        downloadingId === n.context.exportId ? (
+                                          <CircularProgress
+                                            size={12}
+                                            color="inherit"
+                                          />
+                                        ) : undefined
+                                      }
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDownload(
+                                          n.context!.exportId!,
+                                          n.context?.seriesTitle,
+                                          n.context?.chapterNumber,
+                                        );
+                                      }}
+                                    >
+                                      {downloadingId === n.context.exportId
+                                        ? "Downloading…"
+                                        : "Download ZIP"}
+                                    </Button>
+                                  </Box>
+                                )}
+                            </Box>
                           </Box>
-                        </Box>
-                      </TableCell>
-                      <TableCell
-                        sx={{ px: 2 }}
-                        align="right"
-                      >
-                        <Typography
-                          variant="caption"
-                          sx={{
-                            display: "block",
-                            color: "text.disabled",
-                            fontSize: "11px",
-                          }}
+                        </TableCell>
+                        <TableCell
+                          sx={{ px: 2 }}
+                          align="right"
                         >
-                          {formatTime(n.timestamp)}
-                        </Typography>
-                        <Tooltip title="Dismiss">
-                          <IconButton
-                            size="small"
-                            sx={{ p: 0.25, mt: 0.25 }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              dismissNotification(n.id);
+                          <Typography
+                            variant="caption"
+                            sx={{
+                              display: "block",
+                              color: "text.disabled",
+                              fontSize: "11px",
                             }}
                           >
-                            <ClearIcon sx={{ fontSize: 14 }} />
-                          </IconButton>
-                        </Tooltip>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                            {formatTime(n.timestamp)}
+                          </Typography>
+                          <Tooltip title="Dismiss">
+                            <IconButton
+                              size="small"
+                              sx={{ p: 0.25, mt: 0.25 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                dismissNotification(n.id);
+                              }}
+                            >
+                              <ClearIcon sx={{ fontSize: 14 }} />
+                            </IconButton>
+                          </Tooltip>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </Box>
           )}
         </Box>
       </Drawer>
