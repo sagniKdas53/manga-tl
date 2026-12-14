@@ -577,17 +577,61 @@ describe("SettingsModal", () => {
       expect(body.qaVlmFallbackModels).toEqual([]);
     });
 
-    it("adds only catalog models, shown with their price", async () => {
+    it("adds catalog models, shown with their price, then a custom ID", async () => {
       await open({ tlRefusalFallbackModels: [] });
       const add = screen.getAllByRole("combobox", { name: "Add a model" })[0];
       fireEvent.mouseDown(add);
       const options = screen.getAllByRole("option").map((o) => o.textContent);
-      expect(options).toHaveLength(2);
-      expect(options.every((o) => o?.includes(" · "))).toBe(true);
+      expect(options).toHaveLength(3);
+      expect(options.slice(0, 2).every((o) => o?.includes(" · "))).toBe(true);
+      expect(options[2]).toBe("Custom model ID…");
       fireEvent.click(screen.getAllByRole("option")[1]);
       const body = await savedBody();
       expect(body.tlRefusalFallbackModels).toEqual([
         "meta-llama/llama-3-8b-instruct:free",
+      ]);
+    });
+
+    it("registers a custom model ID and adds it to the list", async () => {
+      await open({ tlRefusalFallbackModels: ["gemini-1.5-pro"] });
+      const loaded = (safeFetch as Mock).getMockImplementation();
+      (safeFetch as Mock).mockImplementation(
+        async (url: string, init?: RequestInit) =>
+          url === "/api/settings/custom-models"
+            ? { ok: true, json: async () => JSON.parse(String(init?.body)) }
+            : loaded!(url, init),
+      );
+      fireEvent.mouseDown(
+        screen.getAllByRole("combobox", { name: "Add a model" })[0],
+      );
+      fireEvent.click(screen.getByRole("option", { name: "Custom model ID…" }));
+      fireEvent.change(await screen.findByLabelText("Model ID"), {
+        target: { value: "stealth/space-bunny-alpha" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Use model" }));
+
+      // The list is hidden from the accessibility tree while the dialog is open.
+      const list = await waitFor(() =>
+        screen.getByRole("list", {
+          name: "Models to try when a model refuses",
+        }),
+      );
+      await waitFor(() =>
+        expect(list).toHaveTextContent("stealth/space-bunny-alpha · Custom"),
+      );
+      expect(list).not.toHaveTextContent("not in the catalog");
+      const put = (safeFetch as Mock).mock.calls.find(
+        ([url]) => url === "/api/settings/custom-models",
+      );
+      expect(JSON.parse(put![1].body)).toContainEqual({
+        provider: "openrouter",
+        task: "tl",
+        id: "stealth/space-bunny-alpha",
+      });
+      const body = await savedBody();
+      expect(body.tlRefusalFallbackModels).toEqual([
+        "gemini-1.5-pro",
+        "stealth/space-bunny-alpha",
       ]);
     });
 

@@ -694,6 +694,16 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                     ? "This list belongs to the saved provider. Save the provider change first, then choose its models."
                     : null
                 }
+                onAddCustom={
+                  settings.tlProvider && settings.tlProvider !== "local"
+                    ? (add) =>
+                        setCustomRequest({
+                          provider: settings.tlProvider,
+                          task: "tl",
+                          apply: add,
+                        })
+                    : undefined
+                }
                 onChange={(next) =>
                   handleChange("tlRefusalFallbackModels", next)
                 }
@@ -915,6 +925,16 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   settings.qaProvider !== savedProviders.qa
                     ? "This list belongs to the saved provider. Save the provider change first, then choose its models."
                     : null
+                }
+                onAddCustom={
+                  settings.qaProvider && settings.qaProvider !== "local"
+                    ? (add) =>
+                        setCustomRequest({
+                          provider: settings.qaProvider,
+                          task: "qaVLM",
+                          apply: add,
+                        })
+                    : undefined
                 }
                 onChange={(next) => handleChange("qaVlmFallbackModels", next)}
               />
