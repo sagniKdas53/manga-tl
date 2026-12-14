@@ -28,6 +28,7 @@ import {
   elementLineBoxes,
   type MeasureText,
 } from "../utils/textCollisions";
+import { tooSmallRegions } from "../utils/textLegibility";
 import { ocrFragmentLabel, ocrFragmentsOf } from "../utils/ocrFragments";
 import { isGroupLayer, isLayerShown } from "../utils/layerTree";
 import type { LayerActions, LayerHistory } from "./LayerPanelMenus";
@@ -1257,6 +1258,18 @@ export const Reader: React.FC<ReaderProps> = ({
     // fontsVersion is not read: a change means the same text now measures differently.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [issueElements, ocrRegions, textBoxGeometry, fontsVersion]);
+  // Text the layout could only fit at an unreadable size, usually a split-off balloon column.
+  const tooSmall = React.useMemo(
+    () =>
+      tooSmallRegions(
+        ocrRegions,
+        issueElements,
+        (element) => elementFit(element, textBoxGeometry).fontSize,
+      ),
+    // fontsVersion is not read: a change means the same text now measures differently.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ocrRegions, issueElements, textBoxGeometry, fontsVersion],
+  );
   const issues = React.useMemo(
     () =>
       reviewable
@@ -1265,6 +1278,7 @@ export const Reader: React.FC<ReaderProps> = ({
             issueElements,
             overflowingElementIds,
             textCollisions,
+            tooSmall,
           )
         : [],
     [
@@ -1273,6 +1287,7 @@ export const Reader: React.FC<ReaderProps> = ({
       issueElements,
       overflowingElementIds,
       textCollisions,
+      tooSmall,
     ],
   );
   const regionIds = React.useMemo(
@@ -4299,7 +4314,7 @@ export const Reader: React.FC<ReaderProps> = ({
   /** POST one of the review route's resolutions for a region. */
   const postRegionReview = async (
     r: OcrRegion,
-    action: "reject" | "accept" | "mask" | "delete",
+    action: "reject" | "accept" | "keep_layout" | "mask" | "delete",
   ) => {
     const res = await safeFetch(`/api/ocr-regions/${r.id}/review`, {
       method: "POST",
@@ -4318,6 +4333,7 @@ export const Reader: React.FC<ReaderProps> = ({
     mask: "Could Not Add the Mask",
     delete: "Could Not Delete",
     fit: "Could Not Shrink the Text",
+    keep: "Could Not Keep the Region as It Is",
   };
 
   /** A quick resolution from the issues view. */
@@ -4336,6 +4352,17 @@ export const Reader: React.FC<ReaderProps> = ({
     }
     // The card opens its own editor for these.
     if (action === "edit" || action === "edit-source") return;
+    // Merge mode with the region and its balloon-mate already picked: the panel shows the order
+    // and the joined block before anything is merged.
+    if (action === "merge") {
+      const mate = issues.find((i) => i.region.id === r.id)?.mergeWith;
+      if (!mate) return;
+      setMergeMode(true);
+      setMergeSelection([r.id, mate.id]);
+      setSelectedItem(null);
+      setShowRightSidebar(true);
+      return;
+    }
     setIsReviewingRegion(true);
     try {
       if (action === "fit") {
@@ -4348,7 +4375,7 @@ export const Reader: React.FC<ReaderProps> = ({
           showError,
         );
       } else {
-        await postRegionReview(r, action);
+        await postRegionReview(r, action === "keep" ? "keep_layout" : action);
       }
       markRegionSettled(r.id);
       // Settled: move on to the next issue rather than leaving an empty inspector.

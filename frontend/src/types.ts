@@ -165,6 +165,7 @@ export interface OcrRegion {
     | "manual_review"
     | "cleanup_review"
     | "rejected"
+    | "layout_accepted"
     | null;
   translationFailed?: boolean | null;
   /**

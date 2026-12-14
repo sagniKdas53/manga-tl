@@ -1808,13 +1808,19 @@ pub async fn update_ocr_region(
     Json(updated).into_response()
 }
 
-/// POST /api/ocr-regions/{id}/review — `{"action": "reject" | "accept" | "mask" | "delete"}`,
-/// ADMIN/TRANSLATOR.
+/// POST /api/ocr-regions/{id}/review — `{"action": "reject" | "accept" | "keep_layout" | "mask" |
+/// "delete"}`, ADMIN/TRANSLATOR.
 ///
 /// The Reader's quick resolutions for a region that needs a look:
 /// - `reject` keeps the original: the region is marked `rejected` and its translations hidden, so
 ///   it drops out of the page and of later QA.
 /// - `accept` keeps the translation: the flag is cleared and the translation shown.
+/// - `keep_layout` keeps the region as it is drawn: the Reader stops raising its layout findings
+///   (text too small, past its box, into another box), which it judges on the page and the server
+///   never stores. Marked `layout_accepted`, which nothing else reads as work. Refused (409) while
+///   QA or cleanup still asks for a person, so it never dismisses one of those. A redo or a QA run
+///   writes a fresh verdict over it, and typing a translation in review accepts it as `passed`,
+///   so new text is judged again.
 /// - `mask` covers the region with a plain plate of its background colour — the fallback when
 ///   inpainting left lettering behind. The plate becomes the region's cleanup (so the render and
 ///   export use it) and the translation elements get the same polygon (so the Reader draws it).
@@ -1836,10 +1842,13 @@ pub async fn review_ocr_region(
         return error::unreadable_body(instance);
     };
     let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
-    if !matches!(action, "reject" | "accept" | "mask" | "delete") {
+    if !matches!(
+        action,
+        "reject" | "accept" | "keep_layout" | "mask" | "delete"
+    ) {
         return (
             StatusCode::BAD_REQUEST,
-            "action must be \"reject\", \"accept\", \"mask\" or \"delete\"",
+            "action must be \"reject\", \"accept\", \"keep_layout\", \"mask\" or \"delete\"",
         )
             .into_response();
     }
@@ -1854,6 +1863,19 @@ pub async fn review_ocr_region(
 
     // The plate is uploaded before the transaction: storage cannot roll back, and a content-addressed
     // object nothing points at is harmless.
+    if action == "keep_layout"
+        && matches!(
+            region.qa_status.as_deref(),
+            Some("failed" | "manual_review" | "cleanup_review")
+        )
+    {
+        return (
+            StatusCode::CONFLICT,
+            "QA or cleanup still asks for a person on this region: resolve that first",
+        )
+            .into_response();
+    }
+
     let plate = if action == "mask" {
         match plain_mask_for(&state, &region).await {
             Ok(plate) => Some(plate),
@@ -1893,6 +1915,19 @@ pub async fn review_ocr_region(
                 .await
                 .map_err(|e| e.to_string())?;
                 show_translations(&mut tx, id).await?;
+            }
+            "keep_layout" => {
+                // Guarded again here, so a QA verdict landing since the check above is kept.
+                sqlx::query(
+                    "UPDATE ocr_regions SET qa_status = 'layout_accepted', \
+                       qa_feedback = 'Kept as it is in review.' \
+                     WHERE id = $1 AND COALESCE(qa_status, '') NOT IN \
+                       ('failed', 'manual_review', 'cleanup_review', 'rejected', 'reject_sfx')",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
             }
             "mask" => {
                 let (plate, polygon, colour) = plate.as_ref().expect("built above for mask");
@@ -1955,9 +1990,12 @@ pub async fn review_ocr_region(
             }
         }
         crate::jobs::coordinator::refresh_review_summary(&mut tx, region.page_id).await?;
-        crate::page_freshness::advance_page_revision(&mut tx, region.page_id)
-            .await
-            .map_err(|e| e.to_string())?;
+        // Keeping the layout changes nothing that is drawn, so the render and export stay current.
+        if action != "keep_layout" {
+            crate::page_freshness::advance_page_revision(&mut tx, region.page_id)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         tx.commit().await.map_err(|e| e.to_string())
     }
     .await;
