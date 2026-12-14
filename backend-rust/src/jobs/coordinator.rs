@@ -3042,7 +3042,9 @@ pub fn page_text_boxes(
 /// - free-standing text (LOCK-1) and turned text, which has its own box until E3;
 /// - a `safe_text` box equal to the balloon, as the worker writes for a contour-recovered balloon:
 ///   it would put the text right against the outline;
-/// - growth that would run into a neighbour's box (#182).
+/// - growth that would run into a neighbour's box (#182). For a neighbour in the same balloon only
+///   the overlap the growth adds counts: a tall column sitting on top of a short line it was split
+///   from may still grow sideways past the strip they already share.
 pub fn grow_into_safe_text(
     inset: TextBox,
     region: &OcrRegion,
@@ -3066,14 +3068,35 @@ pub fn grow_into_safe_text(
         return inset;
     };
 
+    // Lettering (an SFX or a sign) is artwork the detector put in the balloon, not text split off
+    // from this one, so running over it always counts in full.
+    let is_lettering = |other: &OcrRegion| {
+        other.region_type.as_deref().is_some_and(|kind| {
+            kind.eq_ignore_ascii_case("sfx") || kind.eq_ignore_ascii_case("sign")
+        })
+    };
+    let in_same_balloon = |id: &Uuid| {
+        region.bubble_id.is_some()
+            && page_regions.iter().any(|other| {
+                other.id == *id && other.bubble_id == region.bubble_id && !is_lettering(other)
+            })
+    };
     let runs_into_neighbour = neighbour_boxes
         .iter()
         .filter(|(id, _)| *id != region.id)
-        .any(|(_, neighbour)| {
+        .any(|(id, neighbour)| {
             let shared = overlap_area(box_rect(grown), box_rect(*neighbour));
+            let before = overlap_area(box_rect(inset), box_rect(*neighbour));
             let smaller = box_area(grown).min(box_area(*neighbour));
-            shared > overlap_area(box_rect(inset), box_rect(*neighbour))
-                && shared > NEIGHBOUR_OVERLAP_LIMIT * smaller
+            // A neighbour in the same balloon was split off with a crop around its own text, and
+            // the worker measured the room beside it, so only the overlap the growth adds counts.
+            // Text in another balloon, or lettering, keeps the whole overlap counted (#424 replay).
+            let counted = if in_same_balloon(id) {
+                shared - before
+            } else {
+                shared
+            };
+            shared > before && counted > NEIGHBOUR_OVERLAP_LIMIT * smaller
         });
     if runs_into_neighbour { inset } else { grown }
 }
@@ -6803,6 +6826,41 @@ mod textbox_tests {
         neighbour["bubbleId"] = serde_json::json!("bubble_0");
         let neighbour = region(neighbour);
         assert_eq!(grown(&r, &[r.clone(), neighbour]), INSET_BOX);
+    }
+
+    #[test]
+    fn f5_an_overlap_the_box_already_had_does_not_stop_it_growing() {
+        // A tall column above a short line in the same balloon: today's box already reaches 40 px
+        // into the line's box. Growing sideways makes that strip wider (11,200 to 16,800 px², over
+        // the limit of 11,760), but adds only 5,600, so the column still gets its room.
+        let (r, _) = sharing_with_room(50, 500);
+        let below = region(bubble_region(60, 540, 440, 300));
+        assert_eq!(
+            grown(&r, &[r.clone(), below]),
+            TextBox {
+                x: 50.0,
+                y: 210.0,
+                w: 500,
+                h: 380
+            }
+        );
+    }
+
+    #[test]
+    fn f5_an_overlap_with_another_balloon_still_counts_in_full() {
+        // The same geometry, but the line below sits in a balloon of its own (or is an SFX): the
+        // whole overlap counts, as before, and the box stays.
+        let (r, _) = sharing_with_room(50, 500);
+        let mut below = bubble_region(60, 540, 440, 300);
+        below["bubbleId"] = serde_json::json!("bubble_9");
+        let below = region(below);
+        assert_eq!(grown(&r, &[r.clone(), below]), INSET_BOX);
+
+        // So does a sign or an SFX the detector put in the same balloon.
+        let mut sign = bubble_region(60, 540, 440, 300);
+        sign["regionType"] = serde_json::json!("sign");
+        let sign = region(sign);
+        assert_eq!(grown(&r, &[r.clone(), sign]), INSET_BOX);
     }
 
     #[test]
