@@ -954,6 +954,28 @@ async fn review_pages_count_open_regions_per_page_until_the_last_is_settled() {
         !row.to_string().contains("あいうえお"),
         "locations and counts, never page text"
     );
+    // Which regions, and what each needs, so the drawer can redo them and tell new work from old.
+    let mut kinds: Vec<(String, String)> = row["regions"]
+        .as_array()
+        .expect("regions is a list")
+        .iter()
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap().to_string(),
+                r["kind"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    kinds.sort();
+    let mut expected = vec![
+        (region_ids[0].to_string(), "qa".to_string()),
+        (region_ids[1].to_string(), "cleanup".to_string()),
+    ];
+    expected.sort();
+    assert_eq!(
+        kinds, expected,
+        "a QA verdict is named before a failed translation"
+    );
 
     // Settling the last open region on page 2 drops its row; page 1 keeps its count.
     sqlx::query("UPDATE ocr_regions SET qa_status = 'rejected' WHERE id = $1")

@@ -19,8 +19,10 @@ import ClearIcon from "@mui/icons-material/Clear";
 import CloseIcon from "@mui/icons-material/Close";
 import { useNotifications, type Notification } from "./useNotifications";
 import { safeFetch } from "../utils";
-import { useReviewPages } from "../hooks/useReviewPages";
+import { useReviewPages, type ReviewPage } from "../hooks/useReviewPages";
+import { useReviewSeen } from "../hooks/useReviewSeen";
 import { ReviewPagesSection } from "./NotificationReview";
+import { redoableRegions, type ReviewRedo } from "../utils/reviewRows";
 import { notificationPagePath } from "../utils/readerPath";
 import { useToast } from "./ToastContext";
 import ConfirmModal from "./ConfirmModal";
@@ -42,12 +44,16 @@ interface Props {
   token?: string | null;
   /** Close the drawer and open a Reader path. */
   onOpenPage?: (path: string) => void;
+  /** Whether this user may queue redos (admin or translator): the review rows' quick actions. */
+  canRedo?: boolean;
 }
 
 /**
  * Two kinds of notification (#421): activity (a page finished, failed or wants attention: each
  * one dismissable, each that names a page opens it) and "Needs review" (pages with open regions,
- * from the server's current state: a row stays until the review is done, across restarts).
+ * from the server's current state: a row stays until the review is done, across restarts). Both
+ * can be marked read, which takes them off the bell's count, and cleared; clearing a review row
+ * only hides it here (`useReviewSeen`), and the page still needs its review.
  */
 export const NotificationCenter: React.FC<Props> = ({
   forceOpen,
@@ -55,6 +61,7 @@ export const NotificationCenter: React.FC<Props> = ({
   onClose,
   token,
   onOpenPage,
+  canRedo = false,
 }) => {
   const {
     notifications,
@@ -67,7 +74,11 @@ export const NotificationCenter: React.FC<Props> = ({
   } = useNotifications();
   const { showToast } = useToast();
   const review = useReviewPages(token, subscribe, forceOpen);
+  const seen = useReviewSeen(review.pages, review.loaded);
   const [tab, setTab] = useState<Tab>("activity");
+  const [redoing, setRedoing] = useState<ReadonlyMap<string, ReviewRedo>>(
+    () => new Map(),
+  );
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const [confirmModal, setConfirmModal] = useState<{
@@ -96,6 +107,70 @@ export const NotificationCenter: React.FC<Props> = ({
         clearAll();
       },
     });
+  };
+
+  // Clearing review rows hides work that still has to be done: the regions stay open, the typeset
+  // page and its export keep the problems, and nothing here reminds anyone until a page gets new
+  // review work. Allowed, but said plainly first.
+  const handleClearReview = () => {
+    const n = seen.visible.length;
+    if (n === 0) return;
+    setConfirmModal({
+      isOpen: true,
+      title: "Clear Needs Review",
+      message: `This hides ${n} ${n === 1 ? "page" : "pages"} from this list, and only from this list. Their regions stay unresolved: the typeset ${n === 1 ? "page and its export keep" : "pages and their exports keep"} those problems, the Reader still flags them, and you won't be reminded here until a page gets new review work. Use "Show again" at the bottom of the list to bring them back.`,
+      isDangerous: true,
+      action: () => {
+        setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+        seen.clearAll();
+      },
+    });
+  };
+
+  // Each open region gets the Reader's own per-region redo, one request each: region redos are
+  // separate jobs that run side by side on one image by design. The row refetches when they settle.
+  const handleRedo = async (page: ReviewPage, type: ReviewRedo) => {
+    const regions = redoableRegions(page);
+    if (!token || regions.length === 0) return;
+    seen.markRead(page);
+    setRedoing((prev) => new Map(prev).set(page.pageId, type));
+    let queued = 0;
+    for (const region of regions) {
+      try {
+        const res = await safeFetch(
+          `/api/ocr-regions/${region.id}/redo?type=${type}`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        );
+        if (res.ok) queued += 1;
+      } catch (err) {
+        console.error("Failed to queue a region redo", err);
+      }
+    }
+    setRedoing((prev) => {
+      const next = new Map(prev);
+      next.delete(page.pageId);
+      return next;
+    });
+    const what = type === "ocr" ? "OCR" : "translation";
+    if (queued === regions.length) {
+      showToast(
+        `Redoing ${what} for ${queued} ${queued === 1 ? "region" : "regions"} on page ${page.pageNumber}.`,
+        "success",
+      );
+    } else if (queued > 0) {
+      showToast(
+        `Queued the ${what} redo for ${queued} of ${regions.length} regions on page ${page.pageNumber}; the rest could not be queued.`,
+        "info",
+      );
+    } else {
+      showToast(
+        `Could not queue the ${what} redo for page ${page.pageNumber}. Nothing was changed.`,
+        "error",
+      );
+    }
   };
 
   const handleDownload = async (
@@ -180,9 +255,9 @@ export const NotificationCenter: React.FC<Props> = ({
         title="Notifications"
       >
         <Badge
-          badgeContent={unreadCount + review.pages.length}
+          badgeContent={unreadCount + seen.unreadCount}
           color="primary"
-          invisible={unreadCount + review.pages.length === 0}
+          invisible={unreadCount + seen.unreadCount === 0}
         >
           <NotificationsIcon />
         </Badge>
@@ -222,26 +297,28 @@ export const NotificationCenter: React.FC<Props> = ({
               Notifications
             </Typography>
             <Box sx={{ display: "flex", gap: 1 }}>
-              {tab === "activity" && (
-                <>
-                  <Tooltip title="Mark All Read">
-                    <IconButton
-                      size="small"
-                      onClick={markAllAsRead}
-                    >
-                      <DoneAllIcon fontSize="small" />
-                    </IconButton>
-                  </Tooltip>
-                  <Tooltip title="Clear All">
-                    <IconButton
-                      size="small"
-                      onClick={handleClearAll}
-                    >
-                      <ClearAllIcon fontSize="small" />
-                    </IconButton>
-                  </Tooltip>
-                </>
-              )}
+              <Tooltip title="Mark All Read">
+                <IconButton
+                  size="small"
+                  aria-label="Mark All Read"
+                  onClick={
+                    tab === "activity" ? markAllAsRead : seen.markAllRead
+                  }
+                >
+                  <DoneAllIcon fontSize="small" />
+                </IconButton>
+              </Tooltip>
+              <Tooltip title="Clear All">
+                <IconButton
+                  size="small"
+                  aria-label="Clear All"
+                  onClick={
+                    tab === "activity" ? handleClearAll : handleClearReview
+                  }
+                >
+                  <ClearAllIcon fontSize="small" />
+                </IconButton>
+              </Tooltip>
               <Tooltip title="Close">
                 <IconButton
                   size="small"
@@ -274,7 +351,7 @@ export const NotificationCenter: React.FC<Props> = ({
                 {
                   key: "review",
                   label: "Needs review",
-                  count: review.pages.length,
+                  count: seen.unreadCount,
                 },
               ] as { key: Tab; label: string; count: number }[]
             ).map((t) => {
@@ -326,9 +403,16 @@ export const NotificationCenter: React.FC<Props> = ({
           {tab === "review" ? (
             <Box sx={{ flex: 1, overflowY: "auto" }}>
               <ReviewPagesSection
-                pages={review.pages}
+                pages={seen.visible}
                 failed={review.failed}
+                clearedCount={seen.cleared.length}
+                isRead={seen.isRead}
+                busy={redoing}
                 onOpenPage={onOpenPage}
+                onMarkRead={seen.markRead}
+                onClear={seen.clear}
+                onRestoreCleared={seen.restoreCleared}
+                onRedo={canRedo ? handleRedo : undefined}
                 onRetry={review.refresh}
               />
             </Box>
