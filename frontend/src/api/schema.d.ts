@@ -828,7 +828,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Quick resolution for a region that needs a look. `reject` keeps the original (marks it rejected, hides its translations); `accept` keeps the translation (clears the flag, shows it); `mask` covers the region with a plain plate of its background colour, stored as its cleanup; `delete` removes the region and its elements. All refresh the page QA summary and advance its revision. */
+        /** @description Quick resolution for a region that needs a look. `reject` keeps the original (marks it rejected, hides its translations); `accept` keeps the translation (clears the flag, shows it); `keep_layout` keeps the region as it is drawn (marks it `layout_accepted`, so the Reader stops raising its layout findings; 409 while QA or cleanup still asks for a person; the revision is left alone); `mask` covers the region with a plain plate of its background colour, stored as its cleanup; `delete` removes the region and its elements. All refresh the page QA summary; all but `keep_layout` advance its revision. */
         post: operations["reviewOcrRegion"];
         delete?: never;
         options?: never;
@@ -3593,7 +3593,7 @@ export interface operations {
             content: {
                 "application/json": {
                     /** @enum {string} */
-                    action: "reject" | "accept" | "mask" | "delete";
+                    action: "reject" | "accept" | "keep_layout" | "mask" | "delete";
                 };
             };
         };
@@ -3622,6 +3622,13 @@ export interface operations {
             };
             /** @description Region not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `keep_layout` on a region QA or cleanup still asks about */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

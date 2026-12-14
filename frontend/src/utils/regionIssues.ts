@@ -277,8 +277,9 @@ export function regionIssue(
       actions: NO_TEXT_ACTIONS,
     };
   }
-  // The layout findings below are judged on the page, never stored. "Keep as is" settles them for
-  // good (`layout_accepted`), until a redo, a QA run or typed text gives the region a new verdict.
+  // The layout findings below are judged on the page, never stored. "Keep as is" settles them
+  // (`layout_accepted`) until the text changes: a translation redo that produces text clears it,
+  // as do a QA run and a translation typed in review.
   if (region.qaStatus === "layout_accepted") return null;
   if (overflowing) {
     return {

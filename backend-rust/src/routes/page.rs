@@ -1818,9 +1818,10 @@ pub async fn update_ocr_region(
 /// - `keep_layout` keeps the region as it is drawn: the Reader stops raising its layout findings
 ///   (text too small, past its box, into another box), which it judges on the page and the server
 ///   never stores. Marked `layout_accepted`, which nothing else reads as work. Refused (409) while
-///   QA or cleanup still asks for a person, so it never dismisses one of those. A redo or a QA run
-///   writes a fresh verdict over it, and typing a translation in review accepts it as `passed`,
-///   so new text is judged again.
+///   QA or cleanup still asks for a person, so it never dismisses one of those. A translation redo
+///   that produces text clears it (`internal::region_callback`), a QA run writes a fresh verdict
+///   over it, and typing a translation in review accepts it as `passed`, so new text is judged
+///   again.
 /// - `mask` covers the region with a plain plate of its background colour — the fallback when
 ///   inpainting left lettering behind. The plate becomes the region's cleanup (so the render and
 ///   export use it) and the translation elements get the same polygon (so the Reader draws it).
