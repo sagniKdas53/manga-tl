@@ -523,6 +523,20 @@ async fn rendered_output_reaches_the_page_grid() {
     assert_eq!(before["content"][0]["renderRevision"], 0);
     assert!(before["content"][0]["lastRenderedAt"].is_null());
     assert!(before["content"][0]["renderedUrl"].is_null());
+    assert!(before["content"][0]["renderedThumbnailUrl"].is_null());
+    let cover = |app: Router, token: String, path: String| async move {
+        let response = send_get(app, &path, &token).await;
+        assert_eq!(response.0, StatusCode::OK, "{}", response.2);
+        serde_json::from_str::<serde_json::Value>(&response.2).unwrap()["renderedCoverUrl"].clone()
+    };
+    let chapter_path = format!("/tlhub/api/series/chapters/{chapter_id}");
+    let series_path = format!("/tlhub/api/series/{series_id}");
+    assert!(
+        cover(app.clone(), token.clone(), chapter_path.clone())
+            .await
+            .is_null(),
+        "no render yet: the chapter keeps its original cover"
+    );
     let response = send_get(
         app.clone(),
         &format!("/tlhub/api/pages/{page_id}/rendered"),
@@ -607,11 +621,75 @@ async fn rendered_output_reaches_the_page_grid() {
         rendered_url.contains(&format!("/pages/{page_id}/rendered?revision=0")),
         "the URL identifies its page revision, got {rendered_url}"
     );
+    // The grid's thumbnail names the same page revision and scene as the render, never the
+    // image-level mutable thumbnail.
+    let thumb_url = after["content"][0]["renderedThumbnailUrl"]
+        .as_str()
+        .expect("rendered thumbnail URL")
+        .to_string();
     assert!(
-        after["content"][0]["renderedThumbnailUrl"].is_null(),
-        "the grid must not call an image-level mutable thumbnail current"
+        thumb_url.ends_with(&format!(
+            "/pages/{page_id}/rendered/thumbnail?revision=0&sceneSha256={logical_sha}"
+        )),
+        "the thumbnail URL identifies its page revision, got {thumb_url}"
     );
     assert_ne!(before["content"][0], after["content"][0]);
+
+    // The translated thumbnail propagates to the chapter's and the series' covers.
+    for path in [chapter_path, series_path] {
+        assert_eq!(
+            cover(app.clone(), token.clone(), path.clone()).await,
+            serde_json::Value::String(thumb_url.clone()),
+            "{path} shows the rendered cover"
+        );
+    }
+    let response = send_get(app.clone(), "/tlhub/api/series?size=100", &token).await;
+    let listed: serde_json::Value = serde_json::from_str(&response.2).unwrap();
+    let card = listed["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == serde_json::Value::String(series_id.clone()))
+        .expect("series listed");
+    assert_eq!(card["renderedCoverUrl"].as_str(), Some(thumb_url.as_str()));
+
+    // The thumbnail is a WebP of the render, cacheable because the URL pins the artifact.
+    let thumb_path = format!("thumbnails/rendered/{png_sha}.webp");
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(&thumb_url)
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get("cache-control").unwrap(),
+        "private, max-age=31536000, immutable"
+    );
+    let (_, content_type, _, len) = finalize(response).await;
+    assert_eq!(content_type, "image/webp");
+    assert!(len > 0);
+
+    // A URL naming another revision is superseded, never answered with this render's pixels.
+    let response = send_get(
+        app.clone(),
+        &format!(
+            "/tlhub/api/pages/{page_id}/rendered/thumbnail?revision=1&sceneSha256={logical_sha}"
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(response.0, StatusCode::CONFLICT);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&response.2).unwrap()["status"],
+        "superseded"
+    );
 
     // The page endpoint streams the immutable bytes selected by the ledger, not the mutable
     // rendered/{imageId}.png staging object.
@@ -621,6 +699,7 @@ async fn rendered_output_reaches_the_page_grid() {
     assert_eq!(response.3, rendered_bytes.len());
 
     storage.delete_quietly(&artifact_path).await;
+    storage.delete_quietly(&thumb_path).await;
     cleanup(&pool, NS).await;
 }
 

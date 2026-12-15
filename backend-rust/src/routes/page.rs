@@ -74,7 +74,8 @@ pub struct PageDto {
     pub renderRevision: i32,
     /// Immutable revision URL when the current artifact is ready; otherwise null.
     pub renderedUrl: Option<String>,
-    /// No mutable image-level thumbnail is exposed as current.
+    /// Thumbnail of the same artifact as `renderedUrl` (same revision and digest), so a grid shows
+    /// the translated page; null when `renderedUrl` is.
     pub renderedThumbnailUrl: Option<String>,
 }
 
@@ -130,6 +131,65 @@ fn thumbnail_url(state: &AppState, image_id: Uuid) -> String {
         "{}/api/images/{image_id}/thumbnail",
         state.config.context_path
     )
+}
+
+/// The thumbnail of one page's render at one scene revision and digest (`get_page_rendered_thumbnail`).
+/// The URL names the artifact, so a newer render gets a new URL and an older one is never shown as
+/// current: the endpoint answers 409 once the named revision is superseded.
+pub fn rendered_thumbnail_url(
+    state: &AppState,
+    page_id: Uuid,
+    revision: i32,
+    scene_sha256: &str,
+) -> String {
+    format!(
+        "{}/api/pages/{page_id}/rendered/thumbnail?revision={revision}&sceneSha256={}",
+        state.config.context_path,
+        scene_sha256.trim()
+    )
+}
+
+/// Rendered thumbnail URLs of the pages showing `image_ids` (chapter and series covers), keyed by
+/// image ID. An image whose page has no ready render for its current scene is left out, so the
+/// caller falls back to the original's thumbnail. An image shared by several pages uses the first
+/// by page number, as `get_image_rendered_thumbnail` does.
+pub async fn rendered_thumbnail_urls(
+    state: &AppState,
+    image_ids: &[Uuid],
+) -> std::collections::HashMap<Uuid, String> {
+    if image_ids.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    let rows: Vec<(Uuid, Uuid, i32, String)> = sqlx::query_as(
+        "SELECT DISTINCT ON (p.image_id) p.image_id, p.id, p.scene_revision, \
+                snapshot.logical_scene_sha256 \
+         FROM pages p \
+         JOIN page_scene_snapshots snapshot \
+           ON snapshot.page_id = p.id AND snapshot.revision = p.scene_revision \
+         JOIN page_render_jobs render \
+           ON render.job_id = p.current_render_job_id \
+          AND render.page_revision = p.scene_revision \
+          AND render.logical_scene_sha256 = snapshot.logical_scene_sha256 \
+          AND render.status = 'succeeded' \
+          AND render.rendered_png_storage_path IS NOT NULL \
+         WHERE p.image_id = ANY($1) \
+         ORDER BY p.image_id, p.page_number",
+    )
+    .bind(image_ids)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_else(|err| {
+        tracing::warn!("Could not look up rendered cover thumbnails: {err}");
+        Vec::new()
+    });
+    rows.into_iter()
+        .map(|(image_id, page_id, revision, sha)| {
+            (
+                image_id,
+                rendered_thumbnail_url(state, page_id, revision, &sha),
+            )
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -755,8 +815,14 @@ pub async fn list_pages(
                     .flatten(),
                 renderStatus: render_status.to_string(),
                 renderRevision: r.scene_revision,
+                renderedThumbnailUrl: (render_status == "ready")
+                    .then(|| {
+                        r.logical_scene_sha256.as_deref().map(|digest| {
+                            rendered_thumbnail_url(&state, r.id, r.scene_revision, digest)
+                        })
+                    })
+                    .flatten(),
                 renderedUrl: rendered_url,
-                renderedThumbnailUrl: None,
             }
         })
         .collect();
@@ -1410,6 +1476,81 @@ pub async fn get_image_rendered_thumbnail(
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    response
+}
+
+/// GET /api/pages/{pageId}/rendered/thumbnail — thumbnail of the page's current render.
+///
+/// The page grid and the chapter and series covers show it (`PageDto.renderedThumbnailUrl`,
+/// `renderedCoverUrl`). Like `get_page_rendered`, a URL naming a revision or scene that is no
+/// longer current is answered 409 rather than with another revision's pixels; the client then
+/// shows the original's thumbnail until its next refresh. Such a URL always names the same
+/// artifact, so it may be cached; one without both is resolved afresh every time.
+pub async fn get_page_rendered_thumbnail(
+    State(state): State<AppState>,
+    Path(page_id): Path<Uuid>,
+    Query(asked): Query<RenderedQuery>,
+) -> Response {
+    if find_page(&state.pool, page_id).await.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let artifact = match current_render_artifact(&state.pool, page_id).await {
+        Ok(CurrentRenderArtifact::Ready(artifact)) => artifact,
+        Ok(CurrentRenderArtifact::Pending { revision }) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "status": "pending", "revision": revision })),
+            )
+                .into_response();
+        }
+        Ok(CurrentRenderArtifact::Failed { revision }) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "status": "failed", "revision": revision })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            tracing::error!("Could not resolve current render for page {page_id}: {err}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    if asked
+        .revision
+        .is_some_and(|revision| revision != artifact.page_revision)
+        || asked
+            .scene_sha256
+            .as_deref()
+            .is_some_and(|sha| sha != artifact.logical_scene_sha256.trim())
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "status": "superseded", "revision": artifact.page_revision })),
+        )
+            .into_response();
+    }
+    let (Some(png_path), Some(png_sha)) = (
+        artifact.rendered_png_storage_path.as_deref(),
+        artifact.rendered_png_sha256.as_deref(),
+    ) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let path = rendered_thumbnail_path(png_sha);
+    if !state.storage.exists(&path).await
+        && !generate_rendered_thumbnail(&state.storage, png_path, png_sha).await
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut response = stream_cached_image(&state.storage, &path, "rthumb").await;
+    let pinned = asked.revision.is_some() && asked.scene_sha256.is_some();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static(if pinned {
+            "private, max-age=31536000, immutable"
+        } else {
+            "private, no-store"
+        }),
     );
     response
 }
@@ -2545,6 +2686,10 @@ pub fn router() -> Router<AppState> {
             axum::routing::patch(update_page_number),
         )
         .route("/pages/{pageId}/rendered", get(get_page_rendered))
+        .route(
+            "/pages/{pageId}/rendered/thumbnail",
+            get(get_page_rendered_thumbnail),
+        )
         .route("/pages/{pageId}/render", post(render_page_now))
         .route(
             "/pages/{pageId}/scene-assets/{sha256}",

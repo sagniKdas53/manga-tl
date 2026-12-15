@@ -66,6 +66,8 @@ PORTED = {
     # AUDIT-F26: the render's own thumbnail, so the page grid can show pipeline output.
     "GET /api/images/{imageId}/thumbnail/rendered",
     "GET /api/pages/{pageId}/rendered",
+    # The page grid's and covers' translated thumbnail, pinned to a revision like /rendered.
+    "GET /api/pages/{pageId}/rendered/thumbnail",
     "POST /api/pages/{pageId}/render",
     "GET /api/pages/{pageId}/scene",
     "PUT /api/pages/{pageId}/scene",

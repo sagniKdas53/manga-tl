@@ -50,6 +50,38 @@ describe("LazyImage", () => {
     expect(disconnect).toHaveBeenCalled();
   });
 
+  it("swaps a failed preferred image for its fallback without retrying it", () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    const { rerender } = render(
+      <LazyImage
+        src="/api/pages/p1/rendered/thumbnail?revision=2"
+        fallbackSrc="/api/images/i1/thumbnail"
+        alt="Thumbnail"
+      />,
+    );
+    const image = screen.getByAltText("Thumbnail");
+    expect(image).toHaveAttribute(
+      "src",
+      "/api/pages/p1/rendered/thumbnail?revision=2",
+    );
+
+    fireEvent.error(image);
+    expect(image).toHaveAttribute("src", "/api/images/i1/thumbnail");
+
+    // A newer render is tried afresh.
+    rerender(
+      <LazyImage
+        src="/api/pages/p1/rendered/thumbnail?revision=3"
+        fallbackSrc="/api/images/i1/thumbnail"
+        alt="Thumbnail"
+      />,
+    );
+    expect(image).toHaveAttribute(
+      "src",
+      "/api/pages/p1/rendered/thumbnail?revision=3",
+    );
+  });
+
   it("retries with a cache-busting query param when loading fails", () => {
     let onIntersect: IntersectionObserverCallback | undefined;
 

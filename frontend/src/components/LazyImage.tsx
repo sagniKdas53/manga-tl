@@ -7,6 +7,11 @@ interface LazyImageProps extends Omit<
   "src" | "onError"
 > {
   src?: string | null;
+  /**
+   * Shown instead once `src` fails, without retrying `src`: the original's thumbnail behind a
+   * translated one, whose URL answers 409 once a newer render supersedes it.
+   */
+  fallbackSrc?: string | null;
   sx?: SxProps<Theme>;
   /** Max retry attempts when loading fails (e.g. thumbnail not generated yet). */
   maxRetries?: number;
@@ -27,7 +32,8 @@ interface RetryState {
 
 /** Defers thumbnail network requests until an image is close to the viewport. */
 const LazyImage: React.FC<LazyImageProps> = ({
-  src,
+  src: preferredSrc,
+  fallbackSrc,
   sx,
   alt,
   maxRetries = 5,
@@ -36,6 +42,12 @@ const LazyImage: React.FC<LazyImageProps> = ({
   ...props
 }) => {
   const imageRef = useRef<HTMLImageElement | null>(null);
+  // The preferred src that failed and was swapped for the fallback; a new one is tried afresh.
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const canFallBack =
+    !!preferredSrc && !!fallbackSrc && fallbackSrc !== preferredSrc;
+  const usingFallback = canFallBack && failedSrc === preferredSrc;
+  const src = usingFallback ? fallbackSrc : preferredSrc;
   const [shouldLoad, setShouldLoad] = useState(
     () => typeof IntersectionObserver === "undefined",
   );
@@ -80,6 +92,10 @@ const LazyImage: React.FC<LazyImageProps> = ({
   const handleError: React.ReactEventHandler<HTMLImageElement> = useCallback(
     (event) => {
       onError?.(event);
+      if (canFallBack && !usingFallback) {
+        setFailedSrc(preferredSrc ?? null);
+        return;
+      }
       if (retryState.attempts >= maxRetries) return;
       const delay = retryBaseDelayMs * 2 ** retryState.attempts;
       retryTimerRef.current = setTimeout(() => {
@@ -90,7 +106,16 @@ const LazyImage: React.FC<LazyImageProps> = ({
         );
       }, delay);
     },
-    [onError, retryState.attempts, maxRetries, retryBaseDelayMs, src],
+    [
+      onError,
+      canFallBack,
+      usingFallback,
+      preferredSrc,
+      retryState.attempts,
+      maxRetries,
+      retryBaseDelayMs,
+      src,
+    ],
   );
 
   // A failed <img> request is not re-issued for the same src in all browsers,
