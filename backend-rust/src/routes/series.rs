@@ -48,6 +48,8 @@ pub struct SeriesDto {
     pub targetLanguage: Option<String>,
     pub readingDirection: Option<String>,
     pub coverImageUrl: Option<String>,
+    /// Thumbnail of the cover page's current render, when it has one: the translated cover.
+    pub renderedCoverUrl: Option<String>,
     pub ocrProvider: Option<String>,
     pub ocrModel: Option<String>,
     pub tlProvider: Option<String>,
@@ -101,6 +103,8 @@ pub struct ChapterDto {
     pub chapterNumber: f64,
     pub title: Option<String>,
     pub coverImageUrl: Option<String>,
+    /// Thumbnail of the cover page's current render, when it has one: the translated cover.
+    pub renderedCoverUrl: Option<String>,
     pub ocrProvider: Option<String>,
     pub ocrModel: Option<String>,
     pub tlProvider: Option<String>,
@@ -170,6 +174,19 @@ fn cover_url(state: &AppState, image_id: Option<Uuid>) -> Option<String> {
     image_id.map(|id| format!("{}/api/images/{id}/thumbnail", state.config.context_path))
 }
 
+/// The translated cover: the rendered thumbnail of the owner's own cover page, once that page
+/// has a ready render (`page::rendered_cover_urls`). `None` keeps the original cover.
+async fn rendered_cover_url(
+    state: &AppState,
+    owner: crate::routes::page::CoverOwner,
+    owner_id: Uuid,
+    image_id: Option<Uuid>,
+) -> Option<String> {
+    crate::routes::page::rendered_cover_urls(state, owner, &[(owner_id, image_id?)])
+        .await
+        .remove(&owner_id)
+}
+
 pub const KIND_SERIES: &str = "series";
 pub const KIND_ONESHOT: &str = "oneshot";
 
@@ -203,6 +220,7 @@ fn to_series_dto(
     s: &Series,
     resolved_use_fallback: bool,
     oneshot_chapter_id: Option<Uuid>,
+    rendered_cover: Option<String>,
 ) -> SeriesDto {
     SeriesDto {
         id: s.id,
@@ -212,6 +230,7 @@ fn to_series_dto(
         targetLanguage: s.target_language.clone(),
         readingDirection: Some(s.reading_direction.clone()),
         coverImageUrl: cover_url(state, s.cover_image_id),
+        renderedCoverUrl: rendered_cover,
         ocrProvider: s.ocr_provider.clone(),
         ocrModel: s.ocr_model.clone(),
         tlProvider: s.tl_provider.clone(),
@@ -382,6 +401,13 @@ async fn to_chapter_dto(
         chapterNumber: chapter.chapter_number,
         title: chapter.title.clone(),
         coverImageUrl: cover_url(state, chapter.cover_image_id),
+        renderedCoverUrl: rendered_cover_url(
+            state,
+            crate::routes::page::CoverOwner::Chapter,
+            chapter.id,
+            chapter.cover_image_id,
+        )
+        .await,
         ocrProvider: chapter.ocr_provider.clone(),
         ocrModel: chapter.ocr_model.clone(),
         tlProvider: chapter.tl_provider.clone(),
@@ -644,7 +670,8 @@ pub async fn create_series(
     let resolved = series
         .use_fallback_models
         .unwrap_or(global.use_fallback_models);
-    Json(to_series_dto(&state, &series, resolved, None)).into_response()
+    // A new series has no pages, so no render to show.
+    Json(to_series_dto(&state, &series, resolved, None, None)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -696,12 +723,28 @@ pub async fn list_series(
 
     let defaults = PipelineDefaults::from_env();
     let global = load_global_settings(&state.pool, &defaults, &state.providers).await;
+    // One lookup for the whole page of series rather than one per card.
+    let covers: Vec<(Uuid, Uuid)> = rows
+        .iter()
+        .filter_map(|row| {
+            row.series
+                .cover_image_id
+                .map(|image| (row.series.id, image))
+        })
+        .collect();
+    let rendered_covers = crate::routes::page::rendered_cover_urls(
+        &state,
+        crate::routes::page::CoverOwner::Series,
+        &covers,
+    )
+    .await;
     let content: Vec<SeriesDto> = rows
         .iter()
         .map(|row| {
             let s = &row.series;
             let resolved = s.use_fallback_models.unwrap_or(global.use_fallback_models);
-            to_series_dto(&state, s, resolved, row.oneshot_chapter_id)
+            let rendered = rendered_covers.get(&s.id).cloned();
+            to_series_dto(&state, s, resolved, row.oneshot_chapter_id, rendered)
         })
         .collect();
 
@@ -725,11 +768,19 @@ pub async fn get_series(State(state): State<AppState>, Path(id): Path<Uuid>) -> 
                 .series
                 .use_fallback_models
                 .unwrap_or(global.use_fallback_models);
+            let rendered = rendered_cover_url(
+                &state,
+                crate::routes::page::CoverOwner::Series,
+                row.series.id,
+                row.series.cover_image_id,
+            )
+            .await;
             Json(to_series_dto(
                 &state,
                 &row.series,
                 resolved,
                 row.oneshot_chapter_id,
+                rendered,
             ))
             .into_response()
         }
@@ -804,7 +855,21 @@ pub async fn update_series(
                     .and_then(|row| row.oneshot_chapter_id),
                 _ => None,
             };
-            Json(to_series_dto(&state, &series, resolved, oneshot_chapter_id)).into_response()
+            let rendered = rendered_cover_url(
+                &state,
+                crate::routes::page::CoverOwner::Series,
+                series.id,
+                series.cover_image_id,
+            )
+            .await;
+            Json(to_series_dto(
+                &state,
+                &series,
+                resolved,
+                oneshot_chapter_id,
+                rendered,
+            ))
+            .into_response()
         }
         None => StatusCode::NOT_FOUND.into_response(),
     }
@@ -1809,9 +1874,22 @@ pub async fn move_chapter(
         .use_fallback_models
         .unwrap_or(global.use_fallback_models);
     let chapter_dto = to_chapter_dto(&state, &chapter, Some(&row.series), &global).await;
+    let rendered = rendered_cover_url(
+        &state,
+        crate::routes::page::CoverOwner::Series,
+        row.series.id,
+        row.series.cover_image_id,
+    )
+    .await;
     Json(MoveChapterDto {
         chapter: chapter_dto,
-        series: to_series_dto(&state, &row.series, resolved, row.oneshot_chapter_id),
+        series: to_series_dto(
+            &state,
+            &row.series,
+            resolved,
+            row.oneshot_chapter_id,
+            rendered,
+        ),
         removedSeriesId: removed,
         unkeptSettings: unkept,
     })
@@ -2311,7 +2389,8 @@ async fn oneshot_response(state: &AppState, series: Series, chapter: Chapter) ->
         .unwrap_or(global.use_fallback_models);
     let chapter_dto = to_chapter_dto(state, &chapter, Some(&series), &global).await;
     Json(OneshotDto {
-        series: to_series_dto(state, &series, resolved, Some(chapter.id)),
+        // Just created: its chapter has no pages, so no render to show.
+        series: to_series_dto(state, &series, resolved, Some(chapter.id), None),
         chapter: chapter_dto,
     })
     .into_response()

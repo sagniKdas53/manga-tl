@@ -80,7 +80,13 @@ describe("QueueManager", () => {
     },
   ];
 
-  const QueueManagerWrapper = ({ token = mockToken }) => {
+  const QueueManagerWrapper = ({
+    token = mockToken,
+    onOpenPage,
+  }: {
+    token?: string;
+    onOpenPage?: (path: string) => void;
+  }) => {
     const [open, setOpen] = React.useState(false);
     return (
       <QueueManager
@@ -88,6 +94,7 @@ describe("QueueManager", () => {
         forceOpen={open}
         onRequestOpen={() => setOpen(true)}
         onClose={() => setOpen(false)}
+        onOpenPage={onOpenPage}
       />
     );
   };
@@ -107,6 +114,44 @@ describe("QueueManager", () => {
     const button = screen.getByTitle("Queue Manager");
     expect(button).toBeInTheDocument();
     expect(screen.queryByText("Queue Manager")).toBeNull();
+  });
+
+  it("links a page job's label to the page in the Reader", async () => {
+    const jobs = [
+      {
+        ...mockJobs[1],
+        payload: JSON.stringify({
+          chapterId: "chap-9",
+          chapterNumber: 2,
+          pageNumber: 4,
+          tlProvider: "openai",
+          tlModel: "gpt-4o",
+        }),
+      },
+      mockJobs[0],
+    ];
+    (safeFetch as Mock).mockImplementation((url: string) =>
+      url === "/api/jobs"
+        ? Promise.resolve({
+            ok: true,
+            json: async () => ({ isPaused: false, jobs }),
+          })
+        : Promise.reject(new Error("Unknown URL")),
+    );
+    const onOpenPage = vi.fn();
+
+    render(<QueueManagerWrapper onOpenPage={onOpenPage} />);
+    fireEvent.click(screen.getByTitle("Queue Manager"));
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open Page 4 in Reader" }),
+    );
+    expect(onOpenPage).toHaveBeenCalledWith("/chapters/chap-9/reader/4");
+    // A job whose payload does not name its chapter keeps a plain label.
+    expect(
+      screen.queryByRole("button", { name: "Open Page 3 in Reader" }),
+    ).toBeNull();
+    expect(screen.getByText("Page 3")).toBeInTheDocument();
   });
 
   it("fetches and displays jobs immediately and renders drawer content when opened", async () => {

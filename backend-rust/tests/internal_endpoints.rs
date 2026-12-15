@@ -2186,6 +2186,66 @@ async fn region_redo_lands_as_an_overlay_instead_of_overwriting() {
 ///
 /// Asserted against the jobs table rather than the Redis queue: the queues are shared across the
 /// suite, so draining one to read it steals another test's work.
+/// "Keep as is" (`layout_accepted`) was about the text it was given for: a translation redo that
+/// produces new text clears it so the Reader judges the new layout, and one that produces nothing
+/// keeps it with the reading it was about.
+#[tokio::test]
+async fn a_translation_redo_with_new_text_clears_keep_as_is() {
+    let Some((app, pool, _redis, _state)) = app().await else {
+        return;
+    };
+    let (series_id, _chapter_id, page_id, image_id) = seed_pipeline(&pool).await;
+    let region_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO ocr_regions (id, text, translated_text, detected_language, bbox_x, bbox_y, bbox_w, bbox_h, page_id, qa_status) VALUES ($1,'あいうえ','Some line','ja',10,20,30,300,$2,'layout_accepted')")
+        .bind(region_id)
+        .bind(page_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let redo = |n: u32, body: serde_json::Value| {
+        let (app, pool) = (app.clone(), pool.clone());
+        async move {
+            let job_id = format!("redo-keep-{n}-{region_id}");
+            sqlx::query("INSERT INTO jobs (id, type, status, image_id, attempt, max_attempts, payload, lease_token, created_at, updated_at) VALUES ($1,'region-redo-tl','PROCESSING',$2,1,3,$3,$1,now(),now())")
+                .bind(&job_id)
+                .bind(image_id)
+                .bind(serde_json::json!({"targetLanguage": "en"}).to_string())
+                .execute(&pool)
+                .await
+                .unwrap();
+            let mut body = body;
+            body["jobId"] = serde_json::json!(job_id);
+            let (status, _, text) = worker_post(
+                &app,
+                &pool,
+                &format!("/tlhub/api/internal/ocr-regions/{region_id}/callback"),
+                &body,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT qa_status FROM ocr_regions WHERE id = $1",
+            )
+            .bind(region_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+
+    let nothing = redo(
+        1,
+        serde_json::json!({"translatedText": null, "translationFailed": true, "failureReason": "refused"}),
+    )
+    .await;
+    assert_eq!(nothing.as_deref(), Some("layout_accepted"));
+
+    let produced = redo(2, serde_json::json!({"translatedText": "A new line"})).await;
+    assert_eq!(produced, None, "new text is judged again");
+
+    cleanup_series(&pool, series_id).await;
+}
+
 #[tokio::test]
 async fn redo_ocr_requeues_the_translation_but_redo_translation_stands_alone() {
     let Some((app, pool, _redis, _state)) = app().await else {

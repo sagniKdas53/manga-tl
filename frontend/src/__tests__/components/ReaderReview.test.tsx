@@ -243,6 +243,38 @@ describe("Reader review UI", () => {
     );
   });
 
+  it("offers Merge with #N and Keep as is on text too small to read", () => {
+    const column = region("r9", 9, { bubbleId: "b1" });
+    const mate = region("r5", 5, { bubbleId: "b1" });
+    const tl = element("e9", "r9", "Hello", true);
+    const issue = regionIssue(column, tl, false, undefined, {
+      fontSize: 6,
+      sourceSize: 30,
+      mergeWith: mate,
+    })!;
+    const props = sidebar({
+      ocrRegions: [column, mate],
+      issues: [issue],
+      selectedItem: {
+        id: "region-r9",
+        isConversation: false,
+        regions: [column],
+        bboxX: 0,
+        bboxY: 0,
+        bboxW: 10,
+        bboxH: 10,
+      },
+    });
+    const card = screen.getByRole("status");
+    expect(
+      within(card).getByText("#9 · Text too small to read"),
+    ).toBeInTheDocument();
+    fireEvent.click(within(card).getByText("Merge with #5"));
+    expect(props.handleRegionAction).toHaveBeenCalledWith(column, "merge", tl);
+    fireEvent.click(within(card).getByText("Keep as is"));
+    expect(props.handleRegionAction).toHaveBeenCalledWith(column, "keep", tl);
+  });
+
   it("shows a review chip in the top bar only when something needs a look", () => {
     const onReviewClick = vi.fn();
     const { rerender } = render(
@@ -306,7 +338,7 @@ describe("issues view", () => {
       ["f", "overflow"],
     ]);
     expect(issues[2].hint).toMatch(/Merge regions/);
-    expect(issues[3].actions).toEqual(["fit", "edit", "mask"]);
+    expect(issues[3].actions).toEqual(["fit", "edit", "mask", "keep"]);
     // A plate needs text over it to be drawn, so an untranslated region is not offered one.
     expect(issues[1].actions).not.toContain("mask");
   });

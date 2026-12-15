@@ -60,6 +60,45 @@ describe("ChapterCardGrid", () => {
     expect(screen.getByText("Chapter Two")).toBeInTheDocument();
   });
 
+  it("shows translated covers, the chapter's own before the series'", () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    render(
+      <ChapterCardGrid
+        chapters={[
+          {
+            ...mockChapters[0],
+            renderedCoverUrl: "/api/pages/p1/rendered/thumbnail?revision=1",
+          },
+          mockChapters[1],
+        ]}
+        series={{
+          ...mockSeries,
+          renderedCoverUrl: "/api/pages/p9/rendered/thumbnail?revision=4",
+        }}
+        sortAsc={true}
+        onToggleSort={mockOnToggleSort}
+        onSelectChapter={mockOnSelectChapter}
+        onEditChapter={mockOnEditChapter}
+        onDeleteChapter={mockOnDeleteChapter}
+        onNavigate={mockOnNavigate}
+        hasMore={false}
+        isLoadingMore={false}
+        onLoadMore={mockOnLoadMore}
+      />,
+    );
+
+    expect(screen.getByAltText("Chapter One")).toHaveAttribute(
+      "src",
+      "/api/pages/p1/rendered/thumbnail?revision=1",
+    );
+    // No cover of its own: the series' translated cover stands in.
+    expect(screen.getByAltText("Fallback Cover")).toHaveAttribute(
+      "src",
+      "/api/pages/p9/rendered/thumbnail?revision=4",
+    );
+    vi.unstubAllGlobals();
+  });
+
   it("handles sorting toggle", () => {
     render(
       <ChapterCardGrid
