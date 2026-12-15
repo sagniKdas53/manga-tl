@@ -53,9 +53,11 @@ const emptyValue: ModelOverridesValue = {
 const Harness = ({
   inherited,
   initialValue,
+  settingsDto = settings,
 }: {
   inherited: InheritedModelSettings;
   initialValue?: Partial<ModelOverridesValue>;
+  settingsDto?: SystemSettingsDto;
 }) => {
   const [value, setValue] = useState<ModelOverridesValue>({
     ...emptyValue,
@@ -65,7 +67,7 @@ const Harness = ({
     <ModelOverridesAccordion
       expanded
       onToggle={() => {}}
-      settings={settings}
+      settings={settingsDto}
       inherited={inherited}
       value={value}
       onChange={(field, fieldValue) =>
@@ -373,6 +375,46 @@ describe("ModelOverridesAccordion", () => {
         "stealth/space-bunny-alpha · Custom · price unknown",
       ),
     );
+    expect(registerCustomModel).toHaveBeenCalledWith(
+      { provider: "openrouter", task: "tl", id: "stealth/space-bunny-alpha" },
+      undefined,
+    );
+  });
+
+  it("adds a custom model ID to the refusal list and lists it as custom", async () => {
+    const tlSettings = {
+      ...settings,
+      providerModelsMap: {
+        openrouter: { tl: [{ id: "alt-a", name: "Alt A" }] },
+      },
+    } as unknown as SystemSettingsDto;
+    render(
+      <Harness
+        inherited={{ tlProvider: "openrouter" }}
+        initialValue={{ tlRefusalFallbackModels: ["alt-a"] }}
+        settingsDto={tlSettings}
+      />,
+    );
+
+    fireEvent.mouseDown(getSelectByLabel("Add a model"));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Custom model ID…" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Model ID"), {
+      target: { value: "stealth/space-bunny-alpha" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Use model" }));
+
+    const list = await screen.findByRole("list", {
+      name: "Models to try when a model refuses",
+    });
+    await waitFor(() =>
+      expect(list).toHaveTextContent(
+        "stealth/space-bunny-alpha · Custom · price unknown",
+      ),
+    );
+    expect(list).toHaveTextContent("Alt A");
+    expect(list).not.toHaveTextContent("not in the catalog");
     expect(registerCustomModel).toHaveBeenCalledWith(
       { provider: "openrouter", task: "tl", id: "stealth/space-bunny-alpha" },
       undefined,
