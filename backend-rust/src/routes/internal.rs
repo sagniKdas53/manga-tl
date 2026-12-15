@@ -2253,9 +2253,14 @@ pub async fn region_callback(
         .filter(|detail| !detail.is_empty())
         .map(|detail| detail.chars().take(500).collect::<String>());
 
-    // A "Keep as is" (`layout_accepted`) was about the text it replaced: a redo that produced a new
-    // translation clears it, so the Reader judges the new text's layout again. A redo that produced
-    // nothing keeps it, along with the reading it was about.
+    // A translation redo that produced text also clears a QA verdict on the wording it replaced
+    // (`failed`, `manual_review`). QA does not run after a redo from the Reader -- the person asked
+    // for it (`EDIT_RENDER_FLAG`) -- so the old verdict would otherwise keep the region on the
+    // Needs review list for good. Settled verdicts (rejected, reject_sfx, cleanup_review) stay.
+    //
+    // A "Keep as is" (`layout_accepted`) was about the text it replaced too: the same redo clears
+    // it, so the Reader judges the new text's layout again. A redo that produced nothing keeps it,
+    // along with the reading it was about.
     //
     // This used to write `translated_text = $5` whenever the key was present and, in the same
     // breath, `translation_failed = FALSE` -- so a failed redo nulled a good translation *and*
@@ -2277,8 +2282,10 @@ pub async fn region_callback(
            translation_refusal_detail = CASE WHEN $4 THEN NULL \
                                             WHEN $6 THEN COALESCE($9, translation_refusal_detail) \
                                             ELSE translation_refusal_detail END, \
-           qa_status = CASE WHEN $4 AND qa_status = 'layout_accepted' THEN NULL \
-                            ELSE qa_status END \
+           qa_status = CASE WHEN $4 AND $6 AND qa_status IN ('failed', 'manual_review', 'layout_accepted') THEN NULL \
+                            ELSE qa_status END, \
+           qa_feedback = CASE WHEN $4 AND $6 AND qa_status IN ('failed', 'manual_review') THEN NULL \
+                              ELSE qa_feedback END \
          WHERE id = $1",
     )
     .bind(region_id)

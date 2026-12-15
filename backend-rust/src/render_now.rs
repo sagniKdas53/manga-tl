@@ -119,7 +119,10 @@ async fn render(state: &AppState, page_id: Uuid) -> Result<RenderNow, String> {
         .await?
         .is_none()
     {
-        crate::jobs::recovery::enqueue_current_snapshot_render(state, &page, Map::new()).await?;
+        // An edit asked for this render, so QA does not follow it (see `EDIT_RENDER_FLAG`).
+        let mut extra = Map::new();
+        extra.insert(coordinator::EDIT_RENDER_FLAG.into(), json!(true));
+        crate::jobs::recovery::enqueue_current_snapshot_render(state, &page, extra).await?;
     }
     let Some((job_id, status)) =
         current_ledger(state, &page, &snapshot.logical_scene_sha256).await?

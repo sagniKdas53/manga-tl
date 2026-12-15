@@ -648,6 +648,116 @@ async fn keeping_the_translation_clears_the_flag() {
     cleanup_series(&pool, series_id).await;
 }
 
+/// A review decision is the person's: the render it leads to does not queue QA (user review,
+/// 2026-12-15). Ten pages of one chapter were re-translated in seven minutes of review because the
+/// re-render of each resolved page ran QA again, and a failed verdict re-translated the whole page.
+#[tokio::test]
+async fn a_review_decision_renders_without_queueing_qa() {
+    let _serial = SERIAL.lock().await;
+    let Some((app, pool, state)) = app().await else {
+        return;
+    };
+    let (series_id, page_id, image_id, ocr, tl) = seed_page(&pool).await;
+    let region = seed_region(
+        &pool,
+        page_id,
+        (ocr, tl),
+        1,
+        (10, 10, 40, 20),
+        "テキスト",
+        "Text",
+        Some("manual_review"),
+    )
+    .await;
+    let token = translator(&pool).await;
+    let (status, body) = post(
+        &app,
+        &format!("/tlhub/api/ocr-regions/{region}/review"),
+        &token,
+        serde_json::json!({"action": "reject"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The debounce has passed: the sweep renders the decision.
+    sqlx::query(
+        "UPDATE pages SET last_edited_at = now() - interval '20 minutes', \
+           last_rendered_at = now() - interval '30 minutes' WHERE id = $1",
+    )
+    .bind(page_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    manga_backend::jobs::recovery::process_pending_renders(&state).await;
+    let (job_id, raw): (String, String) = sqlx::query_as(
+        "SELECT id, payload FROM jobs WHERE image_id = $1 AND type = 'render' AND status = 'PENDING'",
+    )
+    .bind(image_id)
+    .fetch_one(&pool)
+    .await
+    .expect("the sweep queued the decision's render");
+    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(payload["fromEdit"], true, "{payload}");
+
+    let rendered = b"rendered after review".to_vec();
+    let rendered_sha = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(&rendered))
+    };
+    let artifact_path = format!("rendered/{image_id}/jobs/{job_id}/attempts/1/{rendered_sha}.png");
+    state
+        .storage
+        .upload_bytes(&artifact_path, rendered.clone(), "image/png")
+        .await
+        .expect("stage render output");
+    let (status, body) = worker_post(
+        &app,
+        &pool,
+        "/tlhub/api/internal/jobs/callback/render",
+        &job_id,
+        serde_json::json!({
+            "jobId": job_id, "imageId": image_id.to_string(), "pageId": page_id.to_string(),
+            "pageRevision": payload["pageRevision"],
+            "logicalSceneSha256": payload["logicalSceneSha256"],
+            "renderedPngSha256": rendered_sha,
+            "artifact": {"storagePath": artifact_path, "sha256": rendered_sha,
+                         "byteLength": rendered.len(), "contentType": "image/png"},
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT current_render_job_id FROM pages WHERE id = $1")
+            .bind(page_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        current.as_deref(),
+        Some(job_id.as_str()),
+        "the render landed"
+    );
+    let qa: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE image_id = $1 AND type = 'qa'")
+            .bind(image_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(qa, 0, "a review decision's render queues no QA");
+
+    sqlx::query("UPDATE pages SET current_render_job_id = NULL WHERE id = $1")
+        .bind(page_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM page_render_jobs WHERE page_id = $1")
+        .bind(page_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    cleanup_series(&pool, series_id).await;
+}
+
 /// "Keep as is": a layout finding the Reader raises (text too small, past its box, into another
 /// box) is dismissed for good, without touching what is drawn, and never over a QA flag.
 #[tokio::test]

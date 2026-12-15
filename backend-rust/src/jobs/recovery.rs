@@ -773,7 +773,15 @@ pub async fn process_pending_renders(state: &AppState) {
             ),
         }
 
-        match enqueue_current_snapshot_render(state, &page, serde_json::Map::new()).await {
+        // Every page this sweep renders was changed by a person (an editor save, a Reader review
+        // decision, a region redo or merge): the pipeline queues its own renders. The flag tells
+        // `handle_render_callback` not to queue QA off the back of it (user review, 2026-12-15).
+        let mut extra = serde_json::Map::new();
+        extra.insert(
+            coordinator::EDIT_RENDER_FLAG.into(),
+            serde_json::json!(true),
+        );
+        match enqueue_current_snapshot_render(state, &page, extra).await {
             Ok(true) => {
                 triggered += 1;
                 tracing::info!("Debounced render enqueued for page: {}", page.id);

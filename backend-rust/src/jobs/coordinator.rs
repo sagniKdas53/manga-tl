@@ -4196,15 +4196,34 @@ pub async fn render_after_late_patch(state: &AppState, image_id: Uuid, page_id: 
     enqueue_final_pass_render(state, image_id, Some(page_id), false).await;
 }
 
-/// `(is_final_pass, completes_pipeline)` for a render job, read from its stored payload.
+/// The render-job payload key that marks a render a person's edit asked for: the debounce sweep's
+/// and Render now's. The pipeline's own renders (after a page translation, QA's final pass, a late
+/// patch, the overlap shrink) never carry it.
+///
+/// A render with it does not queue QA. Resolving a finding in the Reader (accept, keep the
+/// original, mask, delete, a region redo or a merge) is the person's decision; running QA again
+/// off the re-render undid it and, on a failed verdict, re-translated the whole page. Ten pages of
+/// one chapter were re-translated that way in seven minutes of review (user review, 2026-12-15).
+/// QA runs again when the person re-translates the page.
+pub const EDIT_RENDER_FLAG: &str = "fromEdit";
+
+/// The flags a render job carries in its stored payload.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RenderJobFlags {
+    final_pass: bool,
+    completes_pipeline: bool,
+    from_edit: bool,
+}
+
+/// [`RenderJobFlags`] for a render job, read from its stored payload.
 ///
 /// Read from the job row rather than threaded through the callback, because the worker's render
-/// callback does not echo the payload back. A job that cannot be resolved reads as `(false, false)`,
+/// callback does not echo the payload back. A job that cannot be resolved reads as all false,
 /// which keeps the pre-existing behaviour (run QA, notify from the QA callback) for every job that
 /// predates these flags.
-async fn final_pass_flags(state: &AppState, job_id: Option<&str>) -> (bool, bool) {
+async fn render_job_flags(state: &AppState, job_id: Option<&str>) -> RenderJobFlags {
     let Some(job_id) = job_id else {
-        return (false, false);
+        return RenderJobFlags::default();
     };
     let payload: Option<String> = sqlx::query_scalar("SELECT payload FROM jobs WHERE id = $1")
         .bind(job_id)
@@ -4213,10 +4232,18 @@ async fn final_pass_flags(state: &AppState, job_id: Option<&str>) -> (bool, bool
         .ok()
         .flatten();
     let Some(value) = payload.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
-        return (false, false);
+        return RenderJobFlags::default();
     };
-    let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
-    (flag("finalPass"), flag("completesPipeline"))
+    render_flags_of(&value)
+}
+
+fn render_flags_of(payload: &Value) -> RenderJobFlags {
+    let flag = |key: &str| payload.get(key).and_then(Value::as_bool).unwrap_or(false);
+    RenderJobFlags {
+        final_pass: flag("finalPass"),
+        completes_pipeline: flag("completesPipeline"),
+        from_edit: flag(EDIT_RENDER_FLAG),
+    }
 }
 
 /// Result of applying a render callback.
@@ -4482,10 +4509,19 @@ pub async fn handle_render_callback(
         }
     }
 
-    let (is_final_pass, completes_pipeline) = final_pass_flags(state, job_id).await;
+    let flags = render_job_flags(state, job_id).await;
+    let (is_final_pass, completes_pipeline) = (flags.final_pass, flags.completes_pipeline);
     if is_final_pass {
         tracing::info!(
             "Received Render callback for image: {image_id}. This was QA's own re-render; not re-running QA."
+        );
+        if let Some(redis) = &state.redis {
+            let _ = redis.delete(&format!("pipeline:trace:{image_id}")).await;
+        }
+    } else if flags.from_edit {
+        tracing::info!(
+            "Received Render callback for image: {image_id}. It follows an edit or a review \
+             decision; not running QA."
         );
         if let Some(redis) = &state.redis {
             let _ = redis.delete(&format!("pipeline:trace:{image_id}")).await;
@@ -6219,6 +6255,24 @@ pub async fn handle_qa_callback(
 #[cfg(test)]
 mod render_layout_tests {
     use super::*;
+
+    #[test]
+    fn render_flags_read_the_edit_mark_and_default_to_the_pipeline() {
+        let edit = render_flags_of(&serde_json::json!({ "fromEdit": true }));
+        assert!(edit.from_edit && !edit.final_pass && !edit.completes_pipeline);
+        let final_pass =
+            render_flags_of(&serde_json::json!({ "finalPass": true, "completesPipeline": true }));
+        assert!(final_pass.final_pass && final_pass.completes_pipeline && !final_pass.from_edit);
+        // A payload from before the flag, or a string where a bool belongs, is a pipeline render.
+        assert_eq!(
+            render_flags_of(&serde_json::json!({ "fromEdit": "true" })),
+            RenderJobFlags::default()
+        );
+        assert_eq!(
+            render_flags_of(&serde_json::json!({})),
+            RenderJobFlags::default()
+        );
+    }
 
     #[test]
     fn resolved_font_sizes_reads_text_objects_in_either_case() {
