@@ -5590,6 +5590,24 @@ pub async fn refresh_review_summary(
     Ok(())
 }
 
+/// A failed QA verdict whose only problem is how the English fits its balloon (the worker's
+/// `escalation.fitOnly`). It is not retried: a whole-page re-translation lands new text in the
+/// same box, and on one chapter 44 of 75 QA findings were fit complaints, each costing up to two
+/// re-translations of its page while every later page waited (2026-12-15). A verdict that also
+/// asks for a re-OCR, a corrected source or a new reading order is not fit-only.
+fn fit_only(verdict: &Value) -> bool {
+    let Some(escalation) = verdict.get("escalation") else {
+        return false;
+    };
+    let flag = |key: &str| {
+        escalation
+            .get(key)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    flag("fitOnly") && !flag("needsReOcr") && !flag("ocrBad") && !flag("orderBad")
+}
+
 async fn apply_uncertain_checks(
     state: &AppState,
     accounting: &Value,
@@ -5749,6 +5767,8 @@ pub async fn handle_qa_callback(
     }
 
     let mut needs_retry = false;
+    // Failed verdicts whose only problem is fit (`fit_only`): left for a person, never retried.
+    let mut fit_held = 0usize;
     let mut needs_manual_intervention = false;
     // AUDIT-B12: set when QA rewrote text or hid an element, i.e. when the rendered PNG on disk
     // no longer matches the layers. See the final render pass at the end of this function.
@@ -5959,6 +5979,10 @@ pub async fn handle_qa_callback(
                 .unwrap_or(false);
             if manual {
                 needs_manual_intervention = true;
+            } else if fit_only(r) {
+                // Translating the page again cannot fix a fit problem: the new text lands in the
+                // same box. The region keeps its failed verdict for a person to resolve.
+                fit_held += 1;
             } else {
                 needs_retry = true;
             }
@@ -6202,6 +6226,11 @@ pub async fn handle_qa_callback(
             tracing::warn!(
                 "QA failed for image {image_id} but reached max retries. Completing pipeline."
             );
+        } else if fit_held > 0 {
+            tracing::info!(
+                "QA left {fit_held} fit finding(s) on image {image_id} for review; a re-translation \
+                 cannot change the box the text sits in, so not retrying. Completing pipeline."
+            );
         } else if qa_unusable {
             tracing::warn!(
                 "QA returned no usable results for image {image_id}. Completing pipeline without a QA verdict."
@@ -6227,7 +6256,8 @@ pub async fn handle_qa_callback(
         // applied, so there is nothing to re-render and COMPLETED_NO_QA still answers here.
         // Retry exhaustion leaves failed verdicts standing: the page is finished, not passed, so
         // no render may announce "Page Processing Complete" for it.
-        let exhausted = needs_retry;
+        // A held fit finding leaves a failed verdict standing just as exhaustion does.
+        let exhausted = needs_retry || fit_held > 0;
         if qa_changed_the_page {
             enqueue_final_pass_render(state, image_id, qa_page_id, !exhausted).await;
         }
@@ -6255,6 +6285,23 @@ pub async fn handle_qa_callback(
 #[cfg(test)]
 mod render_layout_tests {
     use super::*;
+
+    #[test]
+    fn only_a_pure_fit_finding_is_held_back_from_a_retry() {
+        let verdict = |escalation: serde_json::Value| serde_json::json!({ "qaStatus": "failed", "escalation": escalation });
+        assert!(fit_only(&verdict(serde_json::json!({ "fitOnly": true }))));
+        assert!(!fit_only(&verdict(serde_json::json!({ "fitOnly": false }))));
+        assert!(!fit_only(&verdict(serde_json::json!({}))));
+        assert!(!fit_only(&serde_json::json!({ "qaStatus": "failed" })));
+        for other in ["needsReOcr", "ocrBad", "orderBad"] {
+            assert!(
+                !fit_only(&verdict(
+                    serde_json::json!({ "fitOnly": true, other: true })
+                )),
+                "{other} still needs its own fix"
+            );
+        }
+    }
 
     #[test]
     fn render_flags_read_the_edit_mark_and_default_to_the_pipeline() {
