@@ -14,7 +14,7 @@ import SidebarSection from "./SidebarSection";
 import type { ReviewRow } from "../hooks/useReviewTally";
 import type { OcrRegion } from "../types";
 import {
-  ISSUE_ACTION_LABELS,
+  issueActionLabel,
   type IssueAction,
   type IssueKind,
   type RegionIssue,
@@ -56,6 +56,7 @@ const KIND_LABELS: Record<IssueKind, string> = {
   failed: "Failed",
   untranslated: "Not translated",
   overflow: "Doesn't fit",
+  "too-small": "Too small",
   overlap: "Overlaps",
 };
 
@@ -566,7 +567,7 @@ export const IssueCard: React.FC<{
               }
               sx={{ textTransform: "none", boxShadow: "none" }}
             >
-              {ISSUE_ACTION_LABELS[action]}
+              {issueActionLabel(issue, action)}
             </Button>
           ))}
         </Box>

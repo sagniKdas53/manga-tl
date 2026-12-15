@@ -2253,6 +2253,10 @@ pub async fn region_callback(
         .filter(|detail| !detail.is_empty())
         .map(|detail| detail.chars().take(500).collect::<String>());
 
+    // A "Keep as is" (`layout_accepted`) was about the text it replaced: a redo that produced a new
+    // translation clears it, so the Reader judges the new text's layout again. A redo that produced
+    // nothing keeps it, along with the reading it was about.
+    //
     // This used to write `translated_text = $5` whenever the key was present and, in the same
     // breath, `translation_failed = FALSE` -- so a failed redo nulled a good translation *and*
     // cleared the flag that marks it unusable. One click on "Redo TL" against a model that
@@ -2272,7 +2276,9 @@ pub async fn region_callback(
                                             ELSE translation_failure_reason END, \
            translation_refusal_detail = CASE WHEN $4 THEN NULL \
                                             WHEN $6 THEN COALESCE($9, translation_refusal_detail) \
-                                            ELSE translation_refusal_detail END \
+                                            ELSE translation_refusal_detail END, \
+           qa_status = CASE WHEN $4 AND qa_status = 'layout_accepted' THEN NULL \
+                            ELSE qa_status END \
          WHERE id = $1",
     )
     .bind(region_id)

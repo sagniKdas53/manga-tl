@@ -4179,7 +4179,7 @@
     },
     "/api/ocr-regions/{id}/review": {
       "post": {
-        "description": "Quick resolution for a region that needs a look. `reject` keeps the original (marks it rejected, hides its translations); `accept` keeps the translation (clears the flag, shows it); `mask` covers the region with a plain plate of its background colour, stored as its cleanup; `delete` removes the region and its elements. All refresh the page QA summary and advance its revision.",
+        "description": "Quick resolution for a region that needs a look. `reject` keeps the original (marks it rejected, hides its translations); `accept` keeps the translation (clears the flag, shows it); `keep_layout` keeps the region as it is drawn (marks it `layout_accepted`, so the Reader stops raising its layout findings; 409 while QA or cleanup still asks for a person; the revision is left alone); `mask` covers the region with a plain plate of its background colour, stored as its cleanup; `delete` removes the region and its elements. All refresh the page QA summary; all but `keep_layout` advance its revision.",
         "operationId": "reviewOcrRegion",
         "parameters": [
           {
@@ -4201,6 +4201,7 @@
                     "enum": [
                       "reject",
                       "accept",
+                      "keep_layout",
                       "mask",
                       "delete"
                     ],
@@ -4245,6 +4246,9 @@
           },
           "404": {
             "description": "Region not found"
+          },
+          "409": {
+            "description": "`keep_layout` on a region QA or cleanup still asks about"
           },
           "422": {
             "description": "The plain mask could not be built (no page size, or the box lies off the page)"
