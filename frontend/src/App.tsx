@@ -17,6 +17,7 @@ import { theme } from "./theme";
 
 // Types
 import type { User, Series, Chapter, Page } from "./types";
+import { withFreshCover } from "./utils/coverRefresh";
 
 // Utils & overrides
 import {
@@ -365,11 +366,34 @@ function AppContent() {
   const refreshSeries = seriesPagination.refresh;
   const refreshChapters = chaptersPagination.refresh;
   const refreshPages = pagesPagination.refresh;
+  // The headers read their own detail records, not the lists, so their translated covers are
+  // refreshed here too (only that field; see `withFreshCover`).
+  const selectedSeriesId = selectedSeries?.id;
+  const refreshHeaderCovers = useCallback(() => {
+    if (!user) return;
+    const headers = { Authorization: `Bearer ${user.token}` };
+    const fetchRecord = (url: string) =>
+      safeFetch(url, { headers })
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null);
+    if (chapterId) {
+      void fetchRecord(`/api/series/chapters/${chapterId}`).then((fresh) =>
+        setSelectedChapter((prev) => withFreshCover(prev, fresh)),
+      );
+    }
+    const headerSeriesId = seriesId ?? selectedSeriesId;
+    if (headerSeriesId) {
+      void fetchRecord(`/api/series/${headerSeriesId}`).then((fresh) =>
+        setSelectedSeries((prev) => withFreshCover(prev, fresh)),
+      );
+    }
+  }, [user, chapterId, seriesId, selectedSeriesId]);
   const handlePipelineActivity = useCallback(() => {
     void refreshSeries();
     void refreshChapters();
     void refreshPages();
-  }, [refreshSeries, refreshChapters, refreshPages]);
+    refreshHeaderCovers();
+  }, [refreshSeries, refreshChapters, refreshPages, refreshHeaderCovers]);
 
   // The reader thinks in ascending page positions — "page 42" is the 42nd page of the
   // chapter regardless of how the gallery is sorted — but the batch that holds it depends on
