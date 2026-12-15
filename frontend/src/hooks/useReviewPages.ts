@@ -11,6 +11,16 @@ import type { SSEEvent } from "../components/useNotifications";
  * so a page whose job finished long ago still shows, a restart keeps it, and settling the page in
  * the Reader drops it. Locations and counts only.
  */
+/** What an open region needs, in the Reader's words (`regionIssues.ts`). */
+export type ReviewRegionKind =
+  "qa" | "cleanup" | "declined" | "blocked" | "unreadable" | "failed";
+
+export interface ReviewRegion {
+  id: string;
+  bubbleReadingOrder?: number | null;
+  kind: ReviewRegionKind;
+}
+
 export interface ReviewPage {
   pageId: string;
   pageNumber: number;
@@ -20,6 +30,8 @@ export interface ReviewPage {
   seriesId: string;
   seriesTitle?: string | null;
   openRegions: number;
+  /** Which regions are open. Missing from a backend older than the drawer's quick actions. */
+  regions?: ReviewRegion[];
 }
 
 /**
@@ -43,6 +55,8 @@ export interface ReviewPagesState {
   pages: ReviewPage[];
   /** The last load failed: `pages` is the last list that loaded, not "nothing to review". */
   failed: boolean;
+  /** A load has succeeded since sign-in: an empty `pages` means nothing to review. */
+  loaded: boolean;
   /** Load the list now (the Retry button). */
   refresh: () => void;
 }
@@ -60,16 +74,20 @@ export function useReviewPages(
   subscribe: ((cb: (event: SSEEvent) => void) => () => void) | undefined,
   open: boolean,
 ): ReviewPagesState {
-  const [state, setState] = useState<{ pages: ReviewPage[]; failed: boolean }>({
+  const [state, setState] = useState<{
+    pages: ReviewPage[];
+    failed: boolean;
+    loaded: boolean;
+  }>({
     pages: [],
     failed: false,
+    loaded: false,
   });
 
   const load = useCallback(async () => {
     if (!token) return;
     // A request that fails says nothing about review work: keep the last pages and say so.
-    const unavailable = () =>
-      setState((prev) => ({ pages: prev.pages, failed: true }));
+    const unavailable = () => setState((prev) => ({ ...prev, failed: true }));
     try {
       const res = await safeFetch("/api/jobs/review-pages", {
         headers: { Authorization: `Bearer ${token}` },
@@ -77,7 +95,11 @@ export function useReviewPages(
       if (!res.ok) return unavailable();
       const data = await res.json();
       if (Array.isArray(data?.reviewPages))
-        setState({ pages: data.reviewPages as ReviewPage[], failed: false });
+        setState({
+          pages: data.reviewPages as ReviewPage[],
+          failed: false,
+          loaded: true,
+        });
       else unavailable();
     } catch (err) {
       console.error("Failed to fetch the review pages", err);
@@ -103,7 +125,10 @@ export function useReviewPages(
   // Signed out: forget the last user's list.
   useEffect(() => {
     if (token) return;
-    const timeout = setTimeout(() => setState({ pages: [], failed: false }), 0);
+    const timeout = setTimeout(
+      () => setState({ pages: [], failed: false, loaded: false }),
+      0,
+    );
     return () => clearTimeout(timeout);
   }, [token]);
 
@@ -149,5 +174,10 @@ export function useReviewPages(
   }, [token, subscribe, scheduleRefresh]);
 
   const refresh = useCallback(() => void load(), [load]);
-  return { pages: state.pages, failed: state.failed, refresh };
+  return {
+    pages: state.pages,
+    failed: state.failed,
+    loaded: state.loaded,
+    refresh,
+  };
 }

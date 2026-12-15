@@ -444,7 +444,13 @@ describe("NotificationCenter: activity links and Needs review (#421)", () => {
   const reviewResponse = (pages: unknown) =>
     Promise.resolve({ ok: true, json: async () => ({ reviewPages: pages }) });
 
-  const Wrapper = ({ onOpenPage }: { onOpenPage?: (p: string) => void }) => {
+  const Wrapper = ({
+    onOpenPage,
+    canRedo = false,
+  }: {
+    onOpenPage?: (p: string) => void;
+    canRedo?: boolean;
+  }) => {
     const [open, setOpen] = React.useState(false);
     return (
       <NotificationCenter
@@ -453,6 +459,7 @@ describe("NotificationCenter: activity links and Needs review (#421)", () => {
         onRequestOpen={() => setOpen(true)}
         onClose={() => setOpen(false)}
         onOpenPage={onOpenPage}
+        canRedo={canRedo}
       />
     );
   };
@@ -463,6 +470,7 @@ describe("NotificationCenter: activity links and Needs review (#421)", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
     emit = null;
     (useColorMode as import("vitest").Mock).mockReturnValue({ mode: "dark" });
     withNotifications();
@@ -533,14 +541,174 @@ describe("NotificationCenter: activity links and Needs review (#421)", () => {
     expect(
       screen.getByRole("tab", { name: "Needs review 2" }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Page 5 · 3 regions to review/)).toBeVisible();
-    expect(screen.getByText(/Page 9 · 1 region to review/)).toBeVisible();
-    // A review row is not a dismissable notification: only its Reader link.
-    const section = screen.getByRole("region", { name: "Needs review" });
-    expect(section.querySelectorAll("button")).toHaveLength(2);
-    expect(screen.queryByLabelText("Clear All")).toBeNull();
+    expect(screen.getByText("Page 5 needs review")).toBeVisible();
+    expect(screen.getByText("3 regions to review")).toBeVisible();
+    expect(screen.getByText("Page 9 needs review")).toBeVisible();
+    expect(screen.getByText("1 region to review")).toBeVisible();
+    expect(screen.getByText("A Series › Ch.2 › Page 5")).toBeVisible();
+    // A viewer gets no redo buttons.
+    expect(screen.queryByText("Redo TL")).toBeNull();
     fireEvent.click(screen.getAllByText("Open in Reader")[0]);
     expect(onOpenPage).toHaveBeenCalledWith("/chapters/ch-1/reader/5");
+    // Opening a page reads its row: it leaves the bell's count.
+    expect(screen.getByRole("tab", { name: "Needs review 1" })).toBeVisible();
+  });
+
+  it("marks review rows read, off the bell, until a page gets a region it did not have", async () => {
+    let pages = [
+      reviewPage({
+        regions: [
+          { id: "r1", bubbleReadingOrder: 1, kind: "qa" },
+          { id: "r2", bubbleReadingOrder: 2, kind: "declined" },
+        ],
+        openRegions: 2,
+      }),
+    ];
+    (safeFetch as import("vitest").Mock).mockImplementation(() =>
+      reviewResponse(pages),
+    );
+    render(<Wrapper />);
+    await openReviewTab();
+    expect(
+      await screen.findByText(
+        "2 regions to review: 1 QA flagged, 1 declined by the model",
+      ),
+    ).toBeVisible();
+    fireEvent.click(screen.getByText("Page 5 needs review"));
+    expect(screen.getByRole("tab", { name: "Needs review 0" })).toBeVisible();
+    expect(
+      screen.getByTitle("Notifications").querySelector(".MuiBadge-invisible"),
+    ).not.toBeNull();
+
+    // One region settled: still read.
+    pages = [
+      reviewPage({
+        regions: [{ id: "r2", bubbleReadingOrder: 2, kind: "declined" }],
+        openRegions: 1,
+      }),
+    ];
+    act(() => announceReviewChange());
+    expect(
+      await screen.findByText(
+        "1 region to review: 1 declined by the model",
+        {},
+        { timeout: 4000 },
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Needs review 0" })).toBeVisible();
+
+    // New review work on the page: unread again.
+    pages = [
+      reviewPage({
+        regions: [
+          { id: "r2", bubbleReadingOrder: 2, kind: "declined" },
+          { id: "r3", bubbleReadingOrder: 3, kind: "failed" },
+        ],
+        openRegions: 2,
+      }),
+    ];
+    act(() => announceReviewChange());
+    await waitFor(
+      () =>
+        expect(
+          screen.getByRole("tab", { name: "Needs review 1" }),
+        ).toBeVisible(),
+      { timeout: 4000 },
+    );
+  });
+
+  it("clears review rows from the list only, warns before clearing all, and shows them again", async () => {
+    (safeFetch as import("vitest").Mock).mockImplementation(() =>
+      reviewResponse([
+        reviewPage({ regions: [{ id: "r1", kind: "qa" }], openRegions: 1 }),
+        reviewPage({
+          pageId: "page-2",
+          pageNumber: 9,
+          regions: [{ id: "r9", kind: "failed" }],
+          openRegions: 1,
+        }),
+      ]),
+    );
+    render(<Wrapper />);
+    await openReviewTab();
+    await screen.findByText("Page 9 needs review");
+
+    fireEvent.click(
+      screen.getByLabelText("Clear page 9 of A Series · Ch. 2 from this list"),
+    );
+    expect(screen.queryByText("Page 9 needs review")).toBeNull();
+    expect(screen.getByText(/1 cleared page still needs review/)).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Needs review 1" })).toBeVisible();
+
+    fireEvent.click(screen.getByLabelText("Clear All"));
+    expect(screen.getByText("Clear Needs Review")).toBeVisible();
+    expect(screen.getByText(/Their regions stay unresolved/)).toBeVisible();
+    fireEvent.click(screen.getByText("Confirm"));
+    await waitFor(() =>
+      expect(screen.queryByText("Page 5 needs review")).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "Needs review 0" })).toBeVisible(),
+    );
+    expect(screen.getByText(/2 cleared pages still need review/)).toBeVisible();
+    // Nothing was sent to the server: the regions are still open.
+    expect(
+      (safeFetch as import("vitest").Mock).mock.calls.every(
+        ([url]) => url === "/api/jobs/review-pages",
+      ),
+    ).toBe(true);
+
+    fireEvent.click(screen.getByText("Show again"));
+    expect(screen.getByText("Page 5 needs review")).toBeVisible();
+    expect(screen.getByText("Page 9 needs review")).toBeVisible();
+  });
+
+  it("queues the Reader's redo for each open region a redo can help", async () => {
+    (safeFetch as import("vitest").Mock).mockImplementation((url: string) =>
+      url === "/api/jobs/review-pages"
+        ? reviewResponse([
+            reviewPage({
+              regions: [
+                { id: "r1", kind: "qa" },
+                { id: "r2", kind: "cleanup" },
+                { id: "r3", kind: "declined" },
+              ],
+            }),
+          ])
+        : Promise.resolve({ ok: true, json: async () => ({ jobId: "j" }) }),
+    );
+    render(<Wrapper canRedo />);
+    await openReviewTab();
+    fireEvent.click(
+      await screen.findByLabelText("Redo TL for page 5 of A Series · Ch. 2"),
+    );
+    await waitFor(() =>
+      expect(mockShowToast).toHaveBeenCalledWith(
+        "Redoing translation for 2 regions on page 5.",
+        "success",
+      ),
+    );
+    const redos = (safeFetch as import("vitest").Mock).mock.calls.filter(
+      ([url]) => url !== "/api/jobs/review-pages",
+    );
+    expect(redos.map(([url]) => url)).toEqual([
+      "/api/ocr-regions/r1/redo?type=translation",
+      "/api/ocr-regions/r3/redo?type=translation",
+    ]);
+    expect(redos[0][1]).toEqual({
+      method: "POST",
+      headers: { Authorization: "Bearer t" },
+    });
+
+    fireEvent.click(
+      screen.getByLabelText("Redo OCR for page 5 of A Series · Ch. 2"),
+    );
+    await waitFor(() =>
+      expect(mockShowToast).toHaveBeenCalledWith(
+        "Redoing OCR for 2 regions on page 5.",
+        "success",
+      ),
+    );
   });
 
   it("says when nothing needs review", async () => {
