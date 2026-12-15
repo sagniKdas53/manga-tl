@@ -733,6 +733,89 @@ async fn qa_retry_within_budget_retranslates() {
     cleanup_series(&pool, series_id).await;
 }
 
+/// A fit-only failure (the worker's `escalation.fitOnly`) is left for a person: re-translating the
+/// page lands new text in the same box. A failure with any other cause on the same page still
+/// retries (2026-12-15).
+#[tokio::test]
+async fn a_fit_only_failure_is_left_for_review_without_retranslating() {
+    let Some((pool, redis, state)) = app().await else {
+        return;
+    };
+    for (with_other_failure, expected) in [(false, "COMPLETED_WITH_FAILURES"), (true, "RETRIED")] {
+        let (series_id, _chapter_id, page_id, image_id) =
+            seed_pipeline(&pool, Some("ja"), Some("en")).await;
+        let (qa_job, qa_identity) = seed_stage_job(&pool, "qa", image_id, Some(page_id)).await;
+        let fit = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let judged: Vec<Uuid> = if with_other_failure {
+            vec![fit, other]
+        } else {
+            vec![fit]
+        };
+        let accounting = bind_qa(&pool, &qa_job, image_id, page_id, &judged).await;
+        let mut verdicts = vec![serde_json::json!({
+            "regionId": fit.to_string(),
+            "qaStatus": "failed",
+            "qaScore": 0.4,
+            "qaFeedback": "Too big for the balloon.",
+            "escalation": {"fitOnly": true, "needsReOcr": false, "ocrBad": false, "orderBad": false},
+        })];
+        if with_other_failure {
+            verdicts.push(serde_json::json!({
+                "regionId": other.to_string(),
+                "qaStatus": "failed",
+                "qaScore": 0.2,
+                "escalation": {"fitOnly": false},
+            }));
+        }
+        let result = manga_backend::jobs::coordinator::CALLBACK_IDENTITY
+            .scope(
+                qa_identity,
+                manga_backend::jobs::coordinator::handle_qa_callback(
+                    &state,
+                    Some(&qa_job),
+                    image_id,
+                    Some(page_id),
+                    &verdicts,
+                    None,
+                    &accounting,
+                ),
+            )
+            .await
+            .expect("qa callback handled");
+        assert_eq!(result, expected, "other failure: {with_other_failure}");
+
+        let translations: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM jobs WHERE image_id=$1 AND type='translation'",
+        )
+        .bind(image_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(0);
+        assert_eq!(
+            translations,
+            i64::from(with_other_failure),
+            "only a failure a re-translation can fix retries"
+        );
+        // Take the retry's payload back off the shared queue: its row is deleted below, and a
+        // later suite popping it would find no job behind it.
+        let mut put_back = Vec::new();
+        while let Some(raw) = redis.pop_from_queue("queue:translation").await.unwrap() {
+            if !raw.contains(&page_id.to_string()) {
+                put_back.push(raw);
+            }
+        }
+        for raw in put_back {
+            redis
+                .push_to_queue("queue:translation", &raw)
+                .await
+                .unwrap();
+        }
+        let _ = redis.delete(&format!("page:qa:retries:{page_id}")).await;
+        cleanup_series(&pool, series_id).await;
+    }
+}
+
 #[tokio::test]
 async fn hybrid_prepare_visibility_sweep() {
     let Some((pool, _redis, state)) = app().await else {
