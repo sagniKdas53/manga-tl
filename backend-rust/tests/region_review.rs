@@ -758,6 +758,81 @@ async fn a_review_decision_renders_without_queueing_qa() {
     cleanup_series(&pool, series_id).await;
 }
 
+/// "Keep as is": a layout finding the Reader raises (text too small, past its box, into another
+/// box) is dismissed for good, without touching what is drawn, and never over a QA flag.
+#[tokio::test]
+async fn keeping_the_layout_marks_the_region_and_leaves_the_render() {
+    let _serial = SERIAL.lock().await;
+    let Some((app, pool, _state)) = app().await else {
+        return;
+    };
+    let (series_id, page_id, _, ocr, tl) = seed_page(&pool).await;
+    let kept = seed_region(
+        &pool,
+        page_id,
+        (ocr, tl),
+        1,
+        (10, 10, 8, 60),
+        "あいうえお",
+        "Text",
+        Some("passed"),
+    )
+    .await;
+    let flagged = seed_region(
+        &pool,
+        page_id,
+        (ocr, tl),
+        2,
+        (30, 10, 40, 20),
+        "かきくけこ",
+        "Text",
+        Some("manual_review"),
+    )
+    .await;
+    let token = translator(&pool).await;
+    let before = revision(&pool, page_id).await;
+
+    let (status, body) = post(
+        &app,
+        &format!("/tlhub/api/ocr-regions/{kept}/review"),
+        &token,
+        serde_json::json!({"action": "keep_layout"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let qa_status: Option<String> =
+        sqlx::query_scalar("SELECT qa_status FROM ocr_regions WHERE id = $1")
+            .bind(kept)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(qa_status.as_deref(), Some("layout_accepted"));
+    assert_eq!(
+        revision(&pool, page_id).await,
+        before,
+        "nothing drawn changed, so the render stays current"
+    );
+
+    // A region QA still asks about is not dismissed this way.
+    let (status, _) = post(
+        &app,
+        &format!("/tlhub/api/ocr-regions/{flagged}/review"),
+        &token,
+        serde_json::json!({"action": "keep_layout"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let qa_status: Option<String> =
+        sqlx::query_scalar("SELECT qa_status FROM ocr_regions WHERE id = $1")
+            .bind(flagged)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(qa_status.as_deref(), Some("manual_review"));
+
+    cleanup_series(&pool, series_id).await;
+}
+
 /// Refusal plan section 7, cross-tab review refresh: a review edit committed by one tab tells every
 /// open tab, so the Queue's "Needs review" rows refetch without a reopen. The event carries the
 /// page ID and nothing else.

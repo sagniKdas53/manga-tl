@@ -108,11 +108,18 @@ export const NavBar: React.FC<NavBarProps> = ({
                   forceOpen={activeDrawer === "queue"}
                   onRequestOpen={() => setActiveDrawer("queue")}
                   onClose={() => setActiveDrawer("none")}
+                  onOpenPage={(path) => {
+                    setActiveDrawer("none");
+                    navigate(path);
+                  }}
                 />
               </Suspense>
               <Suspense fallback={null}>
                 <NotificationCenter
                   token={user?.token || null}
+                  canRedo={
+                    user?.role === "admin" || user?.role === "translator"
+                  }
                   forceOpen={activeDrawer === "notifications"}
                   onRequestOpen={() => setActiveDrawer("notifications")}
                   onClose={() => setActiveDrawer("none")}

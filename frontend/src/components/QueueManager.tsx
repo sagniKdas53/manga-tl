@@ -8,6 +8,7 @@ import Menu from "@mui/material/Menu";
 import MenuItem from "@mui/material/MenuItem";
 import Popover from "@mui/material/Popover";
 import Tooltip from "@mui/material/Tooltip";
+import Link from "@mui/material/Link";
 import Typography from "@mui/material/Typography";
 import ChecklistIcon from "@mui/icons-material/Checklist";
 import ClearIcon from "@mui/icons-material/Clear";
@@ -25,6 +26,7 @@ import { useToast } from "./ToastContext";
 import ConfirmModal from "./ConfirmModal";
 import { useDependencyLogger } from "../hooks/useDependencyLogger";
 import { formatErrorMessage } from "../utils/jobErrorMessage";
+import { readerPagePath } from "../utils/readerPath";
 import { PipelineStrip } from "./QueueParts";
 import {
   formatElapsed,
@@ -59,6 +61,7 @@ interface Job {
 /** Cached result of JSON.parse(job.payload) — keyed by job id */
 interface ParsedPayload {
   seriesTitle?: string;
+  chapterId?: string;
   chapterTitle?: string;
   chapterNumber?: number;
   pageNumber?: number;
@@ -75,10 +78,21 @@ interface ParsedPayload {
 }
 
 /**
- * Width of a row's right column: three 28 px button slots (retry, pause/resume, remove).
- * Fixed, so every row's strip has the same width; elapsed time sits on the title line.
+ * Width of a row's right column: two 28 px button slots, the row's own action (retry on a failed
+ * page, pause or resume on any other) and remove. Fixed, so every row's strip has the same width;
+ * elapsed time sits on the title line.
  */
-const ROW_TOOLS_WIDTH = 84;
+const ROW_TOOLS_WIDTH = 60;
+
+/** The row buttons: one size and colour at rest, each coloured by what it does on hover. */
+const rowToolSx = (hover: "primary.main" | "error.main") => ({
+  width: 28,
+  height: 28,
+  color: "text.secondary",
+  "& .MuiSvgIcon-root": { fontSize: 18 },
+  "&:hover": { color: hover, bgcolor: "action.hover" },
+  "&.Mui-disabled": { color: "text.disabled", opacity: 0.6 },
+});
 
 /** From this many jobs on, the running segment stops pulsing (one CSS animation per row). */
 const STRIP_ANIMATION_LIMIT = 100;
@@ -221,6 +235,8 @@ interface QueueManagerProps {
   forceOpen: boolean;
   onRequestOpen: () => void;
   onClose: () => void;
+  /** Opens a page in the Reader; a row's page label links there when the job names its page. */
+  onOpenPage?: (path: string) => void;
 }
 
 /**
@@ -273,6 +289,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
   forceOpen,
   onRequestOpen,
   onClose,
+  onOpenPage,
 }) => {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [isPaused, setIsPaused] = useState(false);
@@ -1162,6 +1179,17 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                         {visibleJobs.map((job) => {
                           const parsed = getParsed(job);
                           const { pageLabel } = renderJobLocation(parsed);
+                          // Page jobs carry their chapter and page (coordinator payload), so the
+                          // label can open the page: the way into a failed one to see what broke.
+                          const pagePath =
+                            onOpenPage &&
+                            parsed?.chapterId &&
+                            parsed.pageNumber !== undefined
+                              ? readerPagePath(
+                                  parsed.chapterId,
+                                  parsed.pageNumber,
+                                )
+                              : null;
                           const providerModel = renderProviderModel(
                             job,
                             parsed,
@@ -1214,15 +1242,36 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                                   minWidth: 0,
                                 }}
                               >
-                                <Typography
-                                  sx={{
-                                    fontSize: "0.875rem",
-                                    fontWeight: 600,
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  {pageLabel ?? formatJobType(job.type)}
-                                </Typography>
+                                {pagePath ? (
+                                  <Tooltip title="Open in Reader">
+                                    <Link
+                                      component="button"
+                                      type="button"
+                                      underline="hover"
+                                      color="inherit"
+                                      aria-label={`Open ${pageLabel} in Reader`}
+                                      onClick={() => onOpenPage?.(pagePath)}
+                                      sx={{
+                                        fontSize: "0.875rem",
+                                        fontWeight: 600,
+                                        flexShrink: 0,
+                                        "&:hover": { color: "primary.main" },
+                                      }}
+                                    >
+                                      {pageLabel}
+                                    </Link>
+                                  </Tooltip>
+                                ) : (
+                                  <Typography
+                                    sx={{
+                                      fontSize: "0.875rem",
+                                      fontWeight: 600,
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {pageLabel ?? formatJobType(job.type)}
+                                  </Typography>
+                                )}
                                 <Typography
                                   variant="body2"
                                   sx={{
@@ -1259,15 +1308,17 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                                 )}
                               </Box>
 
-                              {/* Three fixed slots, always in place: Retry, Pause/Resume,
-                                  Remove. A slot that does not apply stays empty but keeps its
-                                  space, so the buttons never move between rows. */}
+                              {/* Two fixed slots, always in place: the row's action (Retry on a
+                                  failed page, Pause/Resume on any other) and Remove. A slot that
+                                  does not apply stays empty but keeps its space, so the buttons
+                                  never move between rows. */}
                               <Box
                                 sx={{
                                   gridColumn: 2,
                                   gridRow: "1 / span 3",
                                   display: "grid",
-                                  gridTemplateColumns: "repeat(3, 28px)",
+                                  gridTemplateColumns: "repeat(2, 28px)",
+                                  gap: "4px",
                                   justifyContent: "end",
                                   alignItems: "center",
                                 }}
@@ -1282,13 +1333,12 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                                         size="small"
                                         aria-label="Retry"
                                         onClick={() => handleRetryJob(job.id)}
+                                        sx={rowToolSx("primary.main")}
                                       >
                                         <RestartAltIcon fontSize="small" />
                                       </IconButton>
                                     </Tooltip>
                                   )}
-                                </Box>
-                                <Box>
                                   {/* Shown on every page still in the pipeline. A running page,
                                       or one between stages, shows it disabled: the backend can
                                       only pause a job that has not started (#225). */}
@@ -1316,6 +1366,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                                               handleToggleJobPause(job)
                                             }
                                             disabled={pauseDisabled}
+                                            sx={rowToolSx("primary.main")}
                                           >
                                             {job.status === "PAUSED" ? (
                                               <PlayArrowIcon fontSize="small" />
@@ -1337,7 +1388,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                                         size="small"
                                         aria-label="Delete"
                                         onClick={() => handleDeleteJob(job.id)}
-                                        sx={{ color: "text.secondary" }}
+                                        sx={rowToolSx("error.main")}
                                       >
                                         <ClearIcon fontSize="small" />
                                       </IconButton>

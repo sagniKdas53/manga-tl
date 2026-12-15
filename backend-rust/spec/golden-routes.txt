@@ -62,6 +62,7 @@ POST    /api/pages/{pageId}/layer-history/undo  [pageId]
 PATCH   /api/pages/{pageId}/number  [pageId] body
 POST    /api/pages/{pageId}/render  [pageId] 
 GET     /api/pages/{pageId}/rendered  [pageId] 
+GET     /api/pages/{pageId}/rendered/thumbnail  [pageId] 
 GET     /api/pages/{pageId}/scene  [pageId] 
 PUT     /api/pages/{pageId}/scene  [pageId] body
 GET     /api/pages/{pageId}/scene-assets/{sha256}  [pageId,sha256] 

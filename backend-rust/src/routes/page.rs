@@ -74,7 +74,8 @@ pub struct PageDto {
     pub renderRevision: i32,
     /// Immutable revision URL when the current artifact is ready; otherwise null.
     pub renderedUrl: Option<String>,
-    /// No mutable image-level thumbnail is exposed as current.
+    /// Thumbnail of the same artifact as `renderedUrl` (same revision and digest), so a grid shows
+    /// the translated page; null when `renderedUrl` is.
     pub renderedThumbnailUrl: Option<String>,
 }
 
@@ -130,6 +131,88 @@ fn thumbnail_url(state: &AppState, image_id: Uuid) -> String {
         "{}/api/images/{image_id}/thumbnail",
         state.config.context_path
     )
+}
+
+/// The thumbnail of one page's render at one scene revision and digest (`get_page_rendered_thumbnail`).
+/// The URL names the artifact, so a newer render gets a new URL and an older one is never shown as
+/// current: the endpoint answers 409 once the named revision is superseded.
+pub fn rendered_thumbnail_url(
+    state: &AppState,
+    page_id: Uuid,
+    revision: i32,
+    scene_sha256: &str,
+) -> String {
+    format!(
+        "{}/api/pages/{page_id}/rendered/thumbnail?revision={revision}&sceneSha256={}",
+        state.config.context_path,
+        scene_sha256.trim()
+    )
+}
+
+/// Whose cover `rendered_cover_urls` resolves: a chapter's, or a series'.
+#[derive(Clone, Copy)]
+pub enum CoverOwner {
+    Chapter,
+    Series,
+}
+
+/// Rendered thumbnail URLs of covers (chapter and series cards and headers), keyed by owner ID.
+///
+/// `covers` pairs an owner with its `cover_image_id`. The cover page is looked up inside the owner
+/// (an image can be shared by pages of several chapters, each with its own scene), first by
+/// chapter number and page number, and only then checked for a ready render: an owner whose own
+/// cover page is not rendered is left out and keeps its original cover, rather than borrowing
+/// another chapter's render of the same image.
+pub async fn rendered_cover_urls(
+    state: &AppState,
+    owner: CoverOwner,
+    covers: &[(Uuid, Uuid)],
+) -> std::collections::HashMap<Uuid, String> {
+    if covers.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    let (owner_ids, image_ids): (Vec<Uuid>, Vec<Uuid>) = covers.iter().copied().unzip();
+    let owns = match owner {
+        CoverOwner::Chapter => "ch.id = c.owner_id",
+        CoverOwner::Series => "ch.series_id = c.owner_id",
+    };
+    // AssertSqlSafe audit (sqlx 0.9): `owns` is one of two `&'static str` literals above; the
+    // IDs are bound.
+    let sql = format!(
+        "SELECT owner_id, page_id, scene_revision, logical_scene_sha256 FROM ( \
+           SELECT DISTINCT ON (c.owner_id) c.owner_id, p.id AS page_id, p.scene_revision, \
+                  snapshot.logical_scene_sha256, render.job_id AS ready_job \
+           FROM unnest($1::uuid[], $2::uuid[]) AS c(owner_id, image_id) \
+           JOIN pages p ON p.image_id = c.image_id \
+           JOIN chapters ch ON ch.id = p.chapter_id AND {owns} \
+           LEFT JOIN page_scene_snapshots snapshot \
+             ON snapshot.page_id = p.id AND snapshot.revision = p.scene_revision \
+           LEFT JOIN page_render_jobs render \
+             ON render.job_id = p.current_render_job_id \
+            AND render.page_revision = p.scene_revision \
+            AND render.logical_scene_sha256 = snapshot.logical_scene_sha256 \
+            AND render.status = 'succeeded' \
+            AND render.rendered_png_storage_path IS NOT NULL \
+           ORDER BY c.owner_id, ch.chapter_number, p.page_number \
+         ) cover WHERE ready_job IS NOT NULL"
+    );
+    let rows: Vec<(Uuid, Uuid, i32, String)> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(&owner_ids)
+        .bind(&image_ids)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!("Could not look up rendered cover thumbnails: {err}");
+            Vec::new()
+        });
+    rows.into_iter()
+        .map(|(owner_id, page_id, revision, sha)| {
+            (
+                owner_id,
+                rendered_thumbnail_url(state, page_id, revision, &sha),
+            )
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -755,8 +838,14 @@ pub async fn list_pages(
                     .flatten(),
                 renderStatus: render_status.to_string(),
                 renderRevision: r.scene_revision,
+                renderedThumbnailUrl: (render_status == "ready")
+                    .then(|| {
+                        r.logical_scene_sha256.as_deref().map(|digest| {
+                            rendered_thumbnail_url(&state, r.id, r.scene_revision, digest)
+                        })
+                    })
+                    .flatten(),
                 renderedUrl: rendered_url,
-                renderedThumbnailUrl: None,
             }
         })
         .collect();
@@ -1414,6 +1503,81 @@ pub async fn get_image_rendered_thumbnail(
     response
 }
 
+/// GET /api/pages/{pageId}/rendered/thumbnail — thumbnail of the page's current render.
+///
+/// The page grid and the chapter and series covers show it (`PageDto.renderedThumbnailUrl`,
+/// `renderedCoverUrl`). Like `get_page_rendered`, a URL naming a revision or scene that is no
+/// longer current is answered 409 rather than with another revision's pixels; the client then
+/// shows the original's thumbnail until its next refresh. Such a URL always names the same
+/// artifact, so it may be cached; one without both is resolved afresh every time.
+pub async fn get_page_rendered_thumbnail(
+    State(state): State<AppState>,
+    Path(page_id): Path<Uuid>,
+    Query(asked): Query<RenderedQuery>,
+) -> Response {
+    if find_page(&state.pool, page_id).await.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let artifact = match current_render_artifact(&state.pool, page_id).await {
+        Ok(CurrentRenderArtifact::Ready(artifact)) => artifact,
+        Ok(CurrentRenderArtifact::Pending { revision }) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "status": "pending", "revision": revision })),
+            )
+                .into_response();
+        }
+        Ok(CurrentRenderArtifact::Failed { revision }) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "status": "failed", "revision": revision })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            tracing::error!("Could not resolve current render for page {page_id}: {err}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    if asked
+        .revision
+        .is_some_and(|revision| revision != artifact.page_revision)
+        || asked
+            .scene_sha256
+            .as_deref()
+            .is_some_and(|sha| sha != artifact.logical_scene_sha256.trim())
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "status": "superseded", "revision": artifact.page_revision })),
+        )
+            .into_response();
+    }
+    let (Some(png_path), Some(png_sha)) = (
+        artifact.rendered_png_storage_path.as_deref(),
+        artifact.rendered_png_sha256.as_deref(),
+    ) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let path = rendered_thumbnail_path(png_sha);
+    if !state.storage.exists(&path).await
+        && !generate_rendered_thumbnail(&state.storage, png_path, png_sha).await
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut response = stream_cached_image(&state.storage, &path, "rthumb").await;
+    let pinned = asked.revision.is_some() && asked.scene_sha256.is_some();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static(if pinned {
+            "private, max-age=31536000, immutable"
+        } else {
+            "private, no-store"
+        }),
+    );
+    response
+}
+
 // ---------------------------------------------------------------------------
 // Mutations
 // ---------------------------------------------------------------------------
@@ -1808,13 +1972,20 @@ pub async fn update_ocr_region(
     Json(updated).into_response()
 }
 
-/// POST /api/ocr-regions/{id}/review — `{"action": "reject" | "accept" | "mask" | "delete"}`,
-/// ADMIN/TRANSLATOR.
+/// POST /api/ocr-regions/{id}/review — `{"action": "reject" | "accept" | "keep_layout" | "mask" |
+/// "delete"}`, ADMIN/TRANSLATOR.
 ///
 /// The Reader's quick resolutions for a region that needs a look:
 /// - `reject` keeps the original: the region is marked `rejected` and its translations hidden, so
 ///   it drops out of the page and of later QA.
 /// - `accept` keeps the translation: the flag is cleared and the translation shown.
+/// - `keep_layout` keeps the region as it is drawn: the Reader stops raising its layout findings
+///   (text too small, past its box, into another box), which it judges on the page and the server
+///   never stores. Marked `layout_accepted`, which nothing else reads as work. Refused (409) while
+///   QA or cleanup still asks for a person, so it never dismisses one of those. A translation redo
+///   that produces text clears it (`internal::region_callback`), a QA run writes a fresh verdict
+///   over it, and typing a translation in review accepts it as `passed`, so new text is judged
+///   again.
 /// - `mask` covers the region with a plain plate of its background colour — the fallback when
 ///   inpainting left lettering behind. The plate becomes the region's cleanup (so the render and
 ///   export use it) and the translation elements get the same polygon (so the Reader draws it).
@@ -1836,10 +2007,13 @@ pub async fn review_ocr_region(
         return error::unreadable_body(instance);
     };
     let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
-    if !matches!(action, "reject" | "accept" | "mask" | "delete") {
+    if !matches!(
+        action,
+        "reject" | "accept" | "keep_layout" | "mask" | "delete"
+    ) {
         return (
             StatusCode::BAD_REQUEST,
-            "action must be \"reject\", \"accept\", \"mask\" or \"delete\"",
+            "action must be \"reject\", \"accept\", \"keep_layout\", \"mask\" or \"delete\"",
         )
             .into_response();
     }
@@ -1854,6 +2028,19 @@ pub async fn review_ocr_region(
 
     // The plate is uploaded before the transaction: storage cannot roll back, and a content-addressed
     // object nothing points at is harmless.
+    if action == "keep_layout"
+        && matches!(
+            region.qa_status.as_deref(),
+            Some("failed" | "manual_review" | "cleanup_review")
+        )
+    {
+        return (
+            StatusCode::CONFLICT,
+            "QA or cleanup still asks for a person on this region: resolve that first",
+        )
+            .into_response();
+    }
+
     let plate = if action == "mask" {
         match plain_mask_for(&state, &region).await {
             Ok(plate) => Some(plate),
@@ -1893,6 +2080,19 @@ pub async fn review_ocr_region(
                 .await
                 .map_err(|e| e.to_string())?;
                 show_translations(&mut tx, id).await?;
+            }
+            "keep_layout" => {
+                // Guarded again here, so a QA verdict landing since the check above is kept.
+                sqlx::query(
+                    "UPDATE ocr_regions SET qa_status = 'layout_accepted', \
+                       qa_feedback = 'Kept as it is in review.' \
+                     WHERE id = $1 AND COALESCE(qa_status, '') NOT IN \
+                       ('failed', 'manual_review', 'cleanup_review', 'rejected', 'reject_sfx')",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
             }
             "mask" => {
                 let (plate, polygon, colour) = plate.as_ref().expect("built above for mask");
@@ -1955,9 +2155,12 @@ pub async fn review_ocr_region(
             }
         }
         crate::jobs::coordinator::refresh_review_summary(&mut tx, region.page_id).await?;
-        crate::page_freshness::advance_page_revision(&mut tx, region.page_id)
-            .await
-            .map_err(|e| e.to_string())?;
+        // Keeping the layout changes nothing that is drawn, so the render and export stay current.
+        if action != "keep_layout" {
+            crate::page_freshness::advance_page_revision(&mut tx, region.page_id)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         tx.commit().await.map_err(|e| e.to_string())
     }
     .await;
@@ -2506,6 +2709,10 @@ pub fn router() -> Router<AppState> {
             axum::routing::patch(update_page_number),
         )
         .route("/pages/{pageId}/rendered", get(get_page_rendered))
+        .route(
+            "/pages/{pageId}/rendered/thumbnail",
+            get(get_page_rendered_thumbnail),
+        )
         .route("/pages/{pageId}/render", post(render_page_now))
         .route(
             "/pages/{pageId}/scene-assets/{sha256}",

@@ -12,6 +12,8 @@ export interface Series {
   originalLanguage: string;
   readingDirection: string;
   coverImageUrl?: string | null;
+  /** Thumbnail of the cover page's current render (the translated cover); null keeps `coverImageUrl`. */
+  renderedCoverUrl?: string | null;
   sourceLanguage?: string;
   targetLanguage?: string;
   ocrProvider?: string;
@@ -64,6 +66,8 @@ export interface Chapter {
   chapterNumber: number;
   title: string;
   coverImageUrl?: string | null;
+  /** Thumbnail of the cover page's current render (the translated cover); null keeps `coverImageUrl`. */
+  renderedCoverUrl?: string | null;
   ocrProvider?: string;
   ocrModel?: string;
   tlProvider?: string;
@@ -114,7 +118,7 @@ export interface Page {
    * field a pipeline run changes.
    */
   lastRenderedAt?: string | null;
-  /** Thumbnail of the *rendered* page, cache-keyed by `lastRenderedAt`; null until one exists. */
+  /** Thumbnail of the page's current render, pinned to its revision; null until one exists. */
   renderedThumbnailUrl?: string | null;
 }
 
@@ -165,6 +169,7 @@ export interface OcrRegion {
     | "manual_review"
     | "cleanup_review"
     | "rejected"
+    | "layout_accepted"
     | null;
   translationFailed?: boolean | null;
   /**

@@ -1,6 +1,7 @@
 import { isLayerShown } from "./layerTree";
 import type { Layer, LayerElement, OcrRegion } from "../types";
 import type { TextCollision } from "./textCollisions";
+import type { TooSmall } from "./textLegibility";
 
 /** A quick resolution the issues view offers. */
 export type IssueAction =
@@ -13,7 +14,9 @@ export type IssueAction =
   | "redo-ocr"
   | "edit"
   | "edit-source"
-  | "fit";
+  | "fit"
+  | "merge"
+  | "keep";
 
 export type IssueKind =
   | "cleanup"
@@ -24,6 +27,7 @@ export type IssueKind =
   | "failed"
   | "untranslated"
   | "overflow"
+  | "too-small"
   | "overlap";
 
 export interface RegionIssue {
@@ -45,6 +49,8 @@ export interface RegionIssue {
    */
   statedReason?: string;
   actions: IssueAction[];
+  /** For "merge": the region in the same balloon to merge this one with. */
+  mergeWith?: OcrRegion;
 }
 
 export const ISSUE_ACTION_LABELS: Record<IssueAction, string> = {
@@ -58,7 +64,19 @@ export const ISSUE_ACTION_LABELS: Record<IssueAction, string> = {
   edit: "Type translation",
   "edit-source": "Type source text",
   fit: "Shrink to fit",
+  merge: "Merge with its balloon",
+  keep: "Keep as is",
 };
+
+/** An action's button label; "merge" names the region it merges with, by its Reader number. */
+export function issueActionLabel(
+  issue: RegionIssue,
+  action: IssueAction,
+): string {
+  if (action === "merge" && issue.mergeWith?.bubbleReadingOrder != null)
+    return `Merge with #${issue.mergeWith.bubbleReadingOrder}`;
+  return ISSUE_ACTION_LABELS[action];
+}
 
 // QA says this when a bubble was split into pieces: "Fragment 「ほまみむ」 … this bubble is a
 // single sentence". Merging the pieces is the fix, so the issue says so.
@@ -120,6 +138,7 @@ export function regionIssue(
   element: LayerElement | undefined,
   overflowing: boolean,
   collision?: TextCollision,
+  tooSmall?: TooSmall,
 ): RegionIssue | null {
   const base = { region, element, details: null, hint: null };
   switch (region.qaStatus) {
@@ -258,6 +277,10 @@ export function regionIssue(
       actions: NO_TEXT_ACTIONS,
     };
   }
+  // The layout findings below are judged on the page, never stored. "Keep as is" settles them
+  // (`layout_accepted`) until the text changes: a translation redo that produces text clears it,
+  // as do a QA run and a translation typed in review.
+  if (region.qaStatus === "layout_accepted") return null;
   if (overflowing) {
     return {
       ...base,
@@ -266,7 +289,24 @@ export function regionIssue(
       explanation: element?.autoSize
         ? "The translation is taller than its box even at the smallest size (the red dotted outline). Make the box bigger or the text shorter."
         : "The translation is taller than its box (the red dotted outline). Shrink it to fit, or make the box bigger or the text shorter.",
-      actions: element?.autoSize ? ["edit", "mask"] : ["fit", "edit", "mask"],
+      actions: element?.autoSize
+        ? ["edit", "mask", "keep"]
+        : ["fit", "edit", "mask", "keep"],
+    };
+  }
+  if (tooSmall) {
+    // Before the overlap: a squeezed column is usually what runs into its balloon-mate too, and
+    // merging fixes both.
+    const mate = tooSmall.mergeWith;
+    return {
+      ...base,
+      kind: "too-small",
+      title: "Text too small to read",
+      explanation: mate
+        ? `This translation fits its box only at ${Math.round(tooSmall.fontSize)} px, far smaller than the text it replaces. Its box is a narrow column of a balloon it shares with #${mate.bubbleReadingOrder ?? "?"}, which already fills the balloon, so the box cannot grow. Merge the two: the balloon is then translated and set as one block at a readable size.`
+        : `This translation fits its box only at ${Math.round(tooSmall.fontSize)} px, far smaller than the text it replaces. Make the box bigger or the text shorter, or keep it as it is.`,
+      mergeWith: mate,
+      actions: mate ? ["merge", "edit", "keep"] : ["edit", "keep"],
     };
   }
   if (collision) {
@@ -283,7 +323,7 @@ export function regionIssue(
       explanation: collision.turned
         ? `This translation's text overlaps ${other}'s. One of them is drawn at an angle, and the automatic shrink never cuts angled text. Make this box smaller or move it, or shorten the text.`
         : `This translation's text overlaps ${other}'s. The automatic shrink only cuts a box back when enough room and a readable size are left, so this one is yours. Make this box smaller or move it, or shorten the text.`,
-      actions: ["edit", "mask"],
+      actions: ["edit", "mask", "keep"],
     };
   }
   return null;
@@ -295,6 +335,7 @@ export function regionIssues(
   elementByRegion: Map<string, LayerElement>,
   overflowingElementIds: Set<string>,
   collisions: Map<string, TextCollision> = new Map(),
+  tooSmall: Map<string, TooSmall> = new Map(),
 ): RegionIssue[] {
   return regions
     .map((region) => {
@@ -306,6 +347,7 @@ export function regionIssues(
           element.visible === true &&
           overflowingElementIds.has(element.id),
         collisions.get(region.id),
+        tooSmall.get(region.id),
       );
     })
     .filter((issue): issue is RegionIssue => issue !== null)

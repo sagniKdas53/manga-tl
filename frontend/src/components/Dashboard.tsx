@@ -397,9 +397,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 }}
               />
             )}
-            {s.coverImageUrl ? (
+            {s.renderedCoverUrl || s.coverImageUrl ? (
               <LazyImage
-                src={s.coverImageUrl}
+                src={s.renderedCoverUrl || s.coverImageUrl}
+                fallbackSrc={s.coverImageUrl}
                 alt={s.title}
                 sx={{
                   display: "block",

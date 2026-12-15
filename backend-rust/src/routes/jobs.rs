@@ -54,13 +54,16 @@ pub async fn get_jobs(State(state): State<AppState>, _user: AuthUser) -> Respons
 }
 
 /// Pages with unresolved regions, one entry per page (keyed by page, not image: two pages may
-/// share an image), with where the page is and how many distinct regions need a person.
+/// share an image), with where the page is, how many distinct regions need a person, and which
+/// ones (`regions`: ID, Reader number and kind), so the notification drawer can tell new review
+/// work from work already seen and redo those regions without opening the Reader.
 ///
 /// A region is open when QA or cleanup asked for a person (`failed`, `manual_review`,
 /// `cleanup_review`) or its translation failed (a decline, a block, an unreadable source, no
 /// usable answer) -- the server-side half of the Reader's issue list. Settled decisions
 /// (`rejected`, `reject_sfx`: keep original, a sound effect left as drawn) are not work. A region
-/// with two causes counts once. Locations and counts only, never page text.
+/// with two causes counts once, under the kind the Reader shows first. Locations, counts and kinds
+/// only, never page text.
 pub async fn review_pages(pool: &sqlx::PgPool) -> Result<Vec<Value>, sqlx::Error> {
     #[derive(sqlx::FromRow)]
     struct Row {
@@ -71,12 +74,16 @@ pub async fn review_pages(pool: &sqlx::PgPool) -> Result<Vec<Value>, sqlx::Error
         chapter_title: Option<String>,
         series_id: uuid::Uuid,
         series_title: Option<String>,
-        open_regions: i64,
+        region_id: uuid::Uuid,
+        bubble_reading_order: Option<i32>,
+        qa_status: Option<String>,
+        translation_failure_reason: Option<String>,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT p.id AS page_id, p.page_number, c.id AS chapter_id, \
                 c.chapter_number::float8 AS chapter_number, c.title AS chapter_title, \
-                s.id AS series_id, s.title AS series_title, COUNT(DISTINCT r.id) AS open_regions \
+                s.id AS series_id, s.title AS series_title, r.id AS region_id, \
+                r.bubble_reading_order, r.qa_status, r.translation_failure_reason \
          FROM ocr_regions r \
          JOIN pages p ON p.id = r.page_id \
          JOIN chapters c ON c.id = p.chapter_id \
@@ -84,14 +91,27 @@ pub async fn review_pages(pool: &sqlx::PgPool) -> Result<Vec<Value>, sqlx::Error
          WHERE COALESCE(r.qa_status, '') NOT IN ('rejected', 'reject_sfx') \
            AND (r.qa_status IN ('failed', 'manual_review', 'cleanup_review') \
                 OR r.translation_failed IS TRUE) \
-         GROUP BY p.id, p.page_number, c.id, c.chapter_number, c.title, s.id, s.title \
-         ORDER BY s.title, c.chapter_number, p.page_number",
+         ORDER BY s.title, c.chapter_number, p.page_number, p.id, \
+                  r.bubble_reading_order NULLS LAST, r.id",
     )
     .fetch_all(pool)
     .await?;
-    Ok(rows
+
+    let mut pages: Vec<(Row, Vec<Value>)> = Vec::new();
+    for row in rows {
+        let region = json!({
+            "id": row.region_id,
+            "bubbleReadingOrder": row.bubble_reading_order,
+            "kind": review_kind(row.qa_status.as_deref(), row.translation_failure_reason.as_deref()),
+        });
+        match pages.last_mut() {
+            Some((page, regions)) if page.page_id == row.page_id => regions.push(region),
+            _ => pages.push((row, vec![region])),
+        }
+    }
+    Ok(pages
         .into_iter()
-        .map(|row| {
+        .map(|(row, regions)| {
             json!({
                 "pageId": row.page_id,
                 "pageNumber": row.page_number,
@@ -100,10 +120,26 @@ pub async fn review_pages(pool: &sqlx::PgPool) -> Result<Vec<Value>, sqlx::Error
                 "chapterTitle": row.chapter_title,
                 "seriesId": row.series_id,
                 "seriesTitle": row.series_title,
-                "openRegions": row.open_regions,
+                "openRegions": regions.len(),
+                "regions": regions,
             })
         })
         .collect())
+}
+
+/// What an open region needs, in the Reader's words (`regionIssues.ts`): a QA or cleanup verdict
+/// comes first, then the reason a translation failed.
+fn review_kind(qa_status: Option<&str>, failure_reason: Option<&str>) -> &'static str {
+    match qa_status {
+        Some("cleanup_review") => "cleanup",
+        Some("failed" | "manual_review") => "qa",
+        _ => match failure_reason {
+            Some("refused") => "declined",
+            Some("provider_blocked") => "blocked",
+            Some("unreadable") => "unreadable",
+            _ => "failed",
+        },
+    }
 }
 
 /// The SSE event that tells every open tab a page's review rows may have changed.

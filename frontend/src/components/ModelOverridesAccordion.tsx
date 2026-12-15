@@ -14,7 +14,7 @@ import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import CloseIcon from "@mui/icons-material/Close";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
-import type { SystemSettingsDto } from "../types";
+import type { CustomModel, ModelEntry, SystemSettingsDto } from "../types";
 import { CLEANUP_MODE_OPTIONS } from "../utils/cleanupModes";
 import {
   CUSTOM_MODEL_VALUE,
@@ -189,6 +189,24 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
 }) => {
   const [customRequest, setCustomRequest] =
     React.useState<CustomModelRequest | null>(null);
+  // Custom IDs registered from this dialog: `settings` was fetched before them, so the model lists
+  // would call them "not in the catalog" until the next load.
+  const [registered, setRegistered] = React.useState<CustomModel[]>([]);
+  const withRegistered = (
+    provider: string,
+    task: ModelCapability,
+    catalog: ModelEntry[],
+  ): ModelEntry[] => [
+    ...catalog,
+    ...registered
+      .filter(
+        (m) =>
+          m.provider === provider &&
+          m.task === task &&
+          !catalog.some((entry) => entry.id === m.id),
+      )
+      .map((m) => ({ id: m.id, name: m.id, custom: true })),
+  ];
 
   /** A model Select's change: a model, or "Custom model ID…", which asks for one first. */
   const pickModel = (
@@ -947,8 +965,22 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
                     helperText="Overrides the inherited list. When a model declines a line, the first model here that differs from it is asked once with the page's context, then without."
                     emptyText="None. A declined line is retried once on the same model without context."
                     value={tlRefusalFallbackModels}
-                    options={settings?.providerModelsMap?.[effTlProv]?.tl ?? []}
+                    options={withRegistered(
+                      effTlProv,
+                      "tl",
+                      settings?.providerModelsMap?.[effTlProv]?.tl ?? [],
+                    )}
                     primary={tlModel || inherited.tlModel || settings?.tlModel}
+                    onAddCustom={
+                      effTlProv && effTlProv !== "local"
+                        ? (add) =>
+                            setCustomRequest({
+                              provider: effTlProv,
+                              task: "tl",
+                              apply: add,
+                            })
+                        : undefined
+                    }
                     onChange={(next) =>
                       onChange("tlRefusalFallbackModels", next)
                     }
@@ -971,6 +1003,7 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
         request={customRequest}
         onClose={() => setCustomRequest(null)}
         token={token}
+        onRegistered={setRegistered}
       />
     </Accordion>
   );
