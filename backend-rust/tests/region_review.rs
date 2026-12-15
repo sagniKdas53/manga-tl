@@ -764,6 +764,39 @@ async fn keeping_the_layout_marks_the_region_and_leaves_the_render() {
         qa_status_of_kept().await.as_deref(),
         Some("layout_accepted")
     );
+    // Giving the box a free-shape outline lays the text out anew. Moving it with its box keeps the
+    // shape; dragging it into a new shape with the same bounds changes the line widths the text is
+    // fitted to.
+    let outline = |points: &[(i32, i32)]| {
+        serde_json::Value::String(
+            serde_json::to_string(&points.iter().map(|&(x, y)| [x, y]).collect::<Vec<_>>())
+                .unwrap(),
+        )
+    };
+    for (x, points, kept_after) in [
+        (14.0, &[(14, 12), (22, 12), (22, 72), (14, 72)][..], false),
+        (24.0, &[(24, 12), (32, 12), (32, 72), (24, 72)][..], true),
+        (24.0, &[(24, 12), (32, 12), (32, 72), (28, 72)][..], false),
+    ] {
+        let (status, body) = put(
+            &app,
+            &format!("/tlhub/api/layer-elements/{element}"),
+            &token,
+            serde_json::json!({"x": x, "maskPolygon": outline(points)}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            qa_status_of_kept().await.is_some(),
+            kept_after,
+            "outline {points:?}"
+        );
+        sqlx::query("UPDATE ocr_regions SET qa_status = 'layout_accepted' WHERE id = $1")
+            .bind(kept)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     let (status, body) = put(
         &app,
         &format!("/tlhub/api/layer-elements/{element}"),

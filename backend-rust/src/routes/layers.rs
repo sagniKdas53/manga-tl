@@ -266,8 +266,8 @@ pub async fn update_layer_element(
 }
 
 /// Whether an edit changes how the element's text is laid out, which is what the Reader's layout
-/// findings (overflow, collisions, text too small) judge. Moving, recolouring, rotating or hiding
-/// the box does not.
+/// findings (overflow, collisions, text too small) judge: its words, font, size, box or outline.
+/// Moving, recolouring, rotating or hiding the box does not.
 fn changes_drawn_text(before: &LayerElement, after: &LayerElement) -> bool {
     before.text != after.text
         || before.font != after.font
@@ -281,6 +281,39 @@ fn changes_drawn_text(before: &LayerElement, after: &LayerElement) -> bool {
         || before.box_shape != after.box_shape
         || before.overflow != after.overflow
         || before.region_id != after.region_id
+        || outline_reshaped(before, after)
+}
+
+/// Whether a free-shape outline changed shape, which sets the line widths the text is fitted to.
+/// The outline is stored in page space, so a plain move shifts every vertex by the box's own move;
+/// that is not a reshape. Vertices are stored on whole pixels, hence the 1 px allowance.
+fn outline_reshaped(before: &LayerElement, after: &LayerElement) -> bool {
+    fn vertices(polygon: &Option<serde_json::Value>) -> Option<Vec<(f64, f64)>> {
+        polygon
+            .as_ref()?
+            .as_array()?
+            .iter()
+            .map(|point| {
+                let point = point.as_array()?;
+                Some((point.first()?.as_f64()?, point.get(1)?.as_f64()?))
+            })
+            .collect()
+    }
+    if before.mask_polygon == after.mask_polygon {
+        return false;
+    }
+    let (Some(old), Some(new)) = (
+        vertices(&before.mask_polygon),
+        vertices(&after.mask_polygon),
+    ) else {
+        return true;
+    };
+    let (dx, dy) = (after.x - before.x, after.y - before.y);
+    old.len() != new.len()
+        || old
+            .iter()
+            .zip(&new)
+            .any(|(a, b)| (b.0 - a.0 - dx).abs() > 1.0 || (b.1 - a.1 - dy).abs() > 1.0)
 }
 
 /// GET /api/layer-elements/{id}/history — newest first.
