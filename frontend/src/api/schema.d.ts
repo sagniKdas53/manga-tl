@@ -964,6 +964,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/pages/{pageId}/rendered/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Thumbnail of the page's current render
+         * @description A 512 px WebP thumbnail of the same immutable artifact as /api/pages/{pageId}/rendered. A revision or sceneSha256 that is no longer current is answered 409 superseded, never with another revision's pixels. With both given the response may be cached; without them it is resolved afresh.
+         */
+        get: operations["getPageRenderedThumbnail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/pages/{pageId}/scene-assets/{sha256}": {
         parameters: {
             query?: never;
@@ -1305,6 +1325,8 @@ export interface components {
             /** @description Cleanup reconstruction mode: auto, telea, aot or off (null inherits). */
             cleanupMode?: string;
             coverImageUrl?: string;
+            /** @description Thumbnail of the cover page's current render, when it has one: the translated cover. Null keeps coverImageUrl. */
+            renderedCoverUrl?: string | null;
             /** Format: date-time */
             createdAt?: string;
             /** Format: uuid */
@@ -1660,6 +1682,7 @@ export interface components {
             renderRevision?: number;
             /** @enum {string} */
             renderStatus?: "ready" | "pending" | "failed";
+            /** @description Thumbnail of the same artifact as renderedUrl (same revision and scene digest); null when renderedUrl is. */
             renderedThumbnailUrl?: string | null;
             renderedUrl?: string | null;
             thumbnailUrl?: string;
@@ -1751,6 +1774,8 @@ export interface components {
             /** @description Cleanup reconstruction mode: auto, telea, aot or off (null inherits). */
             cleanupMode?: string;
             coverImageUrl?: string;
+            /** @description Thumbnail of the cover page's current render, when it has one: the translated cover. Null keeps coverImageUrl. */
+            renderedCoverUrl?: string | null;
             /** Format: date-time */
             createdAt?: string;
             /** Format: uuid */
@@ -3967,6 +3992,52 @@ export interface operations {
                 content: {
                     "*/*": components["schemas"]["StreamingResponseBody"];
                 };
+            };
+            /** @description Current render is pending or failed, or the requested revision is superseded */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: int32 */
+                        revision: number;
+                        /** @enum {string} */
+                        status: "pending" | "failed" | "superseded";
+                    };
+                };
+            };
+        };
+    };
+    getPageRenderedThumbnail: {
+        parameters: {
+            query?: {
+                revision?: number;
+                sceneSha256?: string;
+            };
+            header?: never;
+            path: {
+                pageId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/webp": string;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Current render is pending or failed, or the requested revision is superseded */
             409: {

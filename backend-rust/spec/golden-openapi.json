@@ -31,6 +31,11 @@
           "coverImageUrl": {
             "type": "string"
           },
+          "renderedCoverUrl": {
+            "description": "Thumbnail of the cover page's current render, when it has one: the translated cover. Null keeps coverImageUrl.",
+            "nullable": true,
+            "type": "string"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -867,7 +872,8 @@
           },
           "renderedThumbnailUrl": {
             "nullable": true,
-            "type": "string"
+            "type": "string",
+            "description": "Thumbnail of the same artifact as renderedUrl (same revision and scene digest); null when renderedUrl is."
           },
           "renderedUrl": {
             "nullable": true,
@@ -1104,6 +1110,11 @@
             "type": "string"
           },
           "coverImageUrl": {
+            "type": "string"
+          },
+          "renderedCoverUrl": {
+            "description": "Thumbnail of the cover page's current render, when it has one: the translated cover. Null keeps coverImageUrl.",
+            "nullable": true,
             "type": "string"
           },
           "createdAt": {
@@ -4750,6 +4761,86 @@
         "tags": [
           "Page Controller"
         ]
+      }
+    },
+    "/api/pages/{pageId}/rendered/thumbnail": {
+      "get": {
+        "operationId": "getPageRenderedThumbnail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sceneSha256",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/webp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "revision": {
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "status": {
+                      "enum": [
+                        "pending",
+                        "failed",
+                        "superseded"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "revision"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Current render is pending or failed, or the requested revision is superseded"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        },
+        "tags": [
+          "Page Controller"
+        ],
+        "summary": "Thumbnail of the page's current render",
+        "description": "A 512 px WebP thumbnail of the same immutable artifact as /api/pages/{pageId}/rendered. A revision or sceneSha256 that is no longer current is answered 409 superseded, never with another revision's pixels. With both given the response may be cached; without them it is resolved afresh."
       }
     },
     "/api/pages/{pageId}/scene-assets/{sha256}": {
