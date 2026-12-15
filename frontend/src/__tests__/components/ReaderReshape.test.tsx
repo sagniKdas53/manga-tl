@@ -101,7 +101,7 @@ const pageDetails = (box: Record<string, unknown> = {}) => ({
   panels: [],
   conversations: [],
   image: { width: 1200, height: 1600 },
-  ocrRegions: [],
+  ocrRegions: [] as Record<string, unknown>[],
   layers: [
     {
       layer: {
