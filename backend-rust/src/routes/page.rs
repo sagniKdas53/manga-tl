@@ -149,43 +149,66 @@ pub fn rendered_thumbnail_url(
     )
 }
 
-/// Rendered thumbnail URLs of the pages showing `image_ids` (chapter and series covers), keyed by
-/// image ID. An image whose page has no ready render for its current scene is left out, so the
-/// caller falls back to the original's thumbnail. An image shared by several pages uses the first
-/// by page number, as `get_image_rendered_thumbnail` does.
-pub async fn rendered_thumbnail_urls(
+/// Whose cover `rendered_cover_urls` resolves: a chapter's, or a series'.
+#[derive(Clone, Copy)]
+pub enum CoverOwner {
+    Chapter,
+    Series,
+}
+
+/// Rendered thumbnail URLs of covers (chapter and series cards and headers), keyed by owner ID.
+///
+/// `covers` pairs an owner with its `cover_image_id`. The cover page is looked up inside the owner
+/// (an image can be shared by pages of several chapters, each with its own scene), first by
+/// chapter number and page number, and only then checked for a ready render: an owner whose own
+/// cover page is not rendered is left out and keeps its original cover, rather than borrowing
+/// another chapter's render of the same image.
+pub async fn rendered_cover_urls(
     state: &AppState,
-    image_ids: &[Uuid],
+    owner: CoverOwner,
+    covers: &[(Uuid, Uuid)],
 ) -> std::collections::HashMap<Uuid, String> {
-    if image_ids.is_empty() {
+    if covers.is_empty() {
         return std::collections::HashMap::new();
     }
-    let rows: Vec<(Uuid, Uuid, i32, String)> = sqlx::query_as(
-        "SELECT DISTINCT ON (p.image_id) p.image_id, p.id, p.scene_revision, \
-                snapshot.logical_scene_sha256 \
-         FROM pages p \
-         JOIN page_scene_snapshots snapshot \
-           ON snapshot.page_id = p.id AND snapshot.revision = p.scene_revision \
-         JOIN page_render_jobs render \
-           ON render.job_id = p.current_render_job_id \
-          AND render.page_revision = p.scene_revision \
-          AND render.logical_scene_sha256 = snapshot.logical_scene_sha256 \
-          AND render.status = 'succeeded' \
-          AND render.rendered_png_storage_path IS NOT NULL \
-         WHERE p.image_id = ANY($1) \
-         ORDER BY p.image_id, p.page_number",
-    )
-    .bind(image_ids)
-    .fetch_all(&state.pool)
-    .await
-    .unwrap_or_else(|err| {
-        tracing::warn!("Could not look up rendered cover thumbnails: {err}");
-        Vec::new()
-    });
+    let (owner_ids, image_ids): (Vec<Uuid>, Vec<Uuid>) = covers.iter().copied().unzip();
+    let owns = match owner {
+        CoverOwner::Chapter => "ch.id = c.owner_id",
+        CoverOwner::Series => "ch.series_id = c.owner_id",
+    };
+    // AssertSqlSafe audit (sqlx 0.9): `owns` is one of two `&'static str` literals above; the
+    // IDs are bound.
+    let sql = format!(
+        "SELECT owner_id, page_id, scene_revision, logical_scene_sha256 FROM ( \
+           SELECT DISTINCT ON (c.owner_id) c.owner_id, p.id AS page_id, p.scene_revision, \
+                  snapshot.logical_scene_sha256, render.job_id AS ready_job \
+           FROM unnest($1::uuid[], $2::uuid[]) AS c(owner_id, image_id) \
+           JOIN pages p ON p.image_id = c.image_id \
+           JOIN chapters ch ON ch.id = p.chapter_id AND {owns} \
+           LEFT JOIN page_scene_snapshots snapshot \
+             ON snapshot.page_id = p.id AND snapshot.revision = p.scene_revision \
+           LEFT JOIN page_render_jobs render \
+             ON render.job_id = p.current_render_job_id \
+            AND render.page_revision = p.scene_revision \
+            AND render.logical_scene_sha256 = snapshot.logical_scene_sha256 \
+            AND render.status = 'succeeded' \
+            AND render.rendered_png_storage_path IS NOT NULL \
+           ORDER BY c.owner_id, ch.chapter_number, p.page_number \
+         ) cover WHERE ready_job IS NOT NULL"
+    );
+    let rows: Vec<(Uuid, Uuid, i32, String)> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(&owner_ids)
+        .bind(&image_ids)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!("Could not look up rendered cover thumbnails: {err}");
+            Vec::new()
+        });
     rows.into_iter()
-        .map(|(image_id, page_id, revision, sha)| {
+        .map(|(owner_id, page_id, revision, sha)| {
             (
-                image_id,
+                owner_id,
                 rendered_thumbnail_url(state, page_id, revision, &sha),
             )
         })

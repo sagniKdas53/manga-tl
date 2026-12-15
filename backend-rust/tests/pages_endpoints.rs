@@ -495,16 +495,31 @@ async fn rendered_output_reaches_the_page_grid() {
     assert_eq!(response.0, StatusCode::OK);
     let chapter_id = json_field(&response.2, "id");
 
-    let body = multipart_body(
-        &chapter_id,
-        1,
-        "f26.png",
-        &seeded_png(Uuid::new_v4().as_u128() as u32),
-    );
+    let png = seeded_png(Uuid::new_v4().as_u128() as u32);
+    let body = multipart_body(&chapter_id, 1, "f26.png", &png);
     let response = send_multipart(app.clone(), "/tlhub/api/images", &token, body).await;
     let uploaded: serde_json::Value = serde_json::from_str(&response.2).unwrap();
     let page_id = uploaded["pageId"].as_str().unwrap().to_string();
     let _image_id = uploaded["imageId"].as_str().unwrap().to_string();
+
+    // The same image in a later chapter: it shares the image row, not the page, scene or render.
+    let response = send_json(
+        app.clone(),
+        "POST",
+        &format!("/tlhub/api/series/{series_id}/chapters"),
+        &token,
+        r#"{"chapterNumber":2}"#.to_string(),
+    )
+    .await;
+    assert_eq!(response.0, StatusCode::OK);
+    let other_chapter_id = json_field(&response.2, "id");
+    let body = multipart_body(&other_chapter_id, 1, "f26.png", &png);
+    let response = send_multipart(app.clone(), "/tlhub/api/images", &token, body).await;
+    let shared: serde_json::Value = serde_json::from_str(&response.2).unwrap();
+    assert_eq!(
+        shared["imageId"], uploaded["imageId"],
+        "the upload reuses the image"
+    );
 
     // --- nothing rendered yet: the grid exposes an explicit current-revision pending state ---
     let list_pages = |app: Router, token: String, chapter_id: String| async move {
@@ -643,6 +658,17 @@ async fn rendered_output_reaches_the_page_grid() {
             "{path} shows the rendered cover"
         );
     }
+    // The other chapter's cover page is not rendered: it keeps its original cover rather than
+    // borrowing this chapter's render of the same image.
+    assert!(
+        cover(
+            app.clone(),
+            token.clone(),
+            format!("/tlhub/api/series/chapters/{other_chapter_id}")
+        )
+        .await
+        .is_null()
+    );
     let response = send_get(app.clone(), "/tlhub/api/series?size=100", &token).await;
     let listed: serde_json::Value = serde_json::from_str(&response.2).unwrap();
     let card = listed["content"]
