@@ -279,7 +279,7 @@ export function regionIssue(
   }
   // The layout findings below are judged on the page, never stored. "Keep as is" settles them
   // (`layout_accepted`) until the text changes: a translation redo that produces text clears it,
-  // as do a QA run and a translation typed in review.
+  // as do a QA run and an editor save that changes how the text is laid out.
   if (region.qaStatus === "layout_accepted") return null;
   if (overflowing) {
     return {
