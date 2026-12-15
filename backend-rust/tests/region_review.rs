@@ -129,6 +129,22 @@ async fn post(
     finish(app.clone().oneshot(request).await.unwrap()).await
 }
 
+async fn put(
+    app: &Router,
+    uri: &str,
+    token: &str,
+    body: serde_json::Value,
+) -> (StatusCode, String) {
+    let request = Request::builder()
+        .method("PUT")
+        .uri(uri)
+        .header("Content-Type", "application/json")
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    finish(app.clone().oneshot(request).await.unwrap()).await
+}
+
 /// A worker callback for `job_id`, speaking for the attempt its row currently holds.
 async fn worker_post(
     app: &Router,
@@ -719,6 +735,44 @@ async fn keeping_the_layout_marks_the_region_and_leaves_the_render() {
             .await
             .unwrap();
     assert_eq!(qa_status.as_deref(), Some("manual_review"));
+
+    // The acceptance was about the text as drawn: moving its box keeps it, but a new translation
+    // typed in the editor is judged again.
+    let element: Uuid =
+        sqlx::query_scalar("SELECT id FROM layer_elements WHERE layer_id = $1 AND region_id = $2")
+            .bind(tl)
+            .bind(kept)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let qa_status_of_kept = || async {
+        sqlx::query_scalar::<_, Option<String>>("SELECT qa_status FROM ocr_regions WHERE id = $1")
+            .bind(kept)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let (status, body) = put(
+        &app,
+        &format!("/tlhub/api/layer-elements/{element}"),
+        &token,
+        serde_json::json!({"x": 14.0, "y": 12.0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        qa_status_of_kept().await.as_deref(),
+        Some("layout_accepted")
+    );
+    let (status, body) = put(
+        &app,
+        &format!("/tlhub/api/layer-elements/{element}"),
+        &token,
+        serde_json::json!({"text": "A much longer line of text"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(qa_status_of_kept().await, None);
 
     cleanup_series(&pool, series_id).await;
 }

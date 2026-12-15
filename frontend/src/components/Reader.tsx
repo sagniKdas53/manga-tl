@@ -696,6 +696,60 @@ export const Reader: React.FC<ReaderProps> = ({
     [user.token],
   );
 
+  // The newest regions, for a save that finishes after they were replaced.
+  const ocrRegionsRef = useRef(ocrRegions);
+  useEffect(() => {
+    ocrRegionsRef.current = ocrRegions;
+  }, [ocrRegions]);
+
+  /** Re-reads the QA verdicts of a page's regions, leaving everything else on screen as it is. */
+  const refreshRegionVerdicts = useCallback(
+    async (pageId: string) => {
+      try {
+        const res = await safeFetch(`/api/pages/${pageId}`, {
+          headers: { Authorization: `Bearer ${user.token}` },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        const fresh = new Map<string, OcrRegion>(
+          ((data.ocrRegions || []) as OcrRegion[]).map((r) => [r.id, r]),
+        );
+        // Regions of another page, after a page turn, have other ids and are left alone.
+        setOcrRegions((prev) =>
+          prev.map((r) => {
+            const next = fresh.get(r.id);
+            return next && next.qaStatus !== r.qaStatus
+              ? { ...r, qaStatus: next.qaStatus, qaFeedback: next.qaFeedback }
+              : r;
+          }),
+        );
+      } catch (err) {
+        console.error("Could not re-read region verdicts", err);
+      }
+    },
+    [user.token],
+  );
+
+  /**
+   * "Keep as is" holds only for the text as it was drawn: the server drops it when a save changes
+   * the words, font, size or box. After saving `elements` of `pageId`, re-read the verdicts of the
+   * kept regions among them, so a new overflow shows up now rather than after a reopen.
+   */
+  const recheckKeptRegions = useCallback(
+    (elements: LayerElement[], pageId: string | null) => {
+      if (!pageId) return;
+      const kept = new Set(
+        ocrRegionsRef.current
+          .filter((r) => r.qaStatus === "layout_accepted")
+          .map((r) => r.id),
+      );
+      if (elements.some((el) => el.regionId && kept.has(el.regionId))) {
+        void refreshRegionVerdicts(pageId);
+      }
+    },
+    [refreshRegionVerdicts],
+  );
+
   /**
    * Saves every pending element edit, then renders the pages they belong to. An edit whose save
    * failed stays pending and dirty (unless a newer edit of it is already waiting), so the next
@@ -751,8 +805,16 @@ export const Reader: React.FC<ReaderProps> = ({
           );
         }
       }
+      for (const pageId of savedPages) {
+        recheckKeptRegions(
+          batch
+            .filter((e) => e.pageId === pageId && saved.has(e.element.id))
+            .map((e) => e.element),
+          pageId,
+        );
+      }
     },
-    [user.token, showToast, showError, requestRenderNow],
+    [user.token, showToast, showError, requestRenderNow, recheckKeptRegions],
   );
 
   // Flushes still waiting on their saves. A flush empties the queue before its saves finish, and a
@@ -1720,6 +1782,7 @@ export const Reader: React.FC<ReaderProps> = ({
         next.delete(id);
         return next;
       });
+      if (saved) recheckKeptRegions([element], selectedPage?.id ?? null);
       if (render && selectedPage) {
         requestRenderNow(selectedPage.id).catch((err) =>
           console.error("Render request failed", err),
@@ -1727,7 +1790,14 @@ export const Reader: React.FC<ReaderProps> = ({
       }
       return saved;
     },
-    [user.token, showToast, showError, selectedPage, requestRenderNow],
+    [
+      user.token,
+      showToast,
+      showError,
+      selectedPage,
+      requestRenderNow,
+      recheckKeptRegions,
+    ],
   );
 
   /**

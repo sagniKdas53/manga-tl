@@ -235,6 +235,23 @@ pub async fn update_layer_element(
         .await
         .expect("layer metadata bump");
     }
+    // A "Keep as is" (`layout_accepted`) was about the text as it was drawn then. An edit that
+    // changes how the translation is laid out (its words, font, size or box) gets judged again,
+    // as a translation redo already does, or new overflow would stay hidden for good.
+    if changes_drawn_text(&element, &updated) {
+        let regions: Vec<Uuid> = [element.region_id, updated.region_id]
+            .into_iter()
+            .flatten()
+            .collect();
+        sqlx::query(
+            "UPDATE ocr_regions SET qa_status = NULL, qa_feedback = NULL \
+             WHERE id = ANY($1) AND qa_status = 'layout_accepted'",
+        )
+        .bind(&regions)
+        .execute(&mut *tx)
+        .await
+        .expect("layout acceptance reset");
+    }
     let page_id: Uuid = sqlx::query_scalar("SELECT page_id FROM layers WHERE id = $1")
         .bind(updated.layer_id)
         .fetch_one(&mut *tx)
@@ -246,6 +263,24 @@ pub async fn update_layer_element(
     tx.commit().await.expect("layer element transaction commit");
 
     Json(updated).into_response()
+}
+
+/// Whether an edit changes how the element's text is laid out, which is what the Reader's layout
+/// findings (overflow, collisions, text too small) judge. Moving, recolouring, rotating or hiding
+/// the box does not.
+fn changes_drawn_text(before: &LayerElement, after: &LayerElement) -> bool {
+    before.text != after.text
+        || before.font != after.font
+        || before.size != after.size
+        || before.auto_size != after.auto_size
+        || before.max_width != after.max_width
+        || before.max_height != after.max_height
+        || before.word_wrap != after.word_wrap
+        || before.font_weight != after.font_weight
+        || before.font_style != after.font_style
+        || before.box_shape != after.box_shape
+        || before.overflow != after.overflow
+        || before.region_id != after.region_id
 }
 
 /// GET /api/layer-elements/{id}/history — newest first.
