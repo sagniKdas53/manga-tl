@@ -339,10 +339,18 @@ pub async fn retry_job(
     // callback claim is cleared so the retried attempt's result is applied, not read as a
     // duplicate of the result that made the job fail (e.g. an incomplete QA verdict set).
     let lease_token = uuid::Uuid::new_v4().to_string();
-    let payload = job
-        .payload
-        .as_deref()
-        .map(|p| crate::jobs::coordinator::update_payload_attempt_and_lease(p, 1, &lease_token));
+    // A retry runs with today's global switches (reasoning efforts and the like), not the ones the
+    // failed run was queued with: see `refresh_global_switches`.
+    let defaults = crate::settings::PipelineDefaults::from_env();
+    let settings =
+        crate::settings::load_global_settings(&state.pool, &defaults, &state.providers).await;
+    let payload = job.payload.as_deref().map(|p| {
+        crate::jobs::coordinator::update_payload_attempt_and_lease(
+            &crate::jobs::coordinator::refresh_global_switches(p, &settings),
+            1,
+            &lease_token,
+        )
+    });
     sqlx::query(
         "UPDATE jobs SET status = 'PENDING', error = NULL, attempt = 1, started_at = NULL, \
            payload = COALESCE($2, payload), lease_token = $3, lease_expires_at = NULL, \
