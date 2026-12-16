@@ -203,7 +203,49 @@ pub fn qa_incomplete_cause(accounting: &Value) -> Option<String> {
     };
     let text = |key: &str| last.get(key).and_then(Value::as_str).unwrap_or("-");
     let number = |key: &str| last.get(key).and_then(Value::as_u64).unwrap_or(0);
-    let reason = match text("reason") {
+    let reason = reason_words(text("reason"));
+    let exhausted = stage
+        .get("remaining")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    // The last rung alone hid the real failure on 2026-12-15: the error named a free fallback
+    // that timed out, while the series model before it had its every answer cut off.
+    let earlier = stage
+        .get("attempts")
+        .and_then(Value::as_array)
+        .map(|attempts| {
+            attempts[..attempts.len().saturating_sub(1)]
+                .iter()
+                .map(|a| {
+                    format!(
+                        "{}: {} after {:.1} s",
+                        a.get("model").and_then(Value::as_str).unwrap_or("-"),
+                        reason_words(a.get("reason").and_then(Value::as_str).unwrap_or("-")),
+                        a.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0) as f64 / 1000.0,
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(format!(
+        "{name} QA stopped at {model}: {reason} after {secs:.1} s ({prompt} in / {completion} out \
+         tokens){tail}{before}",
+        model = text("model"),
+        secs = number("elapsedMs") as f64 / 1000.0,
+        prompt = number("promptTokens"),
+        completion = number("completionTokens"),
+        tail = if exhausted { ", chain exhausted" } else { "" },
+        before = if earlier.is_empty() {
+            String::new()
+        } else {
+            format!("; tried before it: {}", earlier.join("; "))
+        },
+    ))
+}
+
+/// A worker reason code (`services/qa_coverage.py`) in words a person can act on.
+fn reason_words(code: &str) -> String {
+    match code {
         "no_compatible_endpoint" => {
             "no compatible endpoint (pick a model that supports this request)".to_string()
         }
@@ -216,20 +258,7 @@ pub fn qa_incomplete_cause(accounting: &Value) -> Option<String> {
         "rate_limited" => "rate limited".to_string(),
         "missing_verdict" => "the reply left regions without a verdict".to_string(),
         other => other.to_string(),
-    };
-    let exhausted = stage
-        .get("remaining")
-        .and_then(Value::as_array)
-        .is_some_and(Vec::is_empty);
-    Some(format!(
-        "{name} QA stopped at {model}: {reason} after {secs:.1} s ({prompt} in / {completion} out \
-         tokens){tail}",
-        model = text("model"),
-        secs = number("elapsedMs") as f64 / 1000.0,
-        prompt = number("promptTokens"),
-        completion = number("completionTokens"),
-        tail = if exhausted { ", chain exhausted" } else { "" },
-    ))
+    }
 }
 
 pub fn qa_coverage_problems(
@@ -1549,6 +1578,34 @@ pub fn update_payload_attempt_and_lease(payload: &str, attempt: i32, lease_token
         }
         _ => update_payload_attempt(payload, attempt),
     }
+}
+
+/// A job's global-only switches (the reasoning efforts, vision crops, refusal fields) as Settings
+/// has them now. Queued jobs keep the values they were queued with, so a Settings edit never
+/// changes a job in flight; a person's Retry is a new run, and runs with today's values. Without
+/// this, a QA that failed at "high" effort failed again on Retry after Settings went back to the
+/// model default (2026-12-15). Only keys the payload already carries are touched, and models,
+/// providers and fallback lists (resolved per chapter and series) stay as they were.
+pub fn refresh_global_switches(
+    payload: &str,
+    settings: &crate::settings::GlobalSettings,
+) -> String {
+    let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(payload) else {
+        return payload.to_owned();
+    };
+    let current = [
+        ("tlReasoningEffort", json!(settings.tl_reasoning_effort)),
+        ("qaReasoningEffort", json!(settings.qa_reasoning_effort)),
+        ("qaVisionCrops", json!(settings.qa_vision_crops)),
+        ("qaSkipUncroppable", json!(settings.qa_skip_uncroppable)),
+        ("refusalFields", json!(settings.refusal_fields)),
+    ];
+    for (key, value) in current {
+        if let Some(slot) = obj.get_mut(key) {
+            *slot = value;
+        }
+    }
+    Value::Object(obj).to_string()
 }
 
 fn has_usable_model(state: &AppState, provider: &str, model: &str, task: &str) -> bool {
@@ -7063,7 +7120,50 @@ mod qa_coverage_tests {
         let cause = qa_incomplete_cause(&acc).unwrap();
         assert!(cause.starts_with("vision QA stopped at v2: no compatible endpoint"));
         assert!(cause.contains("after 1.5 s (1200 in / 0 out tokens)"));
-        assert!(cause.ends_with(", chain exhausted"));
+        assert!(cause.contains(", chain exhausted"));
+        assert!(cause.ends_with("; tried before it: v1: the model declined after 0.2 s"));
+    }
+
+    #[test]
+    fn a_retry_takes_todays_global_switches_and_nothing_else() {
+        let settings = crate::settings::GlobalSettings {
+            qa_reasoning_effort: String::new(),
+            tl_reasoning_effort: "low".into(),
+            qa_vision_crops: true,
+            ..Default::default()
+        };
+        let queued = json!({
+            "jobId": "j", "attempt": 2, "qaReasoningEffort": "high", "qaVisionCrops": false,
+            "qaVlmModel": "series/model", "qaVlmFallbackModels": ["fallback/free"]
+        })
+        .to_string();
+        let refreshed: Value =
+            serde_json::from_str(&refresh_global_switches(&queued, &settings)).unwrap();
+        assert_eq!(refreshed["qaReasoningEffort"], "");
+        assert_eq!(refreshed["qaVisionCrops"], true);
+        // Keys the job never carried stay out; models and lists keep their queued values.
+        assert!(refreshed.get("tlReasoningEffort").is_none());
+        assert!(refreshed.get("refusalFields").is_none());
+        assert_eq!(refreshed["qaVlmModel"], "series/model");
+        assert_eq!(refreshed["qaVlmFallbackModels"], json!(["fallback/free"]));
+        assert_eq!(refreshed["attempt"], 2);
+        assert_eq!(refresh_global_switches("not json", &settings), "not json");
+    }
+
+    #[test]
+    fn an_incomplete_qa_names_every_model_it_asked() {
+        let acc = staged(json!([
+            {"stage": "vision", "complete": false, "remaining": [], "attempts": [
+                {"model": "series/model", "reason": "deadline", "elapsedMs": 55000},
+                {"model": "fallback/free", "reason": "deadline", "elapsedMs": 55000},
+                {"model": "worker/default", "reason": "delivery_uncertain", "elapsedMs": 45200}]},
+        ]));
+        let cause = qa_incomplete_cause(&acc).unwrap();
+        assert!(cause.starts_with("vision QA stopped at worker/default: delivery_uncertain"));
+        assert!(cause.ends_with(
+            "; tried before it: series/model: no answer before the deadline after 55.0 s; \
+             fallback/free: no answer before the deadline after 55.0 s"
+        ));
     }
 
     #[test]
