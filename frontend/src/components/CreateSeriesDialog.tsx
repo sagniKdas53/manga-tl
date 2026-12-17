@@ -17,6 +17,11 @@ import { useToast } from "./ToastContext";
 import ModelOverridesAccordion, {
   type ModelOverridesValue,
 } from "./ModelOverridesAccordion";
+import {
+  cleanFallbackOverrides,
+  settingsFallbackLists,
+  type FallbackOverrides,
+} from "../utils/fallbackLists";
 
 interface CreateSeriesDialogProps {
   open: boolean;
@@ -92,6 +97,9 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
   const [useFallbackModels, setUseFallbackModels] = useState<boolean | null>(
     editingSeries?.useFallbackModels ?? null,
   );
+  const [fallbackModels, setFallbackModels] = useState<FallbackOverrides>(
+    cleanFallbackOverrides(editingSeries?.fallbackModels),
+  );
 
   const [settings, setSettings] = useState<SystemSettingsDto | null>(null);
   const [saving, setSaving] = useState(false);
@@ -125,6 +133,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
       setCleanupHaloGrow(editingSeries.cleanupHaloGrow ?? null);
       setTlRefusalFallbackModels(editingSeries.tlRefusalFallbackModels ?? null);
       setUseFallbackModels(editingSeries.useFallbackModels ?? null);
+      setFallbackModels(cleanFallbackOverrides(editingSeries.fallbackModels));
     } else {
       setTitle("");
       setLang("ja");
@@ -145,6 +154,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
       setCleanupHaloGrow(null);
       setTlRefusalFallbackModels(null);
       setUseFallbackModels(null);
+      setFallbackModels({});
     }
   } else if (!open && prevOpen) {
     setPrevOpen(false);
@@ -179,6 +189,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
     cleanupHaloGrow,
     useFallbackModels,
     tlRefusalFallbackModels,
+    fallbackModels,
   };
 
   const overrideSetters: {
@@ -199,6 +210,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
     cleanupHaloGrow: setCleanupHaloGrow,
     tlRefusalFallbackModels: setTlRefusalFallbackModels,
     useFallbackModels: setUseFallbackModels,
+    fallbackModels: setFallbackModels,
   };
 
   const handleOverrideChange = <K extends keyof ModelOverridesValue>(
@@ -243,6 +255,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
           cleanupHaloGrow,
           useFallbackModels: useFallbackModels,
           tlRefusalFallbackModels,
+          fallbackModels,
         }),
       });
       if (!res.ok) throw new Error();
@@ -371,6 +384,7 @@ const CreateSeriesDialog: React.FC<CreateSeriesDialogProps> = ({
               cleanupHaloGrow: settings?.cleanupHaloGrow,
               useFallbackModels: settings?.useFallbackModels,
               tlRefusalFallbackModels: settings?.tlRefusalFallbackModels,
+              fallbackModels: settingsFallbackLists(settings),
             }}
           />
         )}

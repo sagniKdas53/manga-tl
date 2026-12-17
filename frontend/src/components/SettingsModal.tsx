@@ -33,6 +33,13 @@ import {
   translationStageModels,
 } from "../utils/reasoningEfforts";
 import { useToast } from "./ToastContext";
+import ModelSyncPanel from "./ModelSyncPanel";
+import {
+  FALLBACK_HELP,
+  FALLBACK_STAGES,
+  type FallbackStage,
+} from "../utils/fallbackLists";
+import { modelNote, useModelSyncStatus } from "../utils/modelSync";
 
 export interface SettingsModalProps {
   isOpen: boolean;
@@ -106,6 +113,11 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     null,
   );
   const { showToast } = useToast();
+  const {
+    status: syncStatus,
+    syncing,
+    sync: runModelSync,
+  } = useModelSyncStatus(token, isOpen);
 
   const providers = settings?.activeProviders || [];
   const ocrProviders = settings?.activeOcrProviders || [];
@@ -122,6 +134,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   // The providers the saved lists belong to. A list is per provider, and a save that switches the
   // provider ignores a list carried with it, so the list editors wait for that save.
   const [savedProviders, setSavedProviders] = useState<{
+    ocr?: string;
     tl?: string;
     qa?: string;
   }>({});
@@ -162,6 +175,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
         .then((data: SystemSettingsDto | null) => {
           if (data) {
             setSavedProviders((prev) => ({
+              ocr: data.ocrProvider ?? prev.ocr,
               tl: data.tlProvider ?? prev.tl,
               qa: data.qaProvider ?? prev.qa,
             }));
@@ -195,7 +209,11 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       })
       .then((data) => {
         setSettings(data);
-        setSavedProviders({ tl: data?.tlProvider, qa: data?.qaProvider });
+        setSavedProviders({
+          ocr: data?.ocrProvider,
+          tl: data?.tlProvider,
+          qa: data?.qaProvider,
+        });
         setProviderWaitExpired(false);
         setLoading(false);
         if (isAnyProviderUnavailable(data)) scheduleRefetch();
@@ -232,7 +250,11 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       if (!res.ok) throw new Error("Failed to save settings");
       const updated = await res.json();
       setSettings(updated);
-      setSavedProviders({ tl: updated?.tlProvider, qa: updated?.qaProvider });
+      setSavedProviders({
+        ocr: updated?.ocrProvider,
+        tl: updated?.tlProvider,
+        qa: updated?.qaProvider,
+      });
       showToast("Settings saved successfully", "success");
       onSaved?.();
       onClose();
@@ -359,6 +381,92 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       );
       handleChange("qaVlmModel", firstVlm || "");
     }
+  };
+
+  /** "Sync models now": a clean-up that changed Settings reloads them, unsaved edits included. */
+  const handleModelSync = async () => {
+    try {
+      const result = await runModelSync();
+      const changedSettings = (result.lastCheck?.actions ?? []).some(
+        (a) => a.use.scope === "settings" && a.kind !== "needsModel",
+      );
+      if (changedSettings) {
+        const res = await safeFetch("/api/settings", {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (res.ok) setSettings(await res.json());
+        showToast(
+          "Models synced. Retired models were replaced, so Settings were reloaded",
+          "success",
+        );
+      } else {
+        showToast("Models synced", "success");
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Could not sync models",
+        "error",
+      );
+    }
+  };
+
+  /** A note under a model picker whose model its provider no longer lists. */
+  const missingHelper = (
+    provider: string | undefined,
+    model: string | undefined,
+  ) => {
+    const note = modelNote(syncStatus, provider, model);
+    if (!note) return null;
+    return (
+      <FormHelperText
+        sx={{
+          color: note.color === "error" ? "error.main" : "warning.main",
+        }}
+      >
+        {note.label}. {note.title}
+      </FormHelperText>
+    );
+  };
+
+  /** A stage's "models to try next" list (#441), for the stage's saved provider. */
+  const fallbackList = (stage: Exclude<FallbackStage, "qaVlm">) => {
+    if (!settings) return null;
+    const info = FALLBACK_STAGES[stage];
+    const provider = settings[info.providerKey];
+    const saved =
+      info.providerKey === "ocrProvider"
+        ? savedProviders.ocr
+        : info.providerKey === "tlProvider"
+          ? savedProviders.tl
+          : savedProviders.qa;
+    return (
+      <OrderedModelList
+        id={`${stage}-fallback-models`}
+        label={info.label}
+        helperText={FALLBACK_HELP}
+        emptyText={
+          stage === "tl"
+            ? "None. With fallback models on, a failed job tries the Settings model only."
+            : "None."
+        }
+        value={settings[info.settingsKey] ?? []}
+        options={settings.providerModelsMap?.[provider]?.[info.task] ?? []}
+        primary={settings[info.modelKey]}
+        disabledReason={
+          saved !== undefined && provider !== saved
+            ? "This list belongs to the saved provider. Save the provider change first, then choose its models."
+            : null
+        }
+        onAddCustom={
+          provider && provider !== "local"
+            ? (add) =>
+                setCustomRequest({ provider, task: info.task, apply: add })
+            : undefined
+        }
+        noteFor={(id) => modelNote(syncStatus, provider, id)}
+        onChange={(next) => handleChange(info.settingsKey, next)}
+      />
+    );
   };
 
   return (
@@ -528,10 +636,13 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                         )
                       )}
                     </Select>
+                    {missingHelper(settings.ocrProvider, settings.ocrModel)}
                   </FormControl>
                 );
               })()}
             </Grid>
+
+            <Grid size={12}>{fallbackList("ocr")}</Grid>
 
             <Grid size={{ xs: 12, sm: 6 }}>
               <TextField
@@ -664,6 +775,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                     settings.tlModel,
                   )}
                 </Select>
+                {missingHelper(settings.tlProvider, settings.tlModel)}
               </FormControl>
             </Grid>
 
@@ -676,6 +788,8 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChange={(effort) => handleChange("tlReasoningEffort", effort)}
               />
             </Grid>
+
+            <Grid size={12}>{fallbackList("tl")}</Grid>
 
             <Grid size={12}>
               <OrderedModelList
@@ -704,6 +818,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                         })
                     : undefined
                 }
+                noteFor={(id) => modelNote(syncStatus, settings.tlProvider, id)}
                 onChange={(next) =>
                   handleChange("tlRefusalFallbackModels", next)
                 }
@@ -855,6 +970,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                     settings.qaLlmModel,
                   )}
                 </Select>
+                {missingHelper(settings.qaProvider, settings.qaLlmModel)}
               </FormControl>
             </Grid>
 
@@ -896,6 +1012,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                     settings.qaVlmModel,
                   )}
                 </Select>
+                {missingHelper(settings.qaProvider, settings.qaVlmModel)}
               </FormControl>
             </Grid>
 
@@ -908,6 +1025,8 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChange={(effort) => handleChange("qaReasoningEffort", effort)}
               />
             </Grid>
+
+            <Grid size={12}>{fallbackList("qaLlm")}</Grid>
 
             <Grid size={12}>
               <OrderedModelList
@@ -936,6 +1055,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                         })
                     : undefined
                 }
+                noteFor={(id) => modelNote(syncStatus, settings.qaProvider, id)}
                 onChange={(next) => handleChange("qaVlmFallbackModels", next)}
               />
             </Grid>
@@ -1194,6 +1314,26 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   <MenuItem value="false">Disabled</MenuItem>
                 </Select>
               </FormControl>
+            </Grid>
+
+            <Grid size={12}>
+              <Typography
+                variant="overline"
+                sx={{
+                  color: "text.disabled",
+                  display: "block",
+                  borderTop: 1,
+                  borderColor: "divider",
+                  pt: 1,
+                }}
+              >
+                Model Catalog
+              </Typography>
+              <ModelSyncPanel
+                status={syncStatus}
+                syncing={syncing}
+                onSync={() => void handleModelSync()}
+              />
             </Grid>
 
             <Grid size={12}>

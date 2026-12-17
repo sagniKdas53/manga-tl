@@ -293,6 +293,7 @@ describe("ChapterGallery Component", () => {
           cleanupHaloGrow: null,
           useFallbackModels: null,
           tlRefusalFallbackModels: null,
+          fallbackModels: {},
         }),
       });
       expect(mockSetSelectedChapter).toHaveBeenCalled();

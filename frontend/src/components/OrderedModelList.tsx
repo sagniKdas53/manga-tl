@@ -1,5 +1,6 @@
 import React from "react";
 import Box from "@mui/material/Box";
+import Chip from "@mui/material/Chip";
 import FormControl from "@mui/material/FormControl";
 import FormHelperText from "@mui/material/FormHelperText";
 import IconButton from "@mui/material/IconButton";
@@ -13,6 +14,7 @@ import CloseIcon from "@mui/icons-material/Close";
 import { modelOptionLabel } from "../modelPricing";
 import type { ModelEntry } from "../types";
 import { CUSTOM_MODEL_VALUE } from "../utils/customModels";
+import type { ModelNote } from "../utils/modelSync";
 
 /**
  * An ordered list of exact catalog model IDs (refusal plan §4): the refusal alternates beside the
@@ -24,6 +26,9 @@ import { CUSTOM_MODEL_VALUE } from "../utils/customModels";
  * kept and marked, not dropped: during a catalog outage the saved choice survives, and the backend
  * refuses new unvalidated IDs (custom ones too, so "Custom model ID…" waits for the catalog).
  * The order is the preference: the worker uses the first eligible entry only.
+ *
+ * Model sync (#440): `noteFor` badges an entry its provider no longer lists ("Not listed", then
+ * "Retired" once its two days are up and the clean-up has run).
  */
 const OrderedModelList: React.FC<{
   id: string;
@@ -43,6 +48,8 @@ const OrderedModelList: React.FC<{
    * (`CustomModelDialog`). Absent where custom IDs make no sense (the local provider).
    */
   onAddCustom?: (add: (id: string) => void) => void;
+  /** A badge for an entry the provider no longer lists. */
+  noteFor?: (modelId: string) => ModelNote | null;
   onChange: (next: string[]) => void;
 }> = ({
   id,
@@ -54,6 +61,7 @@ const OrderedModelList: React.FC<{
   primary,
   disabledReason = null,
   onAddCustom,
+  noteFor,
   onChange,
 }) => {
   const byId = new Map(options.map((m) => [m.id, m]));
@@ -115,6 +123,18 @@ const OrderedModelList: React.FC<{
                       " (availability unknown)"}
                     {modelId === primary && " (the primary itself, skipped)"}
                   </Box>
+                  {(() => {
+                    const note = noteFor?.(modelId);
+                    return note ? (
+                      <Chip
+                        size="small"
+                        label={note.label}
+                        color={note.color}
+                        title={note.title}
+                        variant="outlined"
+                      />
+                    ) : null;
+                  })()}
                   <IconButton
                     size="small"
                     aria-label={`Move ${modelId} up`}

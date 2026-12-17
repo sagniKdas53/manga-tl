@@ -25,6 +25,14 @@ import CustomModelDialog, {
 } from "./CustomModelDialog";
 import { renderModelOptions } from "./modelOptions";
 import OrderedModelList from "./OrderedModelList";
+import {
+  FALLBACK_HELP,
+  FALLBACK_STAGE_ORDER,
+  FALLBACK_STAGES,
+  type FallbackOverrides,
+  type FallbackStage,
+} from "../utils/fallbackLists";
+import { modelNote, useModelSyncStatus } from "../utils/modelSync";
 
 const QA_MODES = ["auto", "llm", "vlm", "hybrid", "none"];
 
@@ -56,6 +64,11 @@ export interface ModelOverridesValue {
    * list; [] means none.
    */
   tlRefusalFallbackModels: string[] | null;
+  /**
+   * Model sync (#441): own "models to try next" lists per stage. A stage left out inherits; []
+   * means none.
+   */
+  fallbackModels: FallbackOverrides;
 }
 
 /**
@@ -91,6 +104,13 @@ export interface InheritedModelSettings {
    * translation provider, unlike System Settings' list, which belongs to one provider.
    */
   tlRefusalFallbackModelsFromSeries?: boolean;
+  /**
+   * The parent's resolved fallback lists per stage (series list ?? System Settings' list for the
+   * inherited provider). A stage left out is unknown here (another provider's Settings list).
+   */
+  fallbackModels?: FallbackOverrides;
+  /** Stages whose inherited list is a series' own, which applies whatever the provider. */
+  fallbackModelsFromSeries?: Partial<Record<FallbackStage, boolean>>;
 }
 
 interface ModelOverridesAccordionProps {
@@ -119,6 +139,8 @@ interface ModelOverridesAccordionProps {
    * inherits the series' list and can set its own afterwards.
    */
   showRefusalList?: boolean;
+  /** Show the four "models to try next" lists (default true). Archive import hides them too. */
+  showFallbackLists?: boolean;
 }
 
 const isCapabilityMissing = (
@@ -186,6 +208,7 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
   useResolvedQaModeForDisable = true,
   token,
   showRefusalList = true,
+  showFallbackLists = true,
 }) => {
   const [customRequest, setCustomRequest] =
     React.useState<CustomModelRequest | null>(null);
@@ -296,7 +319,13 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
     ocrTextAngle,
     cleanupHaloGrow,
     tlRefusalFallbackModels,
+    fallbackModels,
   } = value;
+  // Badges for models a provider no longer lists; fetched once the accordion is opened.
+  const { status: syncStatus } = useModelSyncStatus(
+    token,
+    expanded && showFallbackLists,
+  );
 
   const providers = settings?.activeProviders || [];
   const ocrProviders = settings?.activeOcrProviders || [];
@@ -321,8 +350,11 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
     (ocrMergeThreshold !== null ? 1 : 0) +
     (ocrTextAngle !== null ? 1 : 0) +
     (cleanupHaloGrow !== null ? 1 : 0) +
-    (tlRefusalFallbackModels !== null ? 1 : 0);
-  const inheritedCount = overrideFields.length + 5 - overriddenCount;
+    (tlRefusalFallbackModels !== null ? 1 : 0) +
+    FALLBACK_STAGE_ORDER.filter((stage) => fallbackModels[stage] !== undefined)
+      .length;
+  const inheritedCount =
+    overrideFields.length + 5 + FALLBACK_STAGE_ORDER.length - overriddenCount;
   const effectiveMergeThreshold =
     ocrMergeThreshold ??
     inherited.ocrMergeThreshold ??
@@ -407,6 +439,120 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
         : `Inherited: ${inheritedRefusalList.join(", ")}`;
   const effectiveCleanupMode =
     cleanupMode || inherited.cleanupMode || settings?.cleanupMode || "auto";
+
+  const inheritedQaProv =
+    inherited.qaProvider || settings?.qaProvider || "openrouter";
+  const stageProvider: Record<FallbackStage, string> = {
+    ocr: effOcrProv,
+    tl: effTlProv,
+    qaLlm: effQaProv,
+    qaVlm: effQaProv,
+  };
+  const inheritedStageProvider: Record<FallbackStage, string> = {
+    ocr: inherited.ocrProvider || settings?.ocrProvider || "openrouter",
+    tl: inheritedTlProv,
+    qaLlm: inheritedQaProv,
+    qaVlm: inheritedQaProv,
+  };
+  const stagePrimary: Record<FallbackStage, string | undefined> = {
+    ocr: ocrModel || inherited.ocrModel || settings?.ocrModel,
+    tl: tlModel || inherited.tlModel || settings?.tlModel,
+    qaLlm: qaLlmModel || inherited.qaLlmModel || settings?.qaLlmModel,
+    qaVlm: qaVlmModel || inherited.qaVlmModel || settings?.qaVlmModel,
+  };
+
+  /** A stage's "models to try next" row (#441): inherited text, or the scope's own list. */
+  const fallbackRow = (stage: FallbackStage) => {
+    const info = FALLBACK_STAGES[stage];
+    const own = fallbackModels[stage];
+    const provider = stageProvider[stage];
+    // System Settings' list belongs to one provider; a series' own list applies to any.
+    const inheritedList =
+      inherited.fallbackModelsFromSeries?.[stage] ||
+      provider === inheritedStageProvider[stage]
+        ? inherited.fallbackModels?.[stage]
+        : undefined;
+    const inheritedText =
+      inheritedList === undefined
+        ? `Inherited: the list saved for ${provider} in System Settings.`
+        : inheritedList.length === 0
+          ? "Inherited: none."
+          : `Inherited: ${inheritedList.join(", ")}`;
+    const setStage = (next: string[] | null) => {
+      const copy: FallbackOverrides = { ...fallbackModels };
+      if (next === null) delete copy[stage];
+      else copy[stage] = next;
+      onChange("fallbackModels", copy);
+    };
+    return (
+      <Box
+        key={stage}
+        sx={{ ...fieldBoxSx, gridColumn: "1 / -1" }}
+      >
+        {own === undefined ? (
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Typography
+              component="p"
+              sx={{ fontSize: "13px", fontWeight: 600, mb: 0.5 }}
+            >
+              {info.label}
+            </Typography>
+            <Typography
+              component="p"
+              sx={{ fontSize: "12px", color: "text.secondary", mb: 0.5 }}
+            >
+              {inheritedText}
+            </Typography>
+            <Button
+              size="small"
+              aria-label={`Set ${info.label} here`}
+              onClick={() => setStage(inheritedList ? [...inheritedList] : [])}
+            >
+              Set a list here
+            </Button>
+          </Box>
+        ) : (
+          <>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+              <OrderedModelList
+                id={`override-${stage}-fallback-models`}
+                label={info.label}
+                helperText={`Overrides the inherited list. ${FALLBACK_HELP}`}
+                emptyText="None at this level."
+                value={own}
+                options={withRegistered(
+                  provider,
+                  info.task,
+                  settings?.providerModelsMap?.[provider]?.[info.task] ?? [],
+                )}
+                primary={stagePrimary[stage]}
+                onAddCustom={
+                  provider && provider !== "local"
+                    ? (add) =>
+                        setCustomRequest({
+                          provider,
+                          task: info.task,
+                          apply: add,
+                        })
+                    : undefined
+                }
+                noteFor={(id) => modelNote(syncStatus, provider, id)}
+                onChange={(next) => setStage(next)}
+              />
+            </Box>
+            <IconButton
+              aria-label={`Clear ${info.label} override`}
+              size="small"
+              sx={{ mt: 0.5 }}
+              onClick={() => setStage(null)}
+            >
+              <CloseIcon fontSize="small" />
+            </IconButton>
+          </>
+        )}
+      </Box>
+    );
+  };
 
   return (
     <Accordion
@@ -648,6 +794,7 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
             </IconButton>
           )}
         </Box>
+        {showFallbackLists && fallbackRow("ocr")}
         <Typography
           variant="overline"
           sx={{
@@ -928,6 +1075,10 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
             </IconButton>
           )}
         </Box>
+        {showFallbackLists &&
+          (["tl", "qaLlm", "qaVlm"] as const).map((stage) =>
+            fallbackRow(stage),
+          )}
         {showRefusalList && (
           <Box sx={{ ...fieldBoxSx, gridColumn: "1 / -1" }}>
             {tlRefusalFallbackModels === null ? (
@@ -981,6 +1132,7 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
                             })
                         : undefined
                     }
+                    noteFor={(id) => modelNote(syncStatus, effTlProv, id)}
                     onChange={(next) =>
                       onChange("tlRefusalFallbackModels", next)
                     }
