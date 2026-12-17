@@ -94,6 +94,8 @@ PORTED = {
     "PUT /api/settings",
     "GET /api/settings/validate",
     "PUT /api/settings/custom-models",
+    "GET /api/settings/models",
+    "POST /api/settings/models/sync",
     # notifications/realtime (Phase 3 begins)
     "GET /api/notifications/stream",
     "POST /api/notifications/ticket",

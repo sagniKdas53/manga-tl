@@ -18,6 +18,7 @@ pub mod layer_ops;
 pub mod layer_tree;
 pub mod logging;
 pub mod minio;
+pub mod model_sync;
 pub mod models;
 pub mod overlap_shrink;
 pub mod page_freshness;
