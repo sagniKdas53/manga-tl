@@ -139,6 +139,17 @@ pub fn validation_failed(instance: &str, field_errors: Vec<(&str, &str)>) -> Res
 }
 
 /// AccessDeniedException (@PreAuthorize) → authenticated-but-insufficient → 403.
+/// 502: a service this request relies on (the worker) could not do its part.
+pub fn bad_gateway(detail: &str, instance: &str) -> Response {
+    problem_response(
+        StatusCode::BAD_GATEWAY,
+        "Bad Gateway",
+        detail,
+        instance,
+        Some(json!({ "timestamp": java_instant_now() })),
+    )
+}
+
 pub fn access_denied(instance: &str) -> Response {
     problem_response(
         StatusCode::FORBIDDEN,

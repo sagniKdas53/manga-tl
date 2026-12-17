@@ -36,6 +36,17 @@ The paid entries are curated by hand, each with a `tier`:
 
 Each stage (OCR, translation, text QA, vision QA) has an ordered list of models to try next, set in Settings per provider and overridable per series and chapter (`fallbackModels`). It is separate from the translation refusal list, which is for declines. With "Use fallback models" on, a job tries its model, then its list, then the Settings model. The `OCR_VLM_MODEL_LIST`, `TL_LLM_MODEL_LIST` (+ `TL_FALLBACK_MODEL`), `QA_LLM_MODEL_LIST` and `QA_VLM_FALLBACK_MODELS` env vars only seed a provider's list until one is saved in Settings. Apply `database/migrations/2026-12-17-fallback-model-overrides.sql` to an existing database.
 
+### Model sync
+
+After each catalog refresh (daily, or **Sync models now** in Settings) the worker stores the model IDs each provider lists, and the backend checks every model a setting names: the Settings models and lists, each series' and chapter's models and lists, and the refusal lists.
+
+- A model the provider no longer lists is noted (`model_tombstones`) and the editors get a notification. The worker skips it in a chain while a later model is left.
+- Still missing after `MODEL_RETIRE_AFTER_HOURS` (48): it is retired. Where it was the pick, the next listed model of that stage's fallback list takes its place; it leaves every fallback list. Where no fallback is left, nothing changes and the notification asks for a new model.
+- A model that comes back is forgotten. Custom model IDs are reported, never changed.
+- Jobs, receipts and exports keep the name of the model that ran.
+
+`GET /api/settings/models` shows the last refresh and check and every missing model with where it is named. Apply `database/migrations/2026-12-17-model-tombstones.sql` to an existing database.
+
 ---
 
 ## Prompts & Response Processing

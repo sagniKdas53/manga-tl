@@ -189,6 +189,8 @@ services:
       # Set it to false to go back to the stored roles (admin / translator / viewer).
       - SELF_HOSTED_ADMIN=${SELF_HOSTED_ADMIN:-true}
       - WORKER_URLS=${WORKER_URLS:-http://worker:8000}
+      # Model sync (#440): a model the live catalog has left out this long is replaced by its fallback.
+      - MODEL_RETIRE_AFTER_HOURS=${MODEL_RETIRE_AFTER_HOURS:-48}
       - WORKER_POLL_MS=${WORKER_POLL_MS:-2000}
       - RENDER_DEBOUNCE_SECONDS=${RENDER_DEBOUNCE_SECONDS:-30}
       # Editor edits and Export render through it directly (render_now.rs), not the worker queue.

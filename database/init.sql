@@ -624,6 +624,21 @@ CREATE TABLE public.system_settings (
 
 ALTER TABLE public.system_settings OWNER TO tladmin;
 
+-- Model sync (#440): models a setting names that the provider's live catalog no longer lists.
+-- first/last_missing_at are the catalog fetch times that first and last showed it missing;
+-- retired_at is set once it has been missing for MODEL_RETIRE_AFTER_HOURS (48 h).
+CREATE TABLE public.model_tombstones (
+    provider character varying(64) NOT NULL,
+    model character varying(255) NOT NULL,
+    first_missing_at timestamp(6) with time zone NOT NULL,
+    last_missing_at timestamp(6) with time zone NOT NULL,
+    retired_at timestamp(6) with time zone,
+    CONSTRAINT model_tombstones_pkey PRIMARY KEY (provider, model)
+);
+
+
+ALTER TABLE public.model_tombstones OWNER TO tladmin;
+
 CREATE TABLE public.model_rates (
     model_id character varying(255) NOT NULL,
     provider character varying(255),

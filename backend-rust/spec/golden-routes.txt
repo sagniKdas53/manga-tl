@@ -89,4 +89,6 @@ GET     /api/settings  []
 PUT     /api/settings  [] body
 GET     /api/settings/validate  [] 
 PUT     /api/settings/custom-models  [] body
+GET     /api/settings/models  [] 
+POST    /api/settings/models/sync  [] 
 GET /api/jobs/{id}

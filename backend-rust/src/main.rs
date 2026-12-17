@@ -109,6 +109,8 @@ async fn main() {
         state.redis.as_ref().map(std::sync::Arc::clone),
         std::sync::Arc::clone(&state.providers),
     );
+    // Model sync (#440): check the models settings name after each catalog refresh.
+    manga_backend::model_sync::spawn_model_sync(state.clone());
 
     // 0.0.0.0 = listen on all interfaces, same as Tomcat does inside its container.
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
