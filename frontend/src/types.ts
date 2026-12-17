@@ -35,6 +35,10 @@ export interface Series {
   resolvedUseFallbackModels?: boolean;
   /** Refusal plan §4: own "models to try when a model refuses"; null inherits, [] is none. */
   tlRefusalFallbackModels?: string[] | null;
+  /** Model sync (#441): own fallback lists per stage; a stage left out inherits. */
+  fallbackModels?: Partial<
+    Record<"ocr" | "tl" | "qaLlm" | "qaVlm", string[] | null>
+  > | null;
   createdAt?: string;
   updatedAt?: string;
   /** #226: a one-shot is a series holding exactly one chapter. */
@@ -93,6 +97,14 @@ export interface Chapter {
    * resolved primary (utils/retryAvailability.ts).
    */
   resolvedTlRefusalFallbackModels?: string[];
+  /** Model sync (#441): own fallback lists per stage; a stage left out inherits. */
+  fallbackModels?: Partial<
+    Record<"ocr" | "tl" | "qaLlm" | "qaVlm", string[] | null>
+  > | null;
+  /** Every stage's list as the chapter's jobs resolve it. */
+  resolvedFallbackModels?: Partial<
+    Record<"ocr" | "tl" | "qaLlm" | "qaVlm", string[] | null>
+  >;
   useContextMemory?: boolean;
   pageCount?: number;
   createdAt?: string;
@@ -367,6 +379,12 @@ export interface SystemSettingsDto {
   tlRefusalFallbackModels?: string[];
   /** Vision QA alternates, in order, for `qaProvider`. Same rules. */
   qaVlmFallbackModels?: string[];
+  /** Model sync (#441): OCR models to try next, in order, for `ocrProvider`. Same rules. */
+  ocrFallbackModels?: string[];
+  /** Translation models to try next, for `tlProvider` (not the refusal list). */
+  tlFallbackModels?: string[];
+  /** Text QA models to try next, for `qaProvider`. */
+  qaLlmFallbackModels?: string[];
   /**
    * Refusal plan §6: reasoning effort for translation calls (see `utils/reasoningEfforts`), or ""
    * for the model's default. The worker applies it only to models that publish reasoning controls.

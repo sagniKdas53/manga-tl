@@ -111,11 +111,12 @@ describe("CreateChapterDialog", () => {
       />,
     );
     fireEvent.click(screen.getByText("Model Overrides (Optional)"));
+    // The refusal row and the translation fallback row (#441) both say so.
     expect(
-      await screen.findByText(
+      await screen.findAllByText(
         "Inherited: the list saved for gemini in System Settings.",
       ),
-    ).toBeInTheDocument();
+    ).toHaveLength(2);
     expect(screen.queryByText("Inherited: global-alt")).not.toBeInTheDocument();
   });
 

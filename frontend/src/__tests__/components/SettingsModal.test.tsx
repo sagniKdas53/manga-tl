@@ -1,4 +1,10 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import SettingsModal from "../../components/SettingsModal";
 import { safeFetch } from "../../utils";
@@ -12,6 +18,13 @@ vi.mock("../../components/ToastContext", () => ({
 
 vi.mock("../../utils", () => ({
   safeFetch: vi.fn(),
+}));
+
+// Model sync status has its own tests (ModelSyncPanel); here it must not take the mocked answers
+// the settings GET and PUT are queued for.
+vi.mock("../../utils/modelSync", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../utils/modelSync")>()),
+  useModelSyncStatus: () => ({ status: null, syncing: false, sync: vi.fn() }),
 }));
 
 describe("SettingsModal", () => {
@@ -159,9 +172,9 @@ describe("SettingsModal", () => {
 
     expect(screen.getByText("System Settings")).toBeInTheDocument();
     // 16 comboboxes: Global OCR Provider, Global OCR Model, Angle Tilted Text, Global TL Provider, Global TL Model, Ask Models to Flag Refusals, Global QA Provider, QA Mode, Global QA LLM Model, Global QA VLM Model, Vision QA Shows, Region That Can't Be Cropped, Cleanup Mode, Erase Text Outlines, OpenRouter Routing Strategy, Use Fallback Models
-    // Two of them add a model to the refusal and vision-QA alternate lists, and two pick the
-    // translation and QA reasoning efforts.
-    expect(screen.getAllByRole("combobox")).toHaveLength(20);
+    // Five add a model to a list (OCR, translation and text QA fallbacks, the refusal and
+    // vision-QA alternates), and two pick the translation and QA reasoning efforts.
+    expect(screen.getAllByRole("combobox")).toHaveLength(23);
   });
 
   it(
@@ -242,11 +255,13 @@ describe("SettingsModal", () => {
     });
 
     const selects = screen.getAllByRole("combobox");
-    // 0=OCR Provider, 1=OCR Model, 2=Angle Tilted Text, 3=TL Provider, 4=TL Model,
-    // 5=TL Reasoning Effort, 6=Add a refusal alternate, 7=Ask Models to Flag Refusals,
-    // 8=QA Provider, 9=QA Mode, 10=QA LLM Model, 11=QA VLM Model, 12=QA Reasoning Effort,
-    // 13=Add a vision alternate, 14=Vision QA Shows, 15=Region That Can't Be Cropped, then Cleanup, Erase Text Outlines, Routing Strategy and
-    // Use Fallback Models. Captured once, so the indexes hold after a list editor locks.
+    // 0=OCR Provider, 1=OCR Model, 2=Add an OCR fallback, 3=Angle Tilted Text, 4=TL Provider,
+    // 5=TL Model, 6=TL Reasoning Effort, 7=Add a TL fallback, 8=Add a refusal alternate,
+    // 9=Ask Models to Flag Refusals, 10=QA Provider, 11=QA Mode, 12=QA LLM Model,
+    // 13=QA VLM Model, 14=QA Reasoning Effort, 15=Add a text QA fallback, 16=Add a vision
+    // alternate, 17=Vision QA Shows, 18=Region That Can't Be Cropped, then Cleanup, Erase Text
+    // Outlines, Routing Strategy and Use Fallback Models. Captured once, so the indexes hold
+    // after a list editor locks.
     const change = (idx: number, option: string) => {
       fireEvent.mouseDown(selects[idx]);
       fireEvent.click(
@@ -260,11 +275,11 @@ describe("SettingsModal", () => {
 
     change(0, "local");
     // OCR Model is disabled when provider is local — skip and change TL/QA instead
-    change(3, "openai");
-    change(4, "meta-llama/llama-3-8b-instruct:free");
-    change(8, "gemini");
-    change(10, "deepseek/deepseek-v4-flash");
-    change(11, "qwen/qwen3-vl-8b-instruct");
+    change(4, "openai");
+    change(5, "meta-llama/llama-3-8b-instruct:free");
+    change(10, "gemini");
+    change(12, "deepseek/deepseek-v4-flash");
+    change(13, "qwen/qwen3-vl-8b-instruct");
 
     const saveButton = screen.getByRole("button", { name: /save settings/i });
     fireEvent.click(saveButton);
@@ -530,6 +545,12 @@ describe("SettingsModal", () => {
         expect(screen.queryByText("Loading settings...")).toBeNull();
       });
     };
+    const refusalAdd = () =>
+      within(
+        screen.getByRole("group", {
+          name: "Models to try when a model refuses",
+        }),
+      ).getByRole("combobox", { name: "Add a model" });
     const savedBody = async () => {
       fireEvent.click(screen.getByRole("button", { name: /save settings/i }));
       await waitFor(() => expect(mockOnClose).toHaveBeenCalled());
@@ -562,6 +583,26 @@ describe("SettingsModal", () => {
       ]);
     });
 
+    it("edits and saves each stage's fallback list (#441)", async () => {
+      await open({
+        ocrFallbackModels: ["google/gemini-3.1-flash-lite"],
+        tlFallbackModels: [],
+        qaLlmFallbackModels: ["deepseek/deepseek-v4-flash"],
+      });
+      expect(
+        screen.getByRole("list", { name: "Text QA models to try next" }),
+      ).toHaveTextContent("deepseek/deepseek-v4-flash");
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Remove google/gemini-3.1-flash-lite",
+        }),
+      );
+      const body = await savedBody();
+      expect(body.ocrFallbackModels).toEqual([]);
+      expect(body.tlFallbackModels).toEqual([]);
+      expect(body.qaLlmFallbackModels).toEqual(["deepseek/deepseek-v4-flash"]);
+    });
+
     it("sends a saved empty list as an empty array", async () => {
       await open({
         tlRefusalFallbackModels: ["meta-llama/llama-3-8b-instruct:free"],
@@ -579,7 +620,7 @@ describe("SettingsModal", () => {
 
     it("adds catalog models, shown with their price, then a custom ID", async () => {
       await open({ tlRefusalFallbackModels: [] });
-      const add = screen.getAllByRole("combobox", { name: "Add a model" })[0];
+      const add = refusalAdd();
       fireEvent.mouseDown(add);
       const options = screen.getAllByRole("option").map((o) => o.textContent);
       expect(options).toHaveLength(3);
@@ -601,9 +642,7 @@ describe("SettingsModal", () => {
             ? { ok: true, json: async () => JSON.parse(String(init?.body)) }
             : loaded!(url, init),
       );
-      fireEvent.mouseDown(
-        screen.getAllByRole("combobox", { name: "Add a model" })[0],
-      );
+      fireEvent.mouseDown(refusalAdd());
       fireEvent.click(screen.getByRole("option", { name: "Custom model ID…" }));
       fireEvent.change(await screen.findByLabelText("Model ID"), {
         target: { value: "stealth/space-bunny-alpha" },
@@ -644,12 +683,13 @@ describe("SettingsModal", () => {
 
     it("waits for a provider change to be saved before editing its list", async () => {
       await open({ tlRefusalFallbackModels: ["gemini-1.5-pro"] });
-      // The provider Select carries no label association; it is the fourth combobox.
-      fireEvent.mouseDown(screen.getAllByRole("combobox")[3]);
+      // The provider Select carries no label association; it is the fifth combobox.
+      fireEvent.mouseDown(screen.getAllByRole("combobox")[4]);
       fireEvent.click(screen.getByRole("option", { name: "openai" }));
+      // Both translation lists (fallback and refusal) wait.
       expect(
-        screen.getByText(/Save the provider change first/),
-      ).toBeInTheDocument();
+        screen.getAllByText(/Save the provider change first/),
+      ).toHaveLength(2);
       expect(
         screen.getByRole("button", { name: "Remove gemini-1.5-pro" }),
       ).toBeDisabled();
