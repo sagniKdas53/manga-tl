@@ -68,6 +68,9 @@ pub struct SeriesDto {
     /// Refusal plan §4: this series' own refusal alternates. NULL inherits System Settings; an
     /// empty list means none.
     pub tlRefusalFallbackModels: Option<Vec<String>>,
+    /// Model sync (#441): this series' own fallback lists per stage (`ocr`, `tl`, `qaLlm`,
+    /// `qaVlm`). A stage that is absent inherits System Settings; `[]` means none.
+    pub fallbackModels: Option<crate::settings::FallbackOverrides>,
     pub createdAt: chrono::DateTime<chrono::Utc>,
     pub updatedAt: chrono::DateTime<chrono::Utc>,
     /// #226: `series` or `oneshot`.
@@ -128,6 +131,11 @@ pub struct ChapterDto {
     /// region redo's job snapshot will carry. The inspectors read it to decide whether "Try
     /// another model" can run (refusal plan §4), so they use the worker's own decision.
     pub resolvedTlRefusalFallbackModels: Vec<String>,
+    /// Model sync (#441): this chapter's own fallback lists per stage; absent stages inherit.
+    pub fallbackModels: Option<crate::settings::FallbackOverrides>,
+    /// The fallback list of each stage for the chapter's resolved providers, as its jobs resolve
+    /// them before the Settings model is added as the last rung. Every stage is present.
+    pub resolvedFallbackModels: crate::settings::FallbackOverrides,
     pub pageCount: i64,
     pub createdAt: chrono::DateTime<chrono::Utc>,
     pub updatedAt: chrono::DateTime<chrono::Utc>,
@@ -247,6 +255,7 @@ fn to_series_dto(
         useFallbackModels: s.use_fallback_models,
         resolvedUseFallbackModels: resolved_use_fallback,
         tlRefusalFallbackModels: s.tl_refusal_fallback_models.as_ref().map(|l| l.0.clone()),
+        fallbackModels: s.fallback_models.as_ref().map(|l| l.0.clone()),
         createdAt: s.created_at,
         updatedAt: s.updated_at,
         // Empty only when the row was read before the upgrade script added the column.
@@ -395,6 +404,28 @@ async fn to_chapter_dto(
     )
     .await;
 
+    // Model sync (#441): each stage's list for the chapter's resolved provider of that stage.
+    let chapter_lists = chapter.fallback_models.as_ref().map(|l| &l.0);
+    let series_lists = series.and_then(|s| s.fallback_models.as_ref().map(|l| &l.0));
+    let mut resolved_fallback = crate::settings::FallbackOverrides::default();
+    for (stage, provider) in [
+        (crate::settings::FallbackStage::Ocr, &ocr_prov),
+        (crate::settings::FallbackStage::Tl, &tl_prov),
+        (crate::settings::FallbackStage::QaLlm, &qa_prov),
+        (crate::settings::FallbackStage::QaVlm, &qa_prov),
+    ] {
+        let list = crate::settings::resolve_fallback_list(
+            &state.pool,
+            g,
+            stage,
+            provider,
+            chapter_lists,
+            series_lists,
+        )
+        .await;
+        *resolved_fallback.get_mut(stage) = Some(list);
+    }
+
     ChapterDto {
         id: chapter.id,
         seriesId: chapter.series_id.into(),
@@ -429,6 +460,8 @@ async fn to_chapter_dto(
             .as_ref()
             .map(|l| l.0.clone()),
         resolvedTlRefusalFallbackModels: resolved_refusal_list,
+        fallbackModels: chapter.fallback_models.as_ref().map(|l| l.0.clone()),
+        resolvedFallbackModels: resolved_fallback,
         pageCount: page_count(&state.pool, chapter.id).await,
         createdAt: chapter.created_at,
         updatedAt: chapter.updated_at,
@@ -502,6 +535,11 @@ pub struct SeriesInput {
     /// Refusal plan §4: ordered refusal alternates; NULL (absent) = inherit, [] = none.
     #[serde(default)]
     pub tlRefusalFallbackModels: Option<Vec<String>>,
+    /// Model sync (#441): per-stage fallback lists. Absent leaves the saved lists alone (a client
+    /// that predates the field must not wipe them); `null` inherits every stage; an object sets
+    /// them, a stage it leaves out inheriting.
+    #[serde(default, deserialize_with = "crate::settings::double_option")]
+    pub fallbackModels: Option<Option<crate::settings::FallbackOverrides>>,
 }
 
 #[derive(Deserialize)]
@@ -546,6 +584,11 @@ pub struct ChapterInput {
     /// Refusal plan §4: ordered refusal alternates; NULL (absent) = inherit, [] = none.
     #[serde(default)]
     pub tlRefusalFallbackModels: Option<Vec<String>>,
+    /// Model sync (#441): per-stage fallback lists. Absent leaves the saved lists alone (a client
+    /// that predates the field must not wipe them); `null` inherits every stage; an object sets
+    /// them, a stage it leaves out inheriting.
+    #[serde(default, deserialize_with = "crate::settings::double_option")]
+    pub fallbackModels: Option<Option<crate::settings::FallbackOverrides>>,
 }
 
 #[derive(Deserialize)]
@@ -633,9 +676,9 @@ pub async fn create_series(
          source_language, target_language, reading_direction, ocr_provider, ocr_model, \
          tl_provider, tl_model, qa_provider, qa_llm_model, qa_vlm_model, qa_mode, \
          routing_strategy, use_fallback_models, created_by, cleanup_mode, ocr_merge_threshold, \
-         ocr_text_angle, cleanup_halo_grow, tl_refusal_fallback_models) \
+         ocr_text_angle, cleanup_halo_grow, tl_refusal_fallback_models, fallback_models) \
          VALUES ($1, now(), now(), $2, $3, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
-                 $14, $15, $16, $17, $18, $19, $20, $21) RETURNING *",
+                 $14, $15, $16, $17, $18, $19, $20, $21, $22) RETURNING *",
     )
     .bind(Uuid::new_v4())
     .bind(dto.title.clone())
@@ -659,6 +702,9 @@ pub async fn create_series(
     .bind(dto.cleanupHaloGrow)
     .bind(crate::settings::refusal_list_override(
         &dto.tlRefusalFallbackModels,
+    ))
+    .bind(crate::settings::fallback_overrides(
+        &dto.fallbackModels.clone().flatten(),
     ))
     .fetch_one(&state.pool)
     .await
@@ -814,6 +860,7 @@ pub async fn update_series(
          qa_vlm_model = $12, qa_mode = $13, routing_strategy = $14, \
          use_fallback_models = $15, cleanup_mode = $16, ocr_merge_threshold = $17, \
          ocr_text_angle = $18, cleanup_halo_grow = $19, tl_refusal_fallback_models = $20, \
+         fallback_models = CASE WHEN $21 THEN $22 ELSE fallback_models END, \
          updated_at = now() WHERE id = $1 RETURNING *",
     )
     .bind(id)
@@ -837,6 +884,10 @@ pub async fn update_series(
     .bind(dto.cleanupHaloGrow)
     .bind(crate::settings::refusal_list_override(
         &dto.tlRefusalFallbackModels,
+    ))
+    .bind(dto.fallbackModels.is_some())
+    .bind(crate::settings::fallback_overrides(
+        &dto.fallbackModels.clone().flatten(),
     ))
     .fetch_optional(&state.pool)
     .await
@@ -1008,9 +1059,10 @@ async fn insert_chapter(
         "INSERT INTO chapters (id, created_at, updated_at, series_id, chapter_number, title, \
          ocr_provider, ocr_model, tl_provider, tl_model, qa_provider, qa_llm_model, \
          qa_vlm_model, qa_mode, routing_strategy, use_context_memory, use_fallback_models, cleanup_mode, \
-         ocr_merge_threshold, ocr_text_angle, cleanup_halo_grow, tl_refusal_fallback_models) \
+         ocr_merge_threshold, ocr_text_angle, cleanup_halo_grow, tl_refusal_fallback_models, \
+         fallback_models) \
          VALUES ($1, now(), now(), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, \
-                 $19, $20) \
+                 $19, $20, $21) \
          RETURNING *",
     )
     .bind(Uuid::new_v4())
@@ -1033,6 +1085,9 @@ async fn insert_chapter(
     .bind(dto.ocrTextAngle)
     .bind(dto.cleanupHaloGrow)
     .bind(crate::settings::refusal_list_override(&dto.tlRefusalFallbackModels))
+    .bind(crate::settings::fallback_overrides(
+        &dto.fallbackModels.clone().flatten(),
+    ))
     .fetch_one(&mut **tx)
     .await
 }
@@ -1189,7 +1244,8 @@ pub async fn update_chapter(
          qa_llm_model = $9, qa_vlm_model = $10, qa_mode = $11, routing_strategy = $12, \
          use_fallback_models = $13, use_context_memory = COALESCE($14, use_context_memory), \
          cleanup_mode = $15, ocr_merge_threshold = $16, ocr_text_angle = $17, \
-         cleanup_halo_grow = $18, tl_refusal_fallback_models = $19, updated_at = now() \
+         cleanup_halo_grow = $18, tl_refusal_fallback_models = $19, \
+         fallback_models = CASE WHEN $20 THEN $21 ELSE fallback_models END, updated_at = now() \
          WHERE id = $1 RETURNING *",
     )
     .bind(id)
@@ -1212,6 +1268,10 @@ pub async fn update_chapter(
     .bind(dto.cleanupHaloGrow)
     .bind(crate::settings::refusal_list_override(
         &dto.tlRefusalFallbackModels,
+    ))
+    .bind(dto.fallbackModels.is_some())
+    .bind(crate::settings::fallback_overrides(
+        &dto.fallbackModels.clone().flatten(),
     ))
     .fetch_one(&state.pool)
     .await
@@ -1823,6 +1883,84 @@ pub async fn move_chapter(
         } else {
             moved
         };
+        // Model sync (#441): the same for each stage's fallback list. A stage the chapter
+        // inherited (from its old series or from System Settings) keeps the list it resolved to,
+        // unless it resolves to the same list in the new series.
+        let moved = if dto.keepSettings {
+            let own = moved
+                .fallback_models
+                .as_ref()
+                .map(|l| l.0.clone())
+                .unwrap_or_default();
+            let mut kept = own.clone();
+            for stage in crate::settings::FallbackStage::ALL {
+                if own.get(stage).is_some() {
+                    continue;
+                }
+                let provider_of = |c: Option<&str>, s: Option<&str>| {
+                    let g = stage.provider(&global).to_string();
+                    resolve_model(c, s, &g)
+                };
+                let (before_provider, after_provider) = match stage {
+                    crate::settings::FallbackStage::Ocr => (
+                        provider_of(
+                            chapter.ocr_provider.as_deref(),
+                            source.ocr_provider.as_deref(),
+                        ),
+                        provider_of(
+                            moved.ocr_provider.as_deref(),
+                            target.ocr_provider.as_deref(),
+                        ),
+                    ),
+                    crate::settings::FallbackStage::Tl => (
+                        provider_of(
+                            chapter.tl_provider.as_deref(),
+                            source.tl_provider.as_deref(),
+                        ),
+                        provider_of(moved.tl_provider.as_deref(), target.tl_provider.as_deref()),
+                    ),
+                    _ => (
+                        provider_of(
+                            chapter.qa_provider.as_deref(),
+                            source.qa_provider.as_deref(),
+                        ),
+                        provider_of(moved.qa_provider.as_deref(), target.qa_provider.as_deref()),
+                    ),
+                };
+                let before = crate::settings::resolve_fallback_list(
+                    &state.pool,
+                    &global,
+                    stage,
+                    &before_provider,
+                    None,
+                    source.fallback_models.as_ref().map(|l| &l.0),
+                )
+                .await;
+                let after = crate::settings::resolve_fallback_list(
+                    &state.pool,
+                    &global,
+                    stage,
+                    &after_provider,
+                    None,
+                    target.fallback_models.as_ref().map(|l| &l.0),
+                )
+                .await;
+                if before != after {
+                    *kept.get_mut(stage) = Some(before);
+                }
+            }
+            if kept != own {
+                sqlx::query_as("UPDATE chapters SET fallback_models = $2 WHERE id = $1 RETURNING *")
+                    .bind(moved.id)
+                    .bind(crate::settings::fallback_overrides(&Some(kept)))
+                    .fetch_one(&mut *tx)
+                    .await?
+            } else {
+                moved
+            }
+        } else {
+            moved
+        };
 
         // After the chapter has left: deleting first would take it along by cascade.
         let removed = sqlx::query(
@@ -1996,6 +2134,7 @@ impl ImportFields {
             useFallbackModels: self.use_fallback_models,
             // An import inherits the series' refusal list; the chapter can set its own later.
             tlRefusalFallbackModels: None,
+            fallbackModels: None,
         }
     }
 }

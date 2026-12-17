@@ -65,7 +65,10 @@ CREATE TABLE public.chapters (
     cleanup_halo_grow boolean,
     series_id uuid NOT NULL,
     -- NULL inherits the series' list, then System Settings; [] means none for this chapter.
-    tl_refusal_fallback_models jsonb
+    tl_refusal_fallback_models jsonb,
+    -- Model sync (#441): {"ocr"|"tl"|"qaLlm"|"qaVlm": [model, ...]}. A stage absent inherits the
+    -- series, then System Settings; [] means none. NULL inherits every stage.
+    fallback_models jsonb
 );
 
 
@@ -600,7 +603,9 @@ CREATE TABLE public.series (
     kind character varying(16) DEFAULT 'series'::character varying NOT NULL CONSTRAINT series_kind_check CHECK (kind IN ('series', 'oneshot')),
     -- Refusal plan section 4: the ordered "models to try when a model refuses" for this series'
     -- chapters. NULL inherits System Settings; [] means none for this series.
-    tl_refusal_fallback_models jsonb
+    tl_refusal_fallback_models jsonb,
+    -- Model sync (#441): per-stage fallback lists, as on chapters. NULL inherits every stage.
+    fallback_models jsonb
 );
 
 

@@ -1107,20 +1107,56 @@ pub async fn enqueue_job_returning_id(
                 )
                 .await;
                 job.insert("tlRefusalFallbackModels".into(), json!(tl_refusal_list));
-                let qa_vlm_list =
-                    if resolved_qa_provider.eq_ignore_ascii_case(&settings.qa_provider) {
-                        settings.qa_vlm_fallback_models.clone()
+                // Model sync (#441): each stage's ordered fallback list, resolved like the refusal
+                // list (chapter, series, Settings for the resolved provider, env seed) and ending
+                // on the Settings model. Always written: the worker reads its env only for a job
+                // queued without the key. The local OCR provider has no list (det+rec pairs).
+                let chapter_lists = chapter.fallback_models.as_ref().map(|l| &l.0);
+                let series_lists = series.fallback_models.as_ref().map(|l| &l.0);
+                for (stage, provider) in [
+                    (
+                        crate::settings::FallbackStage::Ocr,
+                        resolved_ocr_provider.as_str(),
+                    ),
+                    (
+                        crate::settings::FallbackStage::Tl,
+                        resolved_tl_provider.as_str(),
+                    ),
+                    (
+                        crate::settings::FallbackStage::QaLlm,
+                        resolved_qa_provider.as_str(),
+                    ),
+                    (
+                        crate::settings::FallbackStage::QaVlm,
+                        resolved_qa_provider.as_str(),
+                    ),
+                ] {
+                    let primary = job
+                        .get(match stage {
+                            crate::settings::FallbackStage::Ocr => "ocrModel",
+                            crate::settings::FallbackStage::Tl => "tlModel",
+                            crate::settings::FallbackStage::QaLlm => "qaLlmModel",
+                            crate::settings::FallbackStage::QaVlm => "qaVlmModel",
+                        })
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let list = if provider.eq_ignore_ascii_case("local") {
+                        Vec::new()
                     } else {
-                        crate::settings::model_list_setting(
+                        crate::settings::job_fallback_list(
                             &state.pool,
-                            crate::settings::QA_VLM_FALLBACK_MODELS,
-                            &resolved_qa_provider,
-                            &defaults.env_qa_provider(),
-                            &defaults.qa_vlm_fallback_models,
+                            &settings,
+                            stage,
+                            provider,
+                            &primary,
+                            chapter_lists,
+                            series_lists,
                         )
                         .await
                     };
-                job.insert("qaVlmFallbackModels".into(), json!(qa_vlm_list));
+                    job.insert(stage.job_key().into(), json!(list));
+                }
 
                 // Refusal plan §6: the stage efforts, snapshotted like the lists. "" keeps the
                 // model's default; the worker gates any other value by the model's capability.
