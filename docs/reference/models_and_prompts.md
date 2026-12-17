@@ -34,7 +34,7 @@ The paid entries are curated by hand, each with a `tier`:
 - **Paid entries don't update themselves.** The worker refreshes their prices and drops those OpenRouter no longer lists, but never adds new ones. Its refresh report in Redis (`system:providers:catalog-refresh`) lists good-value candidates.
 - **Tiers are a record, not a guarantee.** The list as of 2026-11-07 used price and Artificial Analysis's general intelligence index, plus one short test call per model. Translation quality on manga, and refusals on explicit pages, were not measured.
 
-Each model has a configurable fallback chain via `_MODEL_LIST` env vars. See `worker/config.py` and `.env`.
+Each stage (OCR, translation, text QA, vision QA) has an ordered list of models to try next, set in Settings per provider and overridable per series and chapter (`fallbackModels`). It is separate from the translation refusal list, which is for declines. With "Use fallback models" on, a job tries its model, then its list, then the Settings model. The `OCR_VLM_MODEL_LIST`, `TL_LLM_MODEL_LIST` (+ `TL_FALLBACK_MODEL`), `QA_LLM_MODEL_LIST` and `QA_VLM_FALLBACK_MODELS` env vars only seed a provider's list until one is saved in Settings. Apply `database/migrations/2026-12-17-fallback-model-overrides.sql` to an existing database.
 
 ---
 

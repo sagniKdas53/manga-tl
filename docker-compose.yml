@@ -216,6 +216,9 @@ services:
       # must reach the backend, not only the worker (which reads them only for older jobs).
       - TL_REFUSAL_FALLBACK_MODELS=${TL_REFUSAL_FALLBACK_MODELS:-}
       - QA_VLM_FALLBACK_MODELS=${QA_VLM_FALLBACK_MODELS:-}
+      # Joins the end of the seed of the translation fallback list in Settings (model sync, #441).
+      # The *_MODEL_LIST variables above seed the OCR, translation and text-QA lists the same way.
+      - TL_FALLBACK_MODEL=${TL_FALLBACK_MODEL:-}
     depends_on:
       # AUDIT-D3: the plain-list form only waits for the container to be created, so
       # the healthchecks defined on db, redis and seaweedfs were ignored on startup and
