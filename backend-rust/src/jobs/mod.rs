@@ -71,3 +71,12 @@ pub fn spawn_export_cleanup(state: &crate::state::AppState) {
         }
     });
 }
+
+/// The storage clean-up (#464), on its own schedule: `STORAGE_CLEANUP` and the settings beside it.
+pub fn spawn_storage_cleanup(state: &crate::state::AppState) {
+    tokio::spawn(crate::storage_cleanup::run_forever(
+        state.pool.clone(),
+        state.storage.clone(),
+        crate::storage_cleanup::Options::from_env(),
+    ));
+}

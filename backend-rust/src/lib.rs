@@ -34,4 +34,5 @@ pub mod routes;
 pub mod settings;
 pub mod sse;
 pub mod state;
+pub mod storage_cleanup;
 pub mod thumbnails;

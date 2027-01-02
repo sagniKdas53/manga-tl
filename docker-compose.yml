@@ -193,6 +193,11 @@ services:
       - MODEL_RETIRE_AFTER_HOURS=${MODEL_RETIRE_AFTER_HOURS:-48}
       - WORKER_POLL_MS=${WORKER_POLL_MS:-2000}
       - RENDER_DEBOUNCE_SECONDS=${RENDER_DEBOUNCE_SECONDS:-30}
+      # Storage clean-up (#464): deletes stored files no page uses. See .env.example.
+      - STORAGE_CLEANUP=${STORAGE_CLEANUP:-on}
+      - STORAGE_CLEANUP_INTERVAL_HOURS=${STORAGE_CLEANUP_INTERVAL_HOURS:-24}
+      - STORAGE_CLEANUP_GRACE_HOURS=${STORAGE_CLEANUP_GRACE_HOURS:-24}
+      - STORAGE_CLEANUP_MAX_SHARE=${STORAGE_CLEANUP_MAX_SHARE:-0.5}
       # Editor edits and Export render through it directly (render_now.rs), not the worker queue.
       - PAGE_RENDERER_URL=${PAGE_RENDERER_URL:-http://page-renderer:8090}
       - WORKER_API_SECRET_FILE=/run/secrets/worker_api_secret

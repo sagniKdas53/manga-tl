@@ -35,6 +35,14 @@ use aws_sdk_s3::primitives::ByteStream;
 /// Fixed in application.yml (`minio.bucketName`) on the Java side.
 pub const BUCKET_NAME: &str = "manga-library";
 
+/// One stored file, as a listing shows it.
+#[derive(Debug, Clone)]
+pub struct StoredObject {
+    pub key: String,
+    pub size: i64,
+    pub last_modified: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 #[derive(Clone)]
 pub struct MinioService {
     client: aws_sdk_s3::Client,
@@ -260,6 +268,48 @@ impl MinioService {
             }
         }
         keys
+    }
+
+    /// Every stored file. Unlike [`Self::list_keys_under_prefix`], a page of the listing that
+    /// fails is an error, never a shorter list.
+    pub async fn list_objects(&self) -> Result<Vec<StoredObject>, String> {
+        let mut objects = Vec::new();
+        let mut pages = self
+            .client
+            .list_objects_v2()
+            .bucket(&self.bucket)
+            .into_paginator()
+            .send();
+        while let Some(page) = pages.next().await {
+            let page = page.map_err(|err| {
+                format!(
+                    "could not list the bucket: {}",
+                    aws_sdk_s3::error::DisplayErrorContext(&err)
+                )
+            })?;
+            objects.extend(page.contents().iter().filter_map(|object| {
+                Some(StoredObject {
+                    key: object.key()?.to_string(),
+                    size: object.size().unwrap_or(0),
+                    last_modified: object
+                        .last_modified()
+                        .and_then(|time| chrono::DateTime::from_timestamp(time.secs(), 0)),
+                })
+            }));
+        }
+        Ok(objects)
+    }
+
+    /// Deletes one file and says whether it worked.
+    pub async fn delete(&self, object_path: &str) -> Result<(), String> {
+        self.client
+            .delete_object()
+            .bucket(&self.bucket)
+            .key(object_path)
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(|err| aws_sdk_s3::error::DisplayErrorContext(&err).to_string())
     }
 
     /// 10-minute presigned GET URL, rewritten onto MINIO_EXTERNAL_URL when configured.
