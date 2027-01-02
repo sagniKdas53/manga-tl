@@ -17,6 +17,7 @@ Rows are written by hand. Until 2026-11-10 a CI rule failed any layout PR that a
 | 6 | CI checks; worker pin at the golden test | PR pending | none: tests and fixtures only | 0 | 0 / 0 | 0 | 97 | 186 | 0 | The two checks below pass on this code, and fail on deliberately broken code |
 | 7 | #182: where two texts' drawn lines collide after a pipeline render, the smaller box is shrunk back from the bigger and the page renders once more | renderer #338, this PR | box: text whose lines collide; never a hand-edited box or a page edited by hand | 8 | 0 / 8 (accepted by the owner, 2026-11-09) | 0 | 95 to 88 | 188 to 188 | 0 beyond the 8 accepted | Prediction on all 92 pages, fitted in the renderer: text collisions 49 to 39, no new one. The Rust planner's test reproduces the same 8 shrinks on the same geometry. Live on the 6 pages (test stack, 2026-11-09, renders flagged as final passes so no QA ran): the same 8 boxes to the pixel, font px as predicted or 1 px larger, collisions 49 to 39, one more render each and no second shrink |
 | 8 | #424: text split from a balloon may grow sideways past the strip it already shared with a sibling in that balloon (not an SFX or sign); every other neighbour is judged as before | #424 | box: `resolved-local-split` with a same-balloon speech sibling | 10 | 7 / 0 (3 same size) | 0 | text collisions 55 to 56 (one 1.1 % touch inside its own balloon), box overlaps 134 to 138, all inside their balloons | not measured | 0 | Prediction on chrome-box's 190 pages, 1,786 regions (2026-12-13), with `backend-rust/examples/replay_neighbour_rule.rs` and `layout_snapshot.cjs --what-if`. The two names in a narrow column go from 30 and 33 px to 72 px. A first version that left out the old overlap with every neighbour changed 82 boxes, with 4 new collisions and text over SFX and signs, so it was narrowed |
+| 9 | E3 (#180): a turned text box is fitted to its outline turned back into the box's level frame | branch `feat/e3-rotated-outline`, not merged | font size and line places of turned text that carries an outline; no box | 0 | 3 / 16 (one more changes its line count, 40 more only move their lines) | 0 | box overlaps 183 to 183, text collisions 79 to 78, no new one; measured on the turned line boxes, 27 pairs with a turned text before and after | 326 to 329 | 6, all "smaller" by over 10 % (26 to 20, 17 to 15, 44 to 37, 32 to 26, 23 to 20, 28 to 20 px). **Not accepted yet** | Prediction on the Chromebox's 289 pages with a scene, 2,466 regions (2027-01-02); the other 26 of its 315 pages have none. 1,952 texts drawn: the 1,782 level ones and the 32 turned ones with no outline are unchanged, and 60 of the 138 turned ones with an outline change, on 37 pages. CI fixture: 13 of 730 differ, all turned with an outline, rewritten here. See "E3 in numbers" |
 
 "Tiny" is under 1.5 % of page width, a threshold chosen for comparison. Overlap is two text boxes sharing over 10 % of the smaller one.
 
@@ -123,6 +124,23 @@ On the stack it predicts 8 shrinks on 6 pages: the 9 the owner looked at, less o
 wide page that the size estimate sends to review. Run live on those 6 pages it shrank the same 8 boxes to the pixel. To get
 there for free, each page's render pointer was cleared and its revision advanced so the debounce queued a
 render, and the queued jobs were marked `overlapShrink` and `finalPass` before the worker took them.
+
+## E3 in numbers (#180)
+
+Measured for row 9 by reading the Chromebox's database once and fitting it twice in the same renderer image, with `main`'s bundle and the branch's. `main`'s fit matched the sizes the renderer had recorded on 77 of 77 elements.
+
+| 138 turned texts with an outline | `main` | E3 |
+| --- | --- | --- |
+| Outline used at all (it spans the box) | 85 | 123 |
+| Of those, text set as if there were no outline, because no wrap inside it worked | 17 | 27 |
+| Text with over 5 % of its glyph band outside the outline | 22 | 18 |
+| Text with over 20 % outside | 6 | 6 |
+| Mean share outside | 3.47 % | 3.09 % |
+
+- **Worse: E rotation test p1, one balloon made of several joined.** 38 to 51 px, and the share outside its outline goes from 1.2 to 25.6 %: it runs over the art. The cause is in the fitter, not in the turning. When no number of lines fits the outline, `wrapText` in `layout.ts` wraps to the plain box and reports success, so a bigger size that ignores the outline wins. Level text has the same hole.
+- **Worse: a three-line note on a sheet of paper.** Same size, moved 66 px, 1.5 to 18.0 % outside, by the same route.
+- Treating that fallback as a failure, tried on a scratch copy of the bundle, sets the first one at 39 px. It also makes 324 level texts and 26 other turned ones smaller, so it is a change of its own with its own row.
+- **76 of the 138 outlines are level rectangles**, not balloon shapes. Turned back they cut the corners off the text box: 10 of the 16 smaller texts come from them, and a last line can move sideways (223 px on a 1,063 px wide box).
 
 ## Evidence
 
