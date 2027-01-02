@@ -1486,3 +1486,271 @@ async fn fallback_lists_resolve_per_stage_and_reach_jobs() {
         .execute(&pool)
         .await;
 }
+
+/// Model sync (#440): a model the live catalog leaves out is noted (and handed to the worker), and
+/// once missing for two days its fallback takes its place in Settings, a series and a chapter. A
+/// model with no fallback left is kept and reported, and a model that comes back is forgotten.
+#[tokio::test]
+async fn retired_models_are_replaced_by_their_fallbacks() {
+    use manga_backend::model_sync::{CHECK_REPORT_KEY, LIVE_MODELS_KEY, RETIRED_KEY, check_models};
+    use manga_backend::settings::TL_FALLBACK_MODELS;
+    let Some((app, pool, jwt, redis, state)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL/REDIS_TEST_ADDR not set");
+        return;
+    };
+    // The check reads and writes Redis; this suite's state runs without it.
+    let mut state = state;
+    let addr = std::env::var("REDIS_TEST_ADDR").unwrap();
+    let (host, port) = addr.split_once(':').unwrap();
+    state.redis = Some(std::sync::Arc::new(
+        manga_backend::redis_service::RedisService::connect(host, port.parse().unwrap())
+            .await
+            .unwrap(),
+    ));
+    const P: &str = "__ms-e2e";
+    let keys = vec![
+        model_list_key(TL_FALLBACK_MODELS, P),
+        model_list_key(TL_REFUSAL_FALLBACK_MODELS, P),
+    ];
+    let saved = snapshot(&pool, &keys).await;
+    let redis_saved: Vec<(&str, Option<String>)> = {
+        let mut out = Vec::new();
+        for key in [LIVE_MODELS_KEY, RETIRED_KEY, CHECK_REPORT_KEY] {
+            out.push((key, redis.get(key).await.unwrap()));
+        }
+        out
+    };
+    let _ = sqlx::query("DELETE FROM model_tombstones WHERE provider = $1")
+        .bind(P)
+        .execute(&pool)
+        .await;
+    // Left behind by an earlier run that failed: they would name the same models.
+    let _ = sqlx::query(
+        "DELETE FROM chapters WHERE series_id IN (SELECT id FROM series WHERE title LIKE '\\_\\_ms-e2e-%')",
+    )
+    .execute(&pool)
+    .await;
+    let _ = sqlx::query("DELETE FROM series WHERE title LIKE '\\_\\_ms-e2e-%'")
+        .execute(&pool)
+        .await;
+    let set_live = |ids: Vec<&'static str>| {
+        let redis = &redis;
+        async move {
+            let value = json!({ P: { "fetchedAt": chrono::Utc::now().to_rfc3339(), "ids": ids } });
+            redis
+                .set(LIVE_MODELS_KEY, &value.to_string())
+                .await
+                .unwrap();
+        }
+    };
+    set_live(vec!["ms-next", "ms-other", "ms-series-next"]).await;
+    save_model_list(
+        &pool,
+        TL_FALLBACK_MODELS,
+        P,
+        &["ms-dead".into(), "ms-other".into()],
+    )
+    .await
+    .unwrap();
+    let (token, email) = probe_user(&pool, &jwt, "admin").await;
+
+    let (status, _, series) = send(
+        app.clone(),
+        "POST",
+        "/tlhub/api/series",
+        Some(&token),
+        Some(
+            json!({
+                "title": format!("__ms-e2e-{}", Uuid::new_v4()),
+                "originalLanguage": "ja",
+                "readingDirection": "rightToLeft",
+                "ocrProvider": P, "ocrModel": "ms-dead-ocr",
+                "tlProvider": P, "tlModel": "ms-dead",
+                "tlRefusalFallbackModels": ["ms-dead", "ms-other"],
+                "fallbackModels": {"tl": ["ms-dead2", "ms-series-next"], "ocr": []},
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{series}");
+    let series_id: Uuid = series["id"].as_str().unwrap().parse().unwrap();
+    let (status, _, chapter) = send(
+        app.clone(),
+        "POST",
+        &format!("/tlhub/api/series/{series_id}/chapters"),
+        Some(&token),
+        Some(
+            json!({ "chapterNumber": 1.0, "tlModel": "ms-dead",
+                    "fallbackModels": {"tl": ["ms-other"]} })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{chapter}");
+    let chapter_id: Uuid = chapter["id"].as_str().unwrap().parse().unwrap();
+
+    // First check: noted and handed to the worker, nothing changed yet.
+    let report = check_models(&state).await;
+    let missing: Vec<String> = report["newlyMissing"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{report}"))
+        .iter()
+        .filter(|m| m["provider"] == P)
+        .map(|m| m["model"].as_str().unwrap().to_string())
+        .collect();
+    for model in ["ms-dead", "ms-dead2", "ms-dead-ocr"] {
+        assert!(missing.contains(&model.to_string()), "{report}");
+    }
+    let retired: serde_json::Value =
+        serde_json::from_str(&redis.get(RETIRED_KEY).await.unwrap().unwrap()).unwrap();
+    assert!(retired[P]["ms-dead"]["retiredAt"].is_null(), "{retired}");
+    let tl_model: Option<String> = sqlx::query_scalar("SELECT tl_model FROM series WHERE id = $1")
+        .bind(series_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tl_model.as_deref(),
+        Some("ms-dead"),
+        "nothing changes before two days"
+    );
+
+    // Two days later, still missing: retired and cleaned up.
+    sqlx::query(
+        "UPDATE model_tombstones SET first_missing_at = now() - interval '49 hours' \
+         WHERE provider = $1",
+    )
+    .bind(P)
+    .execute(&pool)
+    .await
+    .unwrap();
+    set_live(vec!["ms-next", "ms-other", "ms-series-next"]).await;
+    let report = check_models(&state).await;
+    let actions = report["actions"].as_array().unwrap();
+    let needs = actions
+        .iter()
+        .find(|a| a["kind"] == "needsModel" && a["model"] == "ms-dead-ocr")
+        .unwrap_or_else(|| panic!("no fallback, so the OCR model is reported: {report}"));
+    assert_eq!(needs["use"]["field"], "ocrModel");
+
+    let row: (
+        Option<String>,
+        Option<String>,
+        serde_json::Value,
+        serde_json::Value,
+    ) = sqlx::query_as(
+        "SELECT tl_model, ocr_model, fallback_models, tl_refusal_fallback_models \
+             FROM series WHERE id = $1",
+    )
+    .bind(series_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row.0.as_deref(),
+        Some("ms-series-next"),
+        "next live entry moved up"
+    );
+    assert_eq!(
+        row.1.as_deref(),
+        Some("ms-dead-ocr"),
+        "no fallback: left as it is"
+    );
+    assert_eq!(
+        row.2,
+        json!({"tl": [], "ocr": []}),
+        "dead and promoted entries leave the list"
+    );
+    assert_eq!(row.3, json!(["ms-other"]));
+    let chapter_row: (Option<String>, serde_json::Value) =
+        sqlx::query_as("SELECT tl_model, fallback_models FROM chapters WHERE id = $1")
+            .bind(chapter_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(chapter_row.0.as_deref(), Some("ms-other"));
+    assert_eq!(chapter_row.1, json!({"tl": []}));
+    assert_eq!(
+        model_list_setting(&pool, TL_FALLBACK_MODELS, P, "", &[]).await,
+        vec!["ms-other".to_string()],
+        "the Settings list for the provider loses the dead entry"
+    );
+    let retired: serde_json::Value =
+        serde_json::from_str(&redis.get(RETIRED_KEY).await.unwrap().unwrap()).unwrap();
+    assert!(retired[P]["ms-dead"]["retiredAt"].is_string(), "{retired}");
+
+    // A second run changes nothing more.
+    let report = check_models(&state).await;
+    assert!(
+        report["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["kind"] == "needsModel" || a["provider"] != P),
+        "{report}"
+    );
+
+    // The status view lists where the remaining one is named.
+    let (status, _, view) = send(
+        app.clone(),
+        "GET",
+        "/tlhub/api/settings/models",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let ocr = view["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["provider"] == P && m["model"] == "ms-dead-ocr")
+        .unwrap_or_else(|| panic!("{view}"));
+    assert!(
+        ocr["uses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["seriesId"] == series_id.to_string() && u["field"] == "ocrModel"),
+        "{ocr}"
+    );
+
+    // A model that comes back is forgotten.
+    set_live(vec!["ms-dead-ocr", "ms-other", "ms-series-next"]).await;
+    let report = check_models(&state).await;
+    assert!(
+        report["returned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["provider"] == P && m["model"] == "ms-dead-ocr"),
+        "{report}"
+    );
+
+    restore(&pool, &saved).await;
+    for (key, value) in redis_saved {
+        match value {
+            Some(value) => redis.set(key, &value).await.unwrap(),
+            None => {
+                redis.delete(key).await.unwrap();
+            }
+        }
+    }
+    let _ = sqlx::query("DELETE FROM model_tombstones WHERE provider = $1")
+        .bind(P)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM chapters WHERE id = $1")
+        .bind(chapter_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM series WHERE id = $1")
+        .bind(series_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM users WHERE email = $1")
+        .bind(&email)
+        .execute(&pool)
+        .await;
+}
