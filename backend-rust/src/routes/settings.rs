@@ -101,6 +101,16 @@ pub struct SystemSettingsDto {
     /// Vision-QA alternates, in order, for `qaProvider`. Same rules as the refusal list.
     #[serde(default)]
     pub qaVlmFallbackModels: Option<Vec<String>>,
+    /// Model sync (#441): OCR models to try next, in order, for `ocrProvider`. Same rules.
+    #[serde(default)]
+    pub ocrFallbackModels: Option<Vec<String>>,
+    /// Translation models to try next when a model fails or is retired, for `tlProvider`. Not
+    /// the refusal list, which is for declines.
+    #[serde(default)]
+    pub tlFallbackModels: Option<Vec<String>>,
+    /// Text-QA models to try next, for `qaProvider`.
+    #[serde(default)]
+    pub qaLlmFallbackModels: Option<Vec<String>>,
     /// Reasoning effort for translation (`max` … `none`), or "" for the model's default. Global
     /// only; the worker applies it only where the model's catalog entry says it reasons, moving
     /// an unsupported effort to the nearest supported one below it. `None` on a PUT leaves it.
@@ -183,6 +193,9 @@ async fn build_dto(state: &AppState) -> SystemSettingsDto {
         customModels: Some(state.providers.custom_models()),
         tlRefusalFallbackModels: Some(global.tl_refusal_fallback_models),
         qaVlmFallbackModels: Some(global.qa_vlm_fallback_models),
+        ocrFallbackModels: Some(global.ocr_fallback_models),
+        tlFallbackModels: Some(global.tl_fallback_models),
+        qaLlmFallbackModels: Some(global.qa_llm_fallback_models),
         tlReasoningEffort: Some(global.tl_reasoning_effort),
         qaReasoningEffort: Some(global.qa_reasoning_effort),
     }
@@ -241,10 +254,16 @@ async fn drop_lists_on_provider_switch(state: &AppState, dto: &mut SystemSetting
     let saved_tl = setting_value(&state.pool, "tlProvider", &defaults.env_tl_provider()).await;
     if !same(&saved_tl, &dto.tlProvider) {
         dto.tlRefusalFallbackModels = None;
+        dto.tlFallbackModels = None;
     }
     let saved_qa = setting_value(&state.pool, "qaProvider", &defaults.env_qa_provider()).await;
     if !same(&saved_qa, &dto.qaProvider) {
         dto.qaVlmFallbackModels = None;
+        dto.qaLlmFallbackModels = None;
+    }
+    let saved_ocr = setting_value(&state.pool, "ocrProvider", &defaults.env_ocr_provider()).await;
+    if !same(&saved_ocr, &dto.ocrProvider) {
+        dto.ocrFallbackModels = None;
     }
 }
 
@@ -267,6 +286,30 @@ async fn reject_invalid_lists(state: &AppState, dto: &SystemSettingsDto) -> Opti
             dto.qaProvider.as_str(),
             "qaVLM",
             "vision QA",
+        ),
+        (
+            "ocrFallbackModels",
+            crate::settings::OCR_FALLBACK_MODELS,
+            &dto.ocrFallbackModels,
+            dto.ocrProvider.as_str(),
+            "ocr",
+            "OCR",
+        ),
+        (
+            "tlFallbackModels",
+            crate::settings::TL_FALLBACK_MODELS,
+            &dto.tlFallbackModels,
+            dto.tlProvider.as_str(),
+            "tl",
+            "translation",
+        ),
+        (
+            "qaLlmFallbackModels",
+            crate::settings::QA_LLM_FALLBACK_MODELS,
+            &dto.qaLlmFallbackModels,
+            dto.qaProvider.as_str(),
+            "qaLLM",
+            "text QA",
         ),
     ];
     for (field, key, list, provider, task, what) in checks {
@@ -406,6 +449,27 @@ async fn save_dto_settings(
             list,
         )
         .await?;
+    }
+    for (key, list, provider) in [
+        (
+            crate::settings::OCR_FALLBACK_MODELS,
+            &dto.ocrFallbackModels,
+            &dto.ocrProvider,
+        ),
+        (
+            crate::settings::TL_FALLBACK_MODELS,
+            &dto.tlFallbackModels,
+            &dto.tlProvider,
+        ),
+        (
+            crate::settings::QA_LLM_FALLBACK_MODELS,
+            &dto.qaLlmFallbackModels,
+            &dto.qaProvider,
+        ),
+    ] {
+        if let Some(list) = list {
+            crate::settings::save_model_list(pool, key, provider, list).await?;
+        }
     }
     // These three apply to jobs queued from now on: each job carries the value it was queued with.
     for (key, value) in [

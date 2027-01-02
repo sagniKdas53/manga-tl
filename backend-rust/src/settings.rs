@@ -34,6 +34,9 @@ pub struct PipelineDefaults {
     pub tl_refusal_fallback_models: Vec<String>,
     /// `QA_VLM_FALLBACK_MODELS`: seeds the vision-QA alternates for the deployment's QA provider.
     pub qa_vlm_fallback_models: Vec<String>,
+    /// `TL_FALLBACK_MODEL`: the worker's second translation model. It joins the end of the
+    /// translation fallback list's seed (model sync: env lists only seed the Settings lists).
+    pub tl_fallback_model: String,
 }
 
 impl PipelineDefaults {
@@ -58,6 +61,10 @@ impl PipelineDefaults {
             qa_vlm_fallback_models: parse_list(
                 &std::env::var("QA_VLM_FALLBACK_MODELS").unwrap_or_default(),
             ),
+            tl_fallback_model: std::env::var("TL_FALLBACK_MODEL")
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
         }
     }
 }
@@ -72,6 +79,245 @@ impl PipelineDefaults {
     pub fn env_qa_provider(&self) -> String {
         or_default(self.qa_provider.clone(), "openrouter")
     }
+
+    /// The deployment's OCR provider: `OCR_MODEL_PROVIDER`, else `openrouter`.
+    pub fn env_ocr_provider(&self) -> String {
+        or_default(self.ocr_provider.clone(), "openrouter")
+    }
+
+    /// The deployment's own provider for a stage: the one its env seed names models of.
+    pub fn env_provider(&self, stage: FallbackStage) -> String {
+        match stage {
+            FallbackStage::Ocr => self.env_ocr_provider(),
+            FallbackStage::Tl => self.env_tl_provider(),
+            FallbackStage::QaLlm | FallbackStage::QaVlm => self.env_qa_provider(),
+        }
+    }
+
+    /// The env lists that seed a stage's fallback list until one is saved in Settings.
+    pub fn fallback_seed(&self, stage: FallbackStage) -> Vec<String> {
+        match stage {
+            FallbackStage::Ocr => self.ocr_model_list.clone(),
+            FallbackStage::Tl => {
+                let mut seed = self.tl_model_list.clone();
+                if !self.tl_fallback_model.is_empty() {
+                    seed.push(self.tl_fallback_model.clone());
+                }
+                seed
+            }
+            FallbackStage::QaLlm => self.qa_llm_model_list.clone(),
+            FallbackStage::QaVlm => self.qa_vlm_fallback_models.clone(),
+        }
+    }
+}
+
+/// A pipeline stage with an ordered "models to try next" list (model sync, manga-tl #441).
+///
+/// Separate from the translation refusal list on purpose: refusal alternates are picked for being
+/// permissive, these for being good substitutes when a model fails or is retired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FallbackStage {
+    Ocr,
+    Tl,
+    QaLlm,
+    QaVlm,
+}
+
+impl FallbackStage {
+    pub const ALL: [FallbackStage; 4] = [
+        FallbackStage::Ocr,
+        FallbackStage::Tl,
+        FallbackStage::QaLlm,
+        FallbackStage::QaVlm,
+    ];
+
+    /// The Settings key the per-provider list is saved under ([`model_list_key`]).
+    pub fn settings_key(self) -> &'static str {
+        match self {
+            FallbackStage::Ocr => OCR_FALLBACK_MODELS,
+            FallbackStage::Tl => TL_FALLBACK_MODELS,
+            FallbackStage::QaLlm => QA_LLM_FALLBACK_MODELS,
+            FallbackStage::QaVlm => QA_VLM_FALLBACK_MODELS,
+        }
+    }
+
+    /// The catalog task its models must offer.
+    pub fn task(self) -> &'static str {
+        match self {
+            FallbackStage::Ocr => "ocr",
+            FallbackStage::Tl => "tl",
+            FallbackStage::QaLlm => "qaLLM",
+            FallbackStage::QaVlm => "qaVLM",
+        }
+    }
+
+    /// The key a job snapshot carries the resolved list under; the worker reads these names.
+    /// Translation keeps `tlModelList`, which the worker already reads as its ordinary alternates.
+    pub fn job_key(self) -> &'static str {
+        match self {
+            FallbackStage::Ocr => "ocrFallbackModels",
+            FallbackStage::Tl => "tlModelList",
+            FallbackStage::QaLlm => "qaLlmFallbackModels",
+            FallbackStage::QaVlm => "qaVlmFallbackModels",
+        }
+    }
+
+    /// The global provider of this stage.
+    pub fn provider(self, global: &GlobalSettings) -> &str {
+        match self {
+            FallbackStage::Ocr => &global.ocr_provider,
+            FallbackStage::Tl => &global.tl_provider,
+            FallbackStage::QaLlm | FallbackStage::QaVlm => &global.qa_provider,
+        }
+    }
+
+    /// The global primary model of this stage.
+    pub fn model(self, global: &GlobalSettings) -> &str {
+        match self {
+            FallbackStage::Ocr => &global.ocr_model,
+            FallbackStage::Tl => &global.tl_model,
+            FallbackStage::QaLlm => &global.qa_llm_model,
+            FallbackStage::QaVlm => &global.qa_vlm_model,
+        }
+    }
+
+    /// The saved list for the global provider of this stage, as loaded into `global`.
+    pub fn global_list(self, global: &GlobalSettings) -> &[String] {
+        match self {
+            FallbackStage::Ocr => &global.ocr_fallback_models,
+            FallbackStage::Tl => &global.tl_fallback_models,
+            FallbackStage::QaLlm => &global.qa_llm_fallback_models,
+            FallbackStage::QaVlm => &global.qa_vlm_fallback_models,
+        }
+    }
+}
+
+/// A series' or chapter's own fallback lists, one per stage, stored together in its
+/// `fallback_models` column. A stage that is absent (or null) inherits; `[]` means none at that
+/// level. The column itself being NULL inherits every stage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[allow(non_snake_case)]
+pub struct FallbackOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tl: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qaLlm: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qaVlm: Option<Vec<String>>,
+}
+
+impl FallbackOverrides {
+    pub fn get(&self, stage: FallbackStage) -> Option<&[String]> {
+        match stage {
+            FallbackStage::Ocr => self.ocr.as_deref(),
+            FallbackStage::Tl => self.tl.as_deref(),
+            FallbackStage::QaLlm => self.qaLlm.as_deref(),
+            FallbackStage::QaVlm => self.qaVlm.as_deref(),
+        }
+    }
+
+    pub fn get_mut(&mut self, stage: FallbackStage) -> &mut Option<Vec<String>> {
+        match stage {
+            FallbackStage::Ocr => &mut self.ocr,
+            FallbackStage::Tl => &mut self.tl,
+            FallbackStage::QaLlm => &mut self.qaLlm,
+            FallbackStage::QaVlm => &mut self.qaVlm,
+        }
+    }
+
+    /// As saved: each list trimmed, de-duplicated and capped; `None` when every stage inherits,
+    /// so the column stays NULL rather than holding `{}`.
+    pub fn normalized(&self) -> Option<FallbackOverrides> {
+        let mut out = FallbackOverrides::default();
+        for stage in FallbackStage::ALL {
+            if let Some(list) = self.get(stage) {
+                let mut list = normalize_model_list(list);
+                list.truncate(MAX_REFUSAL_OVERRIDE_MODELS);
+                *out.get_mut(stage) = Some(list);
+            }
+        }
+        (out != FallbackOverrides::default()).then_some(out)
+    }
+}
+
+/// Serde helper for a PUT field where absent and `null` mean different things: absent is `None`
+/// (with `#[serde(default)]`), `null` is `Some(None)`, a value is `Some(Some(v))`.
+pub fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+
+/// A series or chapter `fallbackModels` field as stored: `None` inherits every stage.
+pub fn fallback_overrides(
+    value: &Option<FallbackOverrides>,
+) -> Option<sqlx::types::Json<FallbackOverrides>> {
+    value
+        .as_ref()
+        .and_then(FallbackOverrides::normalized)
+        .map(sqlx::types::Json)
+}
+
+/// The fallback list a chapter's jobs use for `stage` on `provider`: the chapter's, then the
+/// series', then the saved Settings list for that provider (the global list when it is the global
+/// provider), then the environment seed for the deployment's own provider, then none. A saved
+/// empty list at any level stops the walk, as with the refusal list.
+pub async fn resolve_fallback_list(
+    pool: &PgPool,
+    global: &GlobalSettings,
+    stage: FallbackStage,
+    provider: &str,
+    chapter: Option<&FallbackOverrides>,
+    series: Option<&FallbackOverrides>,
+) -> Vec<String> {
+    if let Some(list) = chapter
+        .and_then(|c| c.get(stage))
+        .or_else(|| series.and_then(|s| s.get(stage)))
+    {
+        return normalize_model_list(list);
+    }
+    if provider.eq_ignore_ascii_case(stage.provider(global)) {
+        return stage.global_list(global).to_vec();
+    }
+    let defaults = PipelineDefaults::from_env();
+    model_list_setting(
+        pool,
+        stage.settings_key(),
+        provider,
+        &defaults.env_provider(stage),
+        &defaults.fallback_seed(stage),
+    )
+    .await
+}
+
+/// What a job snapshots for `stage`: the resolved list, then the global Settings model when the
+/// job runs on the global provider and asked for another model. That last rung is the fallback
+/// the worker used to add on its own from its env; the backend adds it now so the job's list is
+/// the whole list.
+pub async fn job_fallback_list(
+    pool: &PgPool,
+    global: &GlobalSettings,
+    stage: FallbackStage,
+    provider: &str,
+    primary: &str,
+    chapter: Option<&FallbackOverrides>,
+    series: Option<&FallbackOverrides>,
+) -> Vec<String> {
+    let mut list = resolve_fallback_list(pool, global, stage, provider, chapter, series).await;
+    let global_model = stage.model(global).trim();
+    if provider.eq_ignore_ascii_case(stage.provider(global))
+        && !global_model.is_empty()
+        && global_model != primary.trim()
+    {
+        list.push(global_model.to_string());
+    }
+    let mut list = normalize_model_list(&list);
+    list.retain(|m| m != primary.trim());
+    list
 }
 
 fn parse_list(raw: &str) -> Vec<String> {
@@ -139,6 +385,13 @@ pub struct GlobalSettings {
     pub tl_refusal_fallback_models: Vec<String>,
     /// Vision-QA alternates, in order, for `qa_provider`.
     pub qa_vlm_fallback_models: Vec<String>,
+    /// Model sync (#441): OCR models to try next, in order, for `ocr_provider`.
+    pub ocr_fallback_models: Vec<String>,
+    /// Translation models to try next (format failures, retired models), for `tl_provider`.
+    /// Not the refusal list: that one is for declines.
+    pub tl_fallback_models: Vec<String>,
+    /// Text-QA models to try next, for `qa_provider`.
+    pub qa_llm_fallback_models: Vec<String>,
     /// Reasoning effort for translation calls (refusal plan §6): one of [`REASONING_EFFORTS`], or
     /// "" for the model's own default (no `reasoning` field, as before). Global only; each job
     /// snapshots it and the worker gates it by the model's published capability.
@@ -152,6 +405,10 @@ pub struct GlobalSettings {
 /// another provider must not be handed them.
 pub const TL_REFUSAL_FALLBACK_MODELS: &str = "tlRefusalFallbackModels";
 pub const QA_VLM_FALLBACK_MODELS: &str = "qaVlmFallbackModels";
+/// Model sync (#441): the ordinary fallback lists of the other three stages, saved the same way.
+pub const OCR_FALLBACK_MODELS: &str = "ocrFallbackModels";
+pub const TL_FALLBACK_MODELS: &str = "tlFallbackModels";
+pub const QA_LLM_FALLBACK_MODELS: &str = "qaLlmFallbackModels";
 
 /// The storage key of a per-provider model list.
 pub fn model_list_key(key: &str, provider: &str) -> String {
@@ -466,6 +723,23 @@ pub async fn load_global_settings(
     let qa_provider = setting_value(pool, "qaProvider", &qa_provider).await;
     let tl_provider_for_lists = tl_provider.clone();
     let qa_provider_for_lists = qa_provider.clone();
+    let ocr_provider_for_lists = ocr_provider.clone();
+    let list = |stage: FallbackStage, provider: String| {
+        let defaults = defaults.clone();
+        async move {
+            model_list_setting(
+                pool,
+                stage.settings_key(),
+                &provider,
+                &defaults.env_provider(stage),
+                &defaults.fallback_seed(stage),
+            )
+            .await
+        }
+    };
+    let ocr_fallback_models = list(FallbackStage::Ocr, ocr_provider_for_lists).await;
+    let tl_fallback_models = list(FallbackStage::Tl, tl_provider_for_lists.clone()).await;
+    let qa_llm_fallback_models = list(FallbackStage::QaLlm, qa_provider_for_lists.clone()).await;
 
     GlobalSettings {
         ocr_model: model_setting(
@@ -543,6 +817,9 @@ pub async fn load_global_settings(
             &defaults.qa_vlm_fallback_models,
         )
         .await,
+        ocr_fallback_models,
+        tl_fallback_models,
+        qa_llm_fallback_models,
         tl_reasoning_effort: reasoning_effort(&setting_value(pool, "tlReasoningEffort", "").await),
         qa_reasoning_effort: reasoning_effort(&setting_value(pool, "qaReasoningEffort", "").await),
     }
@@ -622,5 +899,75 @@ mod text_box_geometry_tests {
             2.0,
             "default min 0 changes nothing"
         );
+    }
+}
+
+#[cfg(test)]
+mod fallback_override_tests {
+    use super::*;
+
+    #[test]
+    fn overrides_normalize_per_stage_and_collapse_to_inherit() {
+        let raw: FallbackOverrides =
+            serde_json::from_str(r#"{"tl":[" a ","b","a",""],"qaVlm":[],"ocr":null}"#).unwrap();
+        let normalized = raw.normalized().expect("two stages set");
+        assert_eq!(normalized.tl, Some(vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(normalized.qaVlm, Some(Vec::new()), "[] means none, kept");
+        assert_eq!(normalized.ocr, None, "null inherits");
+        assert_eq!(
+            serde_json::to_value(&normalized).unwrap(),
+            serde_json::json!({"tl": ["a", "b"], "qaVlm": []})
+        );
+        assert_eq!(
+            FallbackOverrides::default().normalized(),
+            None,
+            "{{}} stores NULL"
+        );
+    }
+
+    #[test]
+    fn absent_and_null_differ_on_a_put() {
+        #[derive(serde::Deserialize)]
+        #[allow(non_snake_case)]
+        struct Body {
+            #[serde(default, deserialize_with = "double_option")]
+            fallbackModels: Option<Option<FallbackOverrides>>,
+        }
+        let absent: Body = serde_json::from_str("{}").unwrap();
+        let null: Body = serde_json::from_str(r#"{"fallbackModels":null}"#).unwrap();
+        let set: Body = serde_json::from_str(r#"{"fallbackModels":{"tl":["x"]}}"#).unwrap();
+        assert!(absent.fallbackModels.is_none());
+        assert_eq!(null.fallbackModels, Some(None));
+        assert_eq!(
+            set.fallbackModels.flatten().and_then(|o| o.tl),
+            Some(vec!["x".to_string()])
+        );
+    }
+
+    #[test]
+    fn env_lists_only_seed_their_own_stage() {
+        let defaults = PipelineDefaults {
+            ocr_provider: String::new(),
+            ocr_model: String::new(),
+            ocr_model_list: vec!["o".into()],
+            tl_provider: "nvidia".into(),
+            tl_model: String::new(),
+            tl_model_list: vec!["t".into()],
+            qa_provider: String::new(),
+            qa_llm_model: String::new(),
+            qa_llm_model_list: vec!["q".into()],
+            qa_vlm_model: String::new(),
+            qa_vlm_model_list: vec!["not-a-seed".into()],
+            paddle_rec_model: String::new(),
+            tl_refusal_fallback_models: vec!["refusal-only".into()],
+            qa_vlm_fallback_models: vec!["v".into()],
+            tl_fallback_model: "t2".into(),
+        };
+        assert_eq!(defaults.fallback_seed(FallbackStage::Ocr), vec!["o"]);
+        assert_eq!(defaults.fallback_seed(FallbackStage::Tl), vec!["t", "t2"]);
+        assert_eq!(defaults.fallback_seed(FallbackStage::QaLlm), vec!["q"]);
+        assert_eq!(defaults.fallback_seed(FallbackStage::QaVlm), vec!["v"]);
+        assert_eq!(defaults.env_provider(FallbackStage::Tl), "nvidia");
+        assert_eq!(defaults.env_provider(FallbackStage::Ocr), "openrouter");
     }
 }

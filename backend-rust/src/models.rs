@@ -85,6 +85,9 @@ pub struct Series {
     /// System Settings; an empty list means none.
     #[sqlx(default)]
     pub tl_refusal_fallback_models: Option<sqlx::types::Json<Vec<String>>>,
+    /// Model sync (#441): this row's own fallback lists per stage; NULL inherits every stage.
+    #[sqlx(default)]
+    pub fallback_models: Option<sqlx::types::Json<crate::settings::FallbackOverrides>>,
 }
 
 // ---------------------------------------------------------------- chapters
@@ -123,6 +126,9 @@ pub struct Chapter {
     /// Refusal plan §4: NULL inherits the series' list, then System Settings; empty means none.
     #[sqlx(default)]
     pub tl_refusal_fallback_models: Option<sqlx::types::Json<Vec<String>>>,
+    /// Model sync (#441): this row's own fallback lists per stage; NULL inherits every stage.
+    #[sqlx(default)]
+    pub fallback_models: Option<sqlx::types::Json<crate::settings::FallbackOverrides>>,
 }
 
 // ---------------------------------------------------------------- pages

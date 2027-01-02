@@ -1365,6 +1365,10 @@ export interface components {
             cleanupHaloGrow?: boolean;
             /** @description Refusal plan section 4: this chapter's own ordered models to try when a model refuses. null inherits the series' list, then System Settings; an empty list means none. */
             tlRefusalFallbackModels?: string[];
+            /** @description Model sync (#441): this chapter's own fallback lists per stage. A stage left out inherits the series, then System Settings; an empty list means none. Omitted on a PUT leaves the lists alone; null inherits every stage. */
+            fallbackModels?: components["schemas"]["FallbackOverrides"] | null;
+            /** @description The fallback list of every stage for the chapter's resolved providers, as its jobs resolve them (before the Settings model is added as the last rung). */
+            resolvedFallbackModels?: components["schemas"]["FallbackOverrides"];
         };
         CleanupCallbackDto: {
             /** @description Echo of the digest of the dispatched region list. */
@@ -1809,6 +1813,8 @@ export interface components {
             cleanupHaloGrow?: boolean;
             /** @description Refusal plan section 4: this series' own ordered models to try when a model refuses. null inherits System Settings; an empty list means none. */
             tlRefusalFallbackModels?: string[];
+            /** @description Model sync (#441): this series' own fallback lists per stage. A stage left out inherits System Settings; an empty list means none. Omitted on a PUT leaves the lists alone; null inherits every stage. */
+            fallbackModels?: components["schemas"]["FallbackOverrides"] | null;
             /**
              * @description series or oneshot (a series holding exactly one chapter, #226).
              * @enum {string}
@@ -1890,6 +1896,12 @@ export interface components {
             tlRefusalFallbackModels?: string[];
             /** @description Vision QA alternates, in order, for qaProvider. Same rules as tlRefusalFallbackModels. */
             qaVlmFallbackModels?: string[];
+            /** @description Model sync (#441): OCR models to try next, in order, for ocrProvider. Same rules as tlRefusalFallbackModels. */
+            ocrFallbackModels?: string[];
+            /** @description Translation models to try next when a model fails or is retired, for tlProvider. Not the refusal list. Same rules. */
+            tlFallbackModels?: string[];
+            /** @description Text QA models to try next, for qaProvider. Same rules. */
+            qaLlmFallbackModels?: string[];
             /** @description Reasoning effort for QA calls (max, xhigh, high, medium, low, minimal, none), or empty for the model default. Same rules as tlReasoningEffort. */
             qaReasoningEffort?: string;
             /** @description Reasoning effort for translation (max, xhigh, high, medium, low, minimal, none), or empty for the model default. Applied only where the model's catalog entry says it reasons. Omitted on a PUT leaves it unchanged. */
@@ -1901,6 +1913,13 @@ export interface components {
             /** Format: uuid */
             pageId?: string;
             status?: string;
+        };
+        /** @description Model sync (#441): ordered fallback lists per stage. A stage left out (or null) inherits; an empty list means none. */
+        FallbackOverrides: {
+            ocr?: string[] | null;
+            tl?: string[] | null;
+            qaLlm?: string[] | null;
+            qaVlm?: string[] | null;
         };
         CustomModel: {
             provider: string;
