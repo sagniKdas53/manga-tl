@@ -32,7 +32,7 @@ networks and volumes (`GATE_KEEP=1` leaves them up). CI runs it as `ci-refusal-g
   machine (in CI, the Actions cache); they are not published.
 - **Assertions** read the mock router's journal and the app's own API: translation calls counted
   apart from OCR and QA in the §1 order, no unscripted or exhausted fixture, each region's final
-  text, declines kept out of text, hybrid QA run, the render, and the Queue and Reader showing the
+  text, declines kept out of text, hybrid QA run, the render, and the review list and Reader showing the
   open declines.
 
 ## Mock router

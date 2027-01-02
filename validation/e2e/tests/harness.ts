@@ -1,7 +1,7 @@
 /**
  * The gate's shared flow: one throwaway admin per run, a series per spec file, uploading a
  * synthetic page through the chapter page, waiting for the real pipeline to settle, and reaching
- * the Reader from the Queue. Every step goes through the app as a person or the SPA would.
+ * the Reader from the review list. Every step goes through the app as a person or the SPA would.
  */
 import {
   expect,
@@ -264,15 +264,36 @@ export class Gate {
     return result;
   }
 
-  /** From the Queue's "Needs review" row for this chapter, open its page in the Reader. */
+  /** Open the Queue drawer from the chapter page. */
   async openQueue(page: Page, chapterId: string) {
     await page.goto(`chapters/${chapterId}`);
     await page.getByRole("button", { name: "Queue Manager" }).click();
   }
 
+  /**
+   * Open the notification drawer's "Needs review" list, where pages with open declines are listed
+   * (they left the Queue in #423). Returns once the server's list has arrived, so an assertion
+   * that a row is absent cannot pass on a list that has not loaded.
+   */
+  async openReviewPages(page: Page, chapterId: string) {
+    const listed = page.waitForResponse((r) => r.url().includes("/api/jobs/review-pages") && r.ok());
+    await page.goto(`chapters/${chapterId}`);
+    await page.getByRole("button", { name: "Notifications", exact: true }).click();
+    await page.getByRole("tab", { name: /^Needs review/ }).click();
+    await listed;
+    await expect(page.getByRole("region", { name: "Needs review" })).toBeVisible();
+  }
+
+  /**
+   * After a look at the Queue (screenshot only), open this chapter's page in the Reader from its
+   * "Needs review" row.
+   */
   async openReaderFromQueue(page: Page, chapterId: string, chapterTitle: string, queueShot?: string) {
-    await this.openQueue(page, chapterId);
-    if (queueShot) await page.screenshot({ path: queueShot });
+    if (queueShot) {
+      await this.openQueue(page, chapterId);
+      await page.screenshot({ path: queueShot });
+    }
+    await this.openReviewPages(page, chapterId);
     // Earlier pages keep their open declines, so pick this chapter's row by its title.
     const escaped = chapterTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const review = page.getByRole("button", {

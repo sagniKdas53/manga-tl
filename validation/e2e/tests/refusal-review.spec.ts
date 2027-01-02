@@ -3,7 +3,7 @@
  *
  * Every redo case starts from the same page (scenario `refusal-redo.json`): P translates A and D,
  * declines B and C in context, and the alternate F declines both in context and bare, so B and C
- * are left open for review. From the real Queue the page opens in the Reader, the declined bubble
+ * are left open for review. From the real review list the page opens in the Reader, the declined bubble
  * is selected from the issue list (it has no element), and one redo runs from its card. The
  * assertions read what went on the wire (the mock router's journal) and the app's durable state.
  * After every redo the render must draw what the layers hold (`renderMatchesLayers`). One case
@@ -322,7 +322,7 @@ test("fallback off and an empty list each explain why, and send nothing", async 
   expect(translationCalls(await mockJournal(gate.api))).toEqual([]);
 });
 
-test("resolving the last open decline clears its Queue row without new work", async ({ page }) => {
+test("resolving the last open decline clears its review row without new work", async ({ page }) => {
   const dir = "review-resolve";
   const title = "review resolve last";
   const { chapterId, pageId, imageId, regions } = await pageWithOpenDeclines(
@@ -343,7 +343,7 @@ test("resolving the last open decline clears its Queue row without new work", as
   ] as const) {
     await selectIssue(page, regions[target]);
     await inspector(page).getByRole("button", { name: "Keep original", exact: true }).click();
-    // The server's count of open regions on this page (the Queue's review rows) drops.
+    // The server's count of open regions on this page (the review list's rows) drops.
     await expect.poll(() => openRegions(pageId), { timeout: 30_000 }).toBe(remaining);
     await page.reload();
     await page.waitForLoadState("networkidle");
@@ -351,10 +351,10 @@ test("resolving the last open decline clears its Queue row without new work", as
   }
   await page.screenshot({ path: evidencePath(dir, "all-settled.png") });
 
-  // The Queue's review row for this page is gone, and resolving started no job and no call.
-  await gate.openQueue(page, chapterId);
+  // The review row for this page is gone, and resolving started no job and no call.
+  await gate.openReviewPages(page, chapterId);
   await expect(page.getByRole("button", { name: new RegExp(`· ${title} in Reader$`) })).toHaveCount(0);
-  await page.screenshot({ path: evidencePath(dir, "queue.png") });
+  await page.screenshot({ path: evidencePath(dir, "review-list.png") });
   const { jobs } = await gate.app.activeJobs();
   expect(jobs.filter((j) => j.imageId === imageId)).toEqual([]);
   expect(translationCalls(await mockJournal(gate.api))).toEqual([]);
