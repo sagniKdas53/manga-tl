@@ -48,6 +48,7 @@ export function elementFit(
     outlineForFit(element.maskPolygon, raw, element.rotation),
     element.fontWeight || "normal",
     element.fontStyle || "normal",
+    Boolean(element.rotation),
   );
   if (element.autoSize) {
     return { box, fit, fontSize: fit.fontSize, overflow: fit.overflow };

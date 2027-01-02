@@ -102,6 +102,7 @@ export function resolvePageScene(input, measureText) {
                 : undefined,
             fontWeight: String(object.style.weight),
             fontStyle: object.style.fontStyle === "italic" ? "italic" : "normal",
+            keepToOutline: Boolean(object.transform.rotationDegrees),
         }, measureText);
         const fontSize = fixedSize ?? fit.fontSize;
         const overflow = fixedSize === undefined

@@ -80,6 +80,12 @@ export interface FitTextInput {
   maskPolygon?: string | null;
   fontWeight?: string;
   fontStyle?: string;
+  /**
+   * A size whose words fit no line count inside the outline is wrapped to the plain box. With this
+   * set, such a size isn't a clean fit, so a smaller one that keeps to the outline wins. Set for
+   * turned text only (#180): level text keeps the old rule, which many placed texts depend on.
+   */
+  keepToOutline?: boolean;
 }
 
 export type TextMeasurer = (font: string, text: string) => number;
@@ -87,6 +93,7 @@ interface TextWrap {
   lines: string[];
   lineCenters: number[];
   failed: boolean;
+  leftOutline?: boolean;
 }
 
 interface EvaluatedTextWrap {
@@ -138,6 +145,9 @@ export function clampLineCenter(
  * by `rotationDegrees` about the box's centre. Text is fitted level and then turned, so the outline
  * it is narrowed to has to be turned back first; otherwise a tilted balloon's spans land on the
  * wrong lines. A level box gets its outline back unchanged.
+ *
+ * A level rectangle on a turned box is the box the text was detected in, not a balloon. Turned back
+ * it would only cut the corners off the text box, so it comes back empty: no outline.
  */
 export function outlineInTextFrame(
   outline: [number, number][],
@@ -145,6 +155,7 @@ export function outlineInTextFrame(
   rotationDegrees: number,
 ): [number, number][] {
   if (!rotationDegrees || !Number.isFinite(rotationDegrees)) return outline;
+  if (rotationDegrees % 90 !== 0 && isLevelRectangle(outline)) return [];
   const cx = box.x + box.width / 2;
   const cy = box.y + box.height / 2;
   const radians = (-rotationDegrees * Math.PI) / 180;
@@ -154,6 +165,17 @@ export function outlineInTextFrame(
     cx + (x - cx) * cos - (y - cy) * sin,
     cy + (x - cx) * sin + (y - cy) * cos,
   ]);
+}
+
+/** Four corners, each side level or upright. */
+function isLevelRectangle(outline: [number, number][]): boolean {
+  return (
+    outline.length === 4 &&
+    outline.every(([x, y], index) => {
+      const [nextX, nextY] = outline.at((index + 1) % 4)!;
+      return (x === nextX) !== (y === nextY);
+    })
+  );
 }
 
 function parsePolygon(maskPolygon?: string | null): [number, number][] | null {
@@ -190,6 +212,7 @@ export function fitTextInBox(
     maskPolygon,
     fontWeight = "normal",
     fontStyle = "normal",
+    keepToOutline = false,
   }: FitTextInput,
   measureText: TextMeasurer,
 ): FitResult {
@@ -360,6 +383,7 @@ export function fitTextInBox(
         lines,
         lineCenters: lines.map(() => boxX + maxWidth / 2),
         failed: wordOverflow,
+        leftOutline: Boolean(polygonPoints),
       };
     }
 
@@ -474,7 +498,12 @@ export function fitTextInBox(
     const out = {
       res,
       fitsHeight,
-      fitsClean: fitsHeight && !res.failed && unbroken && widestLine <= maxWidth,
+      fitsClean:
+        fitsHeight &&
+        !res.failed &&
+        !(keepToOutline && res.leftOutline) &&
+        unbroken &&
+        widestLine <= maxWidth,
       fitsContained: fitsHeight && widestLine <= maxWidth,
     };
     evaluated.set(fontSize, out);

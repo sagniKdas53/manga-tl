@@ -39,9 +39,11 @@ One re-run covers all three. It costs OCR, translation and QA on 92 pages. It is
 ### 2. E3: rotated text fits its balloon's outline (#180)
 
 - Rebased onto `main` (d096cefd) on 2027-01-02, on the branch `feat/e3-rotated-outline`. It turns the outline into the box's own frame before fitting, in the scene and in the editor. **Not pushed or merged.**
-- Measured on the Chromebox's library: only turned text with an outline changes, 60 of 138 texts on 37 pages, 3 bigger and 16 smaller, no new collision ([ledger row 9](quality-runs/layout-regression/README.md)). The CI layout fixture is rewritten for the 13 texts it changes.
-- Left: a decision on the two texts that get worse. One grows from 38 to 51 px and runs out of its balloon, because the fitter falls back to the plain box when nothing fits the outline. Then the owner's look at the before and after pictures and the 6 texts over 10 % smaller, the push, and the owner's test on the Rotate set.
-- It does not clear the turned collisions: 27 pairs with a turned text before and after.
+- Two fixes came out of measuring it, for turned text only: a size that leaves the outline no longer wins, and a level rectangle (the box the text was detected in) is no longer taken for a balloon.
+- Measured on the Chromebox's library: only turned text with an outline changes, 46 of 138 texts on 28 pages, 9 bigger and 18 smaller, text collisions 79 to 75 ([ledger row 9](quality-runs/layout-regression/README.md)). The CI layout fixture is rewritten for the 21 texts it changes.
+- Left: the owner's look at the before and after pictures and the 5 texts over 10 % smaller, the push, and the owner's test on the Rotate set.
+- Most turned collisions stay: 27 pairs with a turned text before, 24 after.
+- Not part of E3: level text still takes a size that leaves its outline. Closing that makes 324 texts on the same library smaller.
 - Why it is next: 20 of the 39 text collisions left on the test stack are rotated text, which the overlap shrink never touches.
 
 ### 3. M7: the rest of text fitting

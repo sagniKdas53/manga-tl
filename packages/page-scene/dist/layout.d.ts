@@ -47,6 +47,12 @@ export interface FitTextInput {
     maskPolygon?: string | null;
     fontWeight?: string;
     fontStyle?: string;
+    /**
+     * A size whose words fit no line count inside the outline is wrapped to the plain box. With this
+     * set, such a size isn't a clean fit, so a smaller one that keeps to the outline wins. Set for
+     * turned text only (#180): level text keeps the old rule, which many placed texts depend on.
+     */
+    keepToOutline?: boolean;
 }
 export type TextMeasurer = (font: string, text: string) => number;
 export declare function textFitBox(box: FitBox, inset?: TextBoxInset): FitBox;
@@ -56,6 +62,9 @@ export declare function clampLineCenter(center: number, lineWidth: number, boxX:
  * by `rotationDegrees` about the box's centre. Text is fitted level and then turned, so the outline
  * it is narrowed to has to be turned back first; otherwise a tilted balloon's spans land on the
  * wrong lines. A level box gets its outline back unchanged.
+ *
+ * A level rectangle on a turned box is the box the text was detected in, not a balloon. Turned back
+ * it would only cut the corners off the text box, so it comes back empty: no outline.
  */
 export declare function outlineInTextFrame(outline: [number, number][], box: FitBox, rotationDegrees: number): [number, number][];
-export declare function fitTextInBox({ text, maxWidth, maxHeight, fontFamily, defaultFontSize, shape, boxX, boxY, maskPolygon, fontWeight, fontStyle, }: FitTextInput, measureText: TextMeasurer): FitResult;
+export declare function fitTextInBox({ text, maxWidth, maxHeight, fontFamily, defaultFontSize, shape, boxX, boxY, maskPolygon, fontWeight, fontStyle, keepToOutline, }: FitTextInput, measureText: TextMeasurer): FitResult;

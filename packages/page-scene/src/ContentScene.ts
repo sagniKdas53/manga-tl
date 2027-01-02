@@ -246,6 +246,7 @@ export function resolvePageScene(
           : undefined,
         fontWeight: String(object.style.weight),
         fontStyle: object.style.fontStyle === "italic" ? "italic" : "normal",
+        keepToOutline: Boolean(object.transform.rotationDegrees),
       },
       measureText,
     );

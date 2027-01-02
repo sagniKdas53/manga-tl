@@ -72,6 +72,7 @@ export const fitTextInBox = (
   maskPolygon?: string | null,
   fontWeight: string = "normal",
   fontStyle: string = "normal",
+  keepToOutline: boolean = false,
 ): FitResult => {
   const input: FitTextInput = {
     text,
@@ -85,6 +86,7 @@ export const fitTextInBox = (
     maskPolygon,
     fontWeight,
     fontStyle,
+    keepToOutline,
   };
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d");

@@ -58,10 +58,15 @@ export function clampLineCenter(center, lineWidth, boxX, boxWidth) {
  * by `rotationDegrees` about the box's centre. Text is fitted level and then turned, so the outline
  * it is narrowed to has to be turned back first; otherwise a tilted balloon's spans land on the
  * wrong lines. A level box gets its outline back unchanged.
+ *
+ * A level rectangle on a turned box is the box the text was detected in, not a balloon. Turned back
+ * it would only cut the corners off the text box, so it comes back empty: no outline.
  */
 export function outlineInTextFrame(outline, box, rotationDegrees) {
     if (!rotationDegrees || !Number.isFinite(rotationDegrees))
         return outline;
+    if (rotationDegrees % 90 !== 0 && isLevelRectangle(outline))
+        return [];
     const cx = box.x + box.width / 2;
     const cy = box.y + box.height / 2;
     const radians = (-rotationDegrees * Math.PI) / 180;
@@ -71,6 +76,14 @@ export function outlineInTextFrame(outline, box, rotationDegrees) {
         cx + (x - cx) * cos - (y - cy) * sin,
         cy + (x - cx) * sin + (y - cy) * cos,
     ]);
+}
+/** Four corners, each side level or upright. */
+function isLevelRectangle(outline) {
+    return (outline.length === 4 &&
+        outline.every(([x, y], index) => {
+            const [nextX, nextY] = outline.at((index + 1) % 4);
+            return (x === nextX) !== (y === nextY);
+        }));
 }
 function parsePolygon(maskPolygon) {
     if (!maskPolygon)
@@ -89,7 +102,7 @@ function parsePolygon(maskPolygon) {
     }
     return null;
 }
-export function fitTextInBox({ text, maxWidth, maxHeight, fontFamily, defaultFontSize = 16, shape = "rectangular", boxX = 0, boxY = 0, maskPolygon, fontWeight = "normal", fontStyle = "normal", }, measureText) {
+export function fitTextInBox({ text, maxWidth, maxHeight, fontFamily, defaultFontSize = 16, shape = "rectangular", boxX = 0, boxY = 0, maskPolygon, fontWeight = "normal", fontStyle = "normal", keepToOutline = false, }, measureText) {
     const cleanText = (text || "").replace(/\r\n/g, "\n");
     let polygonPoints = parsePolygon(maskPolygon);
     if (polygonPoints) {
@@ -257,6 +270,7 @@ export function fitTextInBox({ text, maxWidth, maxHeight, fontFamily, defaultFon
                 lines,
                 lineCenters: lines.map(() => boxX + maxWidth / 2),
                 failed: wordOverflow,
+                leftOutline: Boolean(polygonPoints),
             };
         }
         const lineHeight = fontSize * LINE_HEIGHT_MULTIPLIER;
@@ -375,7 +389,11 @@ export function fitTextInBox({ text, maxWidth, maxHeight, fontFamily, defaultFon
         const out = {
             res,
             fitsHeight,
-            fitsClean: fitsHeight && !res.failed && unbroken && widestLine <= maxWidth,
+            fitsClean: fitsHeight &&
+                !res.failed &&
+                !(keepToOutline && res.leftOutline) &&
+                unbroken &&
+                widestLine <= maxWidth,
             fitsContained: fitsHeight && widestLine <= maxWidth,
         };
         evaluated.set(fontSize, out);
