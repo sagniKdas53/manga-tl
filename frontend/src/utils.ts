@@ -268,14 +268,21 @@ window.fetch = async (
 // Export the configured fetch function
 export const safeFetch = window.fetch;
 
-// Slug helper function: Strips unicode punctuation & url-unsafe chars, preserves unicode letters
+/**
+ * The readable part of a series or chapter URL. Only letters, marks and digits survive (any script,
+ * so Japanese titles stay readable); every run of anything else becomes one hyphen.
+ *
+ * Dots in particular must go: the server answers a path whose last segment holds a dot as a static
+ * file (`routes/mod.rs` `spa_fallback`), so a chapter titled `model-1.1` got a 404 on reload.
+ * Apostrophes are dropped rather than hyphenated, so "don't" stays one word.
+ */
 export function toSlug(text: string): string {
   if (!text) return "manga";
   const cleaned = text
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s\-._~]/gu, "") // Fixed: removed unnecessary escape characters to satisfy linting
-    .trim()
-    .replace(/[-\s]+/g, "-"); // replace spaces/hyphens with single hyphen
+    .replace(/['\u2019]/g, "")
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "");
   return cleaned || "manga";
 }
 

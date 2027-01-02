@@ -27,6 +27,7 @@ vi.mock("../../utils", () => ({
             qaLlmModelList: ["model-qa-llm-1"],
             qaVlmModelList: ["model-qa-vlm-1"],
             useFallbackModels: true,
+            tlRefusalFallbackModels: ["global-alt"],
           }),
       });
     }
@@ -93,6 +94,30 @@ describe("CreateChapterDialog", () => {
         1,
       );
     });
+  });
+
+  it("inherits System Settings' refusal list only under the same translation provider", async () => {
+    const { unmount } = render(<CreateChapterDialog {...defaultProps} />);
+    fireEvent.click(screen.getByText("Model Overrides (Optional)"));
+    expect(
+      await screen.findByText("Inherited: global-alt"),
+    ).toBeInTheDocument();
+    unmount();
+
+    render(
+      <CreateChapterDialog
+        {...defaultProps}
+        selectedSeries={{ ...mockSeries, tlProvider: "gemini" }}
+      />,
+    );
+    fireEvent.click(screen.getByText("Model Overrides (Optional)"));
+    // The refusal row and the translation fallback row (#441) both say so.
+    expect(
+      await screen.findAllByText(
+        "Inherited: the list saved for gemini in System Settings.",
+      ),
+    ).toHaveLength(2);
+    expect(screen.queryByText("Inherited: global-alt")).not.toBeInTheDocument();
   });
 
   it("submits form data when Create Chapter is clicked", async () => {

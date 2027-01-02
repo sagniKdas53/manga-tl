@@ -3,6 +3,7 @@ import Accordion from "@mui/material/Accordion";
 import AccordionDetails from "@mui/material/AccordionDetails";
 import AccordionSummary from "@mui/material/AccordionSummary";
 import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
 import FormControl from "@mui/material/FormControl";
 import IconButton from "@mui/material/IconButton";
@@ -13,7 +14,7 @@ import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import CloseIcon from "@mui/icons-material/Close";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
-import type { SystemSettingsDto } from "../types";
+import type { CustomModel, ModelEntry, SystemSettingsDto } from "../types";
 import { CLEANUP_MODE_OPTIONS } from "../utils/cleanupModes";
 import {
   CUSTOM_MODEL_VALUE,
@@ -23,6 +24,15 @@ import CustomModelDialog, {
   type CustomModelRequest,
 } from "./CustomModelDialog";
 import { renderModelOptions } from "./modelOptions";
+import OrderedModelList from "./OrderedModelList";
+import {
+  FALLBACK_HELP,
+  FALLBACK_STAGE_ORDER,
+  FALLBACK_STAGES,
+  type FallbackOverrides,
+  type FallbackStage,
+} from "../utils/fallbackLists";
+import { modelNote, useModelSyncStatus } from "../utils/modelSync";
 
 const QA_MODES = ["auto", "llm", "vlm", "hybrid", "none"];
 
@@ -49,6 +59,16 @@ export interface ModelOverridesValue {
   ocrTextAngle: boolean | null;
   /** Cleanup erases the outline or glow round lettering on art; null inherits. */
   cleanupHaloGrow: boolean | null;
+  /**
+   * Refusal plan §4: models to try when a model refuses, in order. null inherits the parent's
+   * list; [] means none.
+   */
+  tlRefusalFallbackModels: string[] | null;
+  /**
+   * Model sync (#441): own "models to try next" lists per stage. A stage left out inherits; []
+   * means none.
+   */
+  fallbackModels: FallbackOverrides;
 }
 
 /**
@@ -74,6 +94,23 @@ export interface InheritedModelSettings {
   cleanupHaloGrow?: boolean;
   /** Resolved inherited fallback toggle (series override ?? global setting). */
   useFallbackModels?: boolean;
+  /**
+   * The parent's resolved refusal list for the inherited translation provider (series list ??
+   * System Settings). Only shown while the translation provider is the inherited one.
+   */
+  tlRefusalFallbackModels?: string[];
+  /**
+   * The inherited list is a series' own. The backend applies it whatever the chapter's
+   * translation provider, unlike System Settings' list, which belongs to one provider.
+   */
+  tlRefusalFallbackModelsFromSeries?: boolean;
+  /**
+   * The parent's resolved fallback lists per stage (series list ?? System Settings' list for the
+   * inherited provider). A stage left out is unknown here (another provider's Settings list).
+   */
+  fallbackModels?: FallbackOverrides;
+  /** Stages whose inherited list is a series' own, which applies whatever the provider. */
+  fallbackModelsFromSeries?: Partial<Record<FallbackStage, boolean>>;
 }
 
 interface ModelOverridesAccordionProps {
@@ -97,6 +134,13 @@ interface ModelOverridesAccordionProps {
   useResolvedQaModeForDisable?: boolean;
   /** Needed to register a custom model ID ("Custom model ID…" in any model list). */
   token?: string;
+  /**
+   * Show the refusal-list row (default true). Archive import hides it: an imported chapter
+   * inherits the series' list and can set its own afterwards.
+   */
+  showRefusalList?: boolean;
+  /** Show the four "models to try next" lists (default true). Archive import hides them too. */
+  showFallbackLists?: boolean;
 }
 
 const isCapabilityMissing = (
@@ -163,9 +207,29 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
   localOcrModelLabel = "Local Worker Model",
   useResolvedQaModeForDisable = true,
   token,
+  showRefusalList = true,
+  showFallbackLists = true,
 }) => {
   const [customRequest, setCustomRequest] =
     React.useState<CustomModelRequest | null>(null);
+  // Custom IDs registered from this dialog: `settings` was fetched before them, so the model lists
+  // would call them "not in the catalog" until the next load.
+  const [registered, setRegistered] = React.useState<CustomModel[]>([]);
+  const withRegistered = (
+    provider: string,
+    task: ModelCapability,
+    catalog: ModelEntry[],
+  ): ModelEntry[] => [
+    ...catalog,
+    ...registered
+      .filter(
+        (m) =>
+          m.provider === provider &&
+          m.task === task &&
+          !catalog.some((entry) => entry.id === m.id),
+      )
+      .map((m) => ({ id: m.id, name: m.id, custom: true })),
+  ];
 
   /** A model Select's change: a model, or "Custom model ID…", which asks for one first. */
   const pickModel = (
@@ -254,7 +318,14 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
     ocrMergeThreshold,
     ocrTextAngle,
     cleanupHaloGrow,
+    tlRefusalFallbackModels,
+    fallbackModels,
   } = value;
+  // Badges for models a provider no longer lists; fetched once the accordion is opened.
+  const { status: syncStatus } = useModelSyncStatus(
+    token,
+    expanded && showFallbackLists,
+  );
 
   const providers = settings?.activeProviders || [];
   const ocrProviders = settings?.activeOcrProviders || [];
@@ -278,8 +349,12 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
     (useFallbackModels !== null ? 1 : 0) +
     (ocrMergeThreshold !== null ? 1 : 0) +
     (ocrTextAngle !== null ? 1 : 0) +
-    (cleanupHaloGrow !== null ? 1 : 0);
-  const inheritedCount = overrideFields.length + 4 - overriddenCount;
+    (cleanupHaloGrow !== null ? 1 : 0) +
+    (tlRefusalFallbackModels !== null ? 1 : 0) +
+    FALLBACK_STAGE_ORDER.filter((stage) => fallbackModels[stage] !== undefined)
+      .length;
+  const inheritedCount =
+    overrideFields.length + 5 + FALLBACK_STAGE_ORDER.length - overriddenCount;
   const effectiveMergeThreshold =
     ocrMergeThreshold ??
     inherited.ocrMergeThreshold ??
@@ -347,8 +422,137 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
     inherited.cleanupHaloGrow ??
     settings?.cleanupHaloGrow ??
     true;
+  // System Settings' list belongs to its translation provider; under another provider the
+  // backend uses that provider's saved list, which this dialog does not have. A series' own list
+  // applies whatever the provider (`resolve_tl_refusal_list`: chapter, then series, first).
+  const inheritedTlProv =
+    inherited.tlProvider || settings?.tlProvider || "openrouter";
+  const inheritedRefusalList =
+    inherited.tlRefusalFallbackModelsFromSeries || effTlProv === inheritedTlProv
+      ? inherited.tlRefusalFallbackModels
+      : undefined;
+  const inheritedRefusalText =
+    inheritedRefusalList === undefined
+      ? `Inherited: the list saved for ${effTlProv} in System Settings.`
+      : inheritedRefusalList.length === 0
+        ? "Inherited: none. A declined line is retried once on the same model without context."
+        : `Inherited: ${inheritedRefusalList.join(", ")}`;
   const effectiveCleanupMode =
     cleanupMode || inherited.cleanupMode || settings?.cleanupMode || "auto";
+
+  const inheritedQaProv =
+    inherited.qaProvider || settings?.qaProvider || "openrouter";
+  const stageProvider: Record<FallbackStage, string> = {
+    ocr: effOcrProv,
+    tl: effTlProv,
+    qaLlm: effQaProv,
+    qaVlm: effQaProv,
+  };
+  const inheritedStageProvider: Record<FallbackStage, string> = {
+    ocr: inherited.ocrProvider || settings?.ocrProvider || "openrouter",
+    tl: inheritedTlProv,
+    qaLlm: inheritedQaProv,
+    qaVlm: inheritedQaProv,
+  };
+  const stagePrimary: Record<FallbackStage, string | undefined> = {
+    ocr: ocrModel || inherited.ocrModel || settings?.ocrModel,
+    tl: tlModel || inherited.tlModel || settings?.tlModel,
+    qaLlm: qaLlmModel || inherited.qaLlmModel || settings?.qaLlmModel,
+    qaVlm: qaVlmModel || inherited.qaVlmModel || settings?.qaVlmModel,
+  };
+
+  /** A stage's "models to try next" row (#441): inherited text, or the scope's own list. */
+  const fallbackRow = (stage: FallbackStage) => {
+    const info = FALLBACK_STAGES[stage];
+    const own = fallbackModels[stage];
+    const provider = stageProvider[stage];
+    // System Settings' list belongs to one provider; a series' own list applies to any.
+    const inheritedList =
+      inherited.fallbackModelsFromSeries?.[stage] ||
+      provider === inheritedStageProvider[stage]
+        ? inherited.fallbackModels?.[stage]
+        : undefined;
+    const inheritedText =
+      inheritedList === undefined
+        ? `Inherited: the list saved for ${provider} in System Settings.`
+        : inheritedList.length === 0
+          ? "Inherited: none."
+          : `Inherited: ${inheritedList.join(", ")}`;
+    const setStage = (next: string[] | null) => {
+      const copy: FallbackOverrides = { ...fallbackModels };
+      if (next === null) delete copy[stage];
+      else copy[stage] = next;
+      onChange("fallbackModels", copy);
+    };
+    return (
+      <Box
+        key={stage}
+        sx={{ ...fieldBoxSx, gridColumn: "1 / -1" }}
+      >
+        {own === undefined ? (
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Typography
+              component="p"
+              sx={{ fontSize: "13px", fontWeight: 600, mb: 0.5 }}
+            >
+              {info.label}
+            </Typography>
+            <Typography
+              component="p"
+              sx={{ fontSize: "12px", color: "text.secondary", mb: 0.5 }}
+            >
+              {inheritedText}
+            </Typography>
+            <Button
+              size="small"
+              aria-label={`Set ${info.label} here`}
+              onClick={() => setStage(inheritedList ? [...inheritedList] : [])}
+            >
+              Set a list here
+            </Button>
+          </Box>
+        ) : (
+          <>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+              <OrderedModelList
+                id={`override-${stage}-fallback-models`}
+                label={info.label}
+                helperText={`Overrides the inherited list. ${FALLBACK_HELP}`}
+                emptyText="None at this level."
+                value={own}
+                options={withRegistered(
+                  provider,
+                  info.task,
+                  settings?.providerModelsMap?.[provider]?.[info.task] ?? [],
+                )}
+                primary={stagePrimary[stage]}
+                onAddCustom={
+                  provider && provider !== "local"
+                    ? (add) =>
+                        setCustomRequest({
+                          provider,
+                          task: info.task,
+                          apply: add,
+                        })
+                    : undefined
+                }
+                noteFor={(id) => modelNote(syncStatus, provider, id)}
+                onChange={(next) => setStage(next)}
+              />
+            </Box>
+            <IconButton
+              aria-label={`Clear ${info.label} override`}
+              size="small"
+              sx={{ mt: 0.5 }}
+              onClick={() => setStage(null)}
+            >
+              <CloseIcon fontSize="small" />
+            </IconButton>
+          </>
+        )}
+      </Box>
+    );
+  };
 
   return (
     <Accordion
@@ -590,6 +794,7 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
             </IconButton>
           )}
         </Box>
+        {showFallbackLists && fallbackRow("ocr")}
         <Typography
           variant="overline"
           sx={{
@@ -870,11 +1075,87 @@ const ModelOverridesAccordion: React.FC<ModelOverridesAccordionProps> = ({
             </IconButton>
           )}
         </Box>
+        {showFallbackLists &&
+          (["tl", "qaLlm", "qaVlm"] as const).map((stage) =>
+            fallbackRow(stage),
+          )}
+        {showRefusalList && (
+          <Box sx={{ ...fieldBoxSx, gridColumn: "1 / -1" }}>
+            {tlRefusalFallbackModels === null ? (
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography
+                  component="p"
+                  sx={{ fontSize: "13px", fontWeight: 600, mb: 0.5 }}
+                >
+                  Models to try when a model refuses
+                </Typography>
+                <Typography
+                  component="p"
+                  sx={{ fontSize: "12px", color: "text.secondary", mb: 0.5 }}
+                >
+                  {inheritedRefusalText}
+                </Typography>
+                <Button
+                  size="small"
+                  onClick={() =>
+                    onChange(
+                      "tlRefusalFallbackModels",
+                      inheritedRefusalList ? [...inheritedRefusalList] : [],
+                    )
+                  }
+                >
+                  Set a list here
+                </Button>
+              </Box>
+            ) : (
+              <>
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <OrderedModelList
+                    id="override-tl-refusal-fallback-models"
+                    label="Models to try when a model refuses"
+                    helperText="Overrides the inherited list. When a model declines a line, the first model here that differs from it is asked once with the page's context, then without."
+                    emptyText="None. A declined line is retried once on the same model without context."
+                    value={tlRefusalFallbackModels}
+                    options={withRegistered(
+                      effTlProv,
+                      "tl",
+                      settings?.providerModelsMap?.[effTlProv]?.tl ?? [],
+                    )}
+                    primary={tlModel || inherited.tlModel || settings?.tlModel}
+                    onAddCustom={
+                      effTlProv && effTlProv !== "local"
+                        ? (add) =>
+                            setCustomRequest({
+                              provider: effTlProv,
+                              task: "tl",
+                              apply: add,
+                            })
+                        : undefined
+                    }
+                    noteFor={(id) => modelNote(syncStatus, effTlProv, id)}
+                    onChange={(next) =>
+                      onChange("tlRefusalFallbackModels", next)
+                    }
+                  />
+                </Box>
+                <IconButton
+                  aria-label="Clear Models to try when a model refuses override"
+                  size="small"
+                  sx={{ mt: 0.5 }}
+                  onClick={() => onChange("tlRefusalFallbackModels", null)}
+                >
+                  <CloseIcon fontSize="small" />
+                </IconButton>
+              </>
+            )}
+          </Box>
+        )}
       </AccordionDetails>
       <CustomModelDialog
         request={customRequest}
         onClose={() => setCustomRequest(null)}
         token={token}
+        onRegistered={setRegistered}
       />
     </Accordion>
   );

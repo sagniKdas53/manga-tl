@@ -28,6 +28,7 @@ import {
   elementLineBoxes,
   type MeasureText,
 } from "../utils/textCollisions";
+import { tooSmallRegions } from "../utils/textLegibility";
 import { ocrFragmentLabel, ocrFragmentsOf } from "../utils/ocrFragments";
 import { isGroupLayer, isLayerShown } from "../utils/layerTree";
 import type { LayerActions, LayerHistory } from "./LayerPanelMenus";
@@ -734,6 +735,60 @@ export const Reader: React.FC<ReaderProps> = ({
     [user.token],
   );
 
+  // The newest regions, for a save that finishes after they were replaced.
+  const ocrRegionsRef = useRef(ocrRegions);
+  useEffect(() => {
+    ocrRegionsRef.current = ocrRegions;
+  }, [ocrRegions]);
+
+  /** Re-reads the QA verdicts of a page's regions, leaving everything else on screen as it is. */
+  const refreshRegionVerdicts = useCallback(
+    async (pageId: string) => {
+      try {
+        const res = await safeFetch(`/api/pages/${pageId}`, {
+          headers: { Authorization: `Bearer ${user.token}` },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        const fresh = new Map<string, OcrRegion>(
+          ((data.ocrRegions || []) as OcrRegion[]).map((r) => [r.id, r]),
+        );
+        // Regions of another page, after a page turn, have other ids and are left alone.
+        setOcrRegions((prev) =>
+          prev.map((r) => {
+            const next = fresh.get(r.id);
+            return next && next.qaStatus !== r.qaStatus
+              ? { ...r, qaStatus: next.qaStatus, qaFeedback: next.qaFeedback }
+              : r;
+          }),
+        );
+      } catch (err) {
+        console.error("Could not re-read region verdicts", err);
+      }
+    },
+    [user.token],
+  );
+
+  /**
+   * "Keep as is" holds only for the text as it was drawn: the server drops it when a save changes
+   * the words, font, size or box. After saving `elements` of `pageId`, re-read the verdicts of the
+   * kept regions among them, so a new overflow shows up now rather than after a reopen.
+   */
+  const recheckKeptRegions = useCallback(
+    (elements: LayerElement[], pageId: string | null) => {
+      if (!pageId) return;
+      const kept = new Set(
+        ocrRegionsRef.current
+          .filter((r) => r.qaStatus === "layout_accepted")
+          .map((r) => r.id),
+      );
+      if (elements.some((el) => el.regionId && kept.has(el.regionId))) {
+        void refreshRegionVerdicts(pageId);
+      }
+    },
+    [refreshRegionVerdicts],
+  );
+
   /**
    * Saves every pending element edit, then renders the pages they belong to. An edit whose save
    * failed stays pending and dirty (unless a newer edit of it is already waiting), so the next
@@ -789,8 +844,16 @@ export const Reader: React.FC<ReaderProps> = ({
           );
         }
       }
+      for (const pageId of savedPages) {
+        recheckKeptRegions(
+          batch
+            .filter((e) => e.pageId === pageId && saved.has(e.element.id))
+            .map((e) => e.element),
+          pageId,
+        );
+      }
     },
-    [user.token, showToast, showError, requestRenderNow],
+    [user.token, showToast, showError, requestRenderNow, recheckKeptRegions],
   );
 
   // Flushes still waiting on their saves. A flush empties the queue before its saves finish, and a
@@ -1301,6 +1364,18 @@ export const Reader: React.FC<ReaderProps> = ({
     // fontsVersion is not read: a change means the same text now measures differently.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [issueElements, ocrRegions, textBoxGeometry, fontsVersion]);
+  // Text the layout could only fit at an unreadable size, usually a split-off balloon column.
+  const tooSmall = React.useMemo(
+    () =>
+      tooSmallRegions(
+        ocrRegions,
+        issueElements,
+        (element) => elementFit(element, textBoxGeometry).fontSize,
+      ),
+    // fontsVersion is not read: a change means the same text now measures differently.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ocrRegions, issueElements, textBoxGeometry, fontsVersion],
+  );
   const issues = React.useMemo(
     () =>
       reviewable
@@ -1309,6 +1384,7 @@ export const Reader: React.FC<ReaderProps> = ({
             issueElements,
             overflowingElementIds,
             textCollisions,
+            tooSmall,
           )
         : [],
     [
@@ -1317,6 +1393,7 @@ export const Reader: React.FC<ReaderProps> = ({
       issueElements,
       overflowingElementIds,
       textCollisions,
+      tooSmall,
     ],
   );
   const regionIds = React.useMemo(
@@ -1330,7 +1407,7 @@ export const Reader: React.FC<ReaderProps> = ({
     reviewable,
   });
   const markActedOn = reviewTally.markActedOn;
-  // Settling a region here also tells the Queue's "Needs review" bucket to look again.
+  // Settling a region here also tells the notification drawer's "Needs review" list to look again.
   const markRegionSettled = useCallback(
     (regionId: string) => {
       markActedOn(regionId);
@@ -1767,6 +1844,7 @@ export const Reader: React.FC<ReaderProps> = ({
         next.delete(id);
         return next;
       });
+      if (saved) recheckKeptRegions([element], selectedPage?.id ?? null);
       if (render && selectedPage) {
         requestRenderNow(selectedPage.id).catch((err) =>
           console.error("Render request failed", err),
@@ -1774,7 +1852,14 @@ export const Reader: React.FC<ReaderProps> = ({
       }
       return saved;
     },
-    [user.token, showToast, showError, selectedPage, requestRenderNow],
+    [
+      user.token,
+      showToast,
+      showError,
+      selectedPage,
+      requestRenderNow,
+      recheckKeptRegions,
+    ],
   );
 
   /**
@@ -4368,7 +4453,7 @@ export const Reader: React.FC<ReaderProps> = ({
   /** POST one of the review route's resolutions for a region. */
   const postRegionReview = async (
     r: OcrRegion,
-    action: "reject" | "accept" | "mask" | "delete",
+    action: "reject" | "accept" | "keep_layout" | "mask" | "delete",
   ) => {
     const res = await safeFetch(`/api/ocr-regions/${r.id}/review`, {
       method: "POST",
@@ -4387,6 +4472,7 @@ export const Reader: React.FC<ReaderProps> = ({
     mask: "Could Not Add the Mask",
     delete: "Could Not Delete",
     fit: "Could Not Shrink the Text",
+    keep: "Could Not Keep the Region as It Is",
   };
 
   /** A quick resolution from the issues view. */
@@ -4405,6 +4491,17 @@ export const Reader: React.FC<ReaderProps> = ({
     }
     // The card opens its own editor for these.
     if (action === "edit" || action === "edit-source") return;
+    // Merge mode with the region and its balloon-mate already picked: the panel shows the order
+    // and the joined block before anything is merged.
+    if (action === "merge") {
+      const mate = issues.find((i) => i.region.id === r.id)?.mergeWith;
+      if (!mate) return;
+      setMergeMode(true);
+      setMergeSelection([r.id, mate.id]);
+      setSelectedItem(null);
+      setShowRightSidebar(true);
+      return;
+    }
     setIsReviewingRegion(true);
     try {
       if (action === "fit") {
@@ -4417,7 +4514,7 @@ export const Reader: React.FC<ReaderProps> = ({
           showError,
         );
       } else {
-        await postRegionReview(r, action);
+        await postRegionReview(r, action === "keep" ? "keep_layout" : action);
       }
       markRegionSettled(r.id);
       // Settled: move on to the next issue rather than leaving an empty inspector.

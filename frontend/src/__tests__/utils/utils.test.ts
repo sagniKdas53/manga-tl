@@ -331,6 +331,13 @@ describe("utils helpers", () => {
     const { toSlug } = await import("../../utils");
     expect(toSlug("")).toBe("manga");
     expect(toSlug("Hello World! 123")).toBe("hello-world-123");
+    // Dots, slashes and colons would break the URL (a dotted last segment is served as a file).
+    expect(toSlug("meta/muse-ember-1.1:free")).toBe("meta-muse-ember-1-1-free");
+    expect(toSlug("v1.0...")).toBe("v1-0");
+    expect(toSlug("--a_b~c--")).toBe("a-b-c");
+    expect(toSlug("Don’t stop")).toBe("dont-stop");
+    expect(toSlug("こんにちは 第2話")).toBe("こんにちは-第2話");
+    expect(toSlug("...")).toBe("manga");
   });
 
   it("formatCost formats numbers properly", async () => {

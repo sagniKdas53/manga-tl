@@ -108,9 +108,11 @@ const ChapterPageGrid: React.FC<ChapterPageGridProps> = ({
                 // AUDIT-F26. Prefer the render. `thumbnailUrl` is a fixed path to the *original*'s
                 // thumbnail, so a grid built from it shows untranslated pages forever however
                 // often it re-fetches — the AUDIT-F19 refresh had nothing it could change.
-                // `renderedThumbnailUrl` appears once the pipeline has rendered the page and
-                // carries `lastRenderedAt` as a cache key, so a re-render changes the `src`.
+                // `renderedThumbnailUrl` appears once the page has a ready render and names its
+                // revision, so a re-render changes the `src`; a superseded one answers 409 and
+                // the original shows until the next refresh.
                 src={p.renderedThumbnailUrl ?? p.thumbnailUrl}
+                fallbackSrc={p.thumbnailUrl}
                 alt={`Page ${p.pageNumber}`}
                 sx={{
                   width: "100%",

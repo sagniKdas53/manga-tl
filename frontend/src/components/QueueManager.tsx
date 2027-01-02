@@ -1,10 +1,4 @@
-import React, {
-  useState,
-  useEffect,
-  useCallback,
-  useMemo,
-  useRef,
-} from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Badge from "@mui/material/Badge";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -14,6 +8,7 @@ import Menu from "@mui/material/Menu";
 import MenuItem from "@mui/material/MenuItem";
 import Popover from "@mui/material/Popover";
 import Tooltip from "@mui/material/Tooltip";
+import Link from "@mui/material/Link";
 import Typography from "@mui/material/Typography";
 import ChecklistIcon from "@mui/icons-material/Checklist";
 import ClearIcon from "@mui/icons-material/Clear";
@@ -22,15 +17,16 @@ import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import RestartAltIcon from "@mui/icons-material/RestartAlt";
 import CloseIcon from "@mui/icons-material/Close";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
-import MoreVertIcon from "@mui/icons-material/MoreVert";
+import DeleteSweepIcon from "@mui/icons-material/DeleteSweep";
+import useMediaQuery from "@mui/material/useMediaQuery";
+import { useTheme } from "@mui/material/styles";
 import { safeFetch } from "../utils";
-import { ReviewPagesSection } from "./QueueReview";
-import { REVIEW_PAGES_CHANGED } from "../utils/reviewEvents";
 import { useNotifications } from "./useNotifications";
 import { useToast } from "./ToastContext";
 import ConfirmModal from "./ConfirmModal";
 import { useDependencyLogger } from "../hooks/useDependencyLogger";
 import { formatErrorMessage } from "../utils/jobErrorMessage";
+import { readerPagePath } from "../utils/readerPath";
 import { PipelineStrip } from "./QueueParts";
 import {
   formatElapsed,
@@ -65,6 +61,7 @@ interface Job {
 /** Cached result of JSON.parse(job.payload) — keyed by job id */
 interface ParsedPayload {
   seriesTitle?: string;
+  chapterId?: string;
   chapterTitle?: string;
   chapterNumber?: number;
   pageNumber?: number;
@@ -81,10 +78,21 @@ interface ParsedPayload {
 }
 
 /**
- * Width of a row's right column: three 28 px button slots (retry, pause/resume, remove).
- * Fixed, so every row's strip has the same width; elapsed time sits on the title line.
+ * Width of a row's right column: two 28 px button slots, the row's own action (retry on a failed
+ * page, pause or resume on any other) and remove. Fixed, so every row's strip has the same width;
+ * elapsed time sits on the title line.
  */
-const ROW_TOOLS_WIDTH = 84;
+const ROW_TOOLS_WIDTH = 60;
+
+/** The row buttons: one size and colour at rest, each coloured by what it does on hover. */
+const rowToolSx = (hover: "primary.main" | "error.main") => ({
+  width: 28,
+  height: 28,
+  color: "text.secondary",
+  "& .MuiSvgIcon-root": { fontSize: 18 },
+  "&:hover": { color: hover, bgcolor: "action.hover" },
+  "&.Mui-disabled": { color: "text.disabled", opacity: 0.6 },
+});
 
 /** From this many jobs on, the running segment stops pulsing (one CSS animation per row). */
 const STRIP_ANIMATION_LIMIT = 100;
@@ -227,41 +235,51 @@ interface QueueManagerProps {
   forceOpen: boolean;
   onRequestOpen: () => void;
   onClose: () => void;
-  /** Open a Reader path (the drawer's "Open in Reader"); the caller closes the drawer. */
+  /** Opens a page in the Reader; a row's page label links there when the job names its page. */
   onOpenPage?: (path: string) => void;
 }
 
 /**
- * A page with unresolved review work (refusal plan §7): from current region state, not from a job,
- * so a page whose job finished long ago still shows. Locations and counts only.
+ * The queue-wide clears (#421), each its own button. `statuses` is what the server deletes for
+ * the scope, so this tab drops the same rows before the `queue_cleared` event lands.
  */
-export interface ReviewPage {
-  pageId: string;
-  pageNumber: number;
-  chapterId: string;
-  chapterNumber?: number | null;
-  chapterTitle?: string | null;
-  seriesId: string;
-  seriesTitle?: string | null;
-  openRegions: number;
-}
-
-/**
- * The stages whose end can open or settle review work: translation failures, QA verdicts and
- * cleanup findings. An OCR or render finishing changes no review row, so it costs no refetch.
- */
-const REVIEW_AFFECTING_TYPES = new Set([
-  "translation",
-  "qa",
-  "qa-re-ocr",
-  "cleanup",
-  "manual-cleanup",
-  "region-redo-tl",
-  "region-redo-ocr",
-]);
-
-/** Coalesce bursts of job updates and review edits into one refetch. */
-const REVIEW_REFRESH_DELAY_MS = 1500;
+type ClearScope = "all" | "waiting" | "failed";
+const CLEAR_ACTIONS: Record<
+  ClearScope,
+  {
+    label: string;
+    title: string;
+    message: string;
+    statuses: Job["status"][];
+    done: string;
+  }
+> = {
+  all: {
+    label: "Clear all",
+    title: "Clear All Jobs",
+    message:
+      "Are you sure you want to immediately clear ALL jobs, including those currently running? This action cannot be undone.",
+    statuses: ["PENDING", "PAUSED", "FAILED", "PROCESSING"],
+    done: "All jobs cleared",
+  },
+  waiting: {
+    label: "Clear waiting",
+    title: "Clear Waiting Jobs",
+    message:
+      "Are you sure you want to clear every job waiting to start, paused ones included? Running and failed jobs stay.",
+    statuses: ["PENDING", "PAUSED"],
+    done: "Waiting jobs cleared",
+  },
+  failed: {
+    label: "Clear failed",
+    title: "Clear Failed Jobs",
+    message:
+      "Are you sure you want to clear every failed job? Running and waiting jobs stay.",
+    statuses: ["FAILED"],
+    done: "Failed jobs cleared",
+  },
+};
+const CLEAR_ORDER: ClearScope[] = ["all", "waiting", "failed"];
 
 const parsedPayloadCache = new Map<string, ParsedPayload>();
 const MAX_PARSED_PAYLOAD_CACHE = 500;
@@ -274,13 +292,6 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
   onOpenPage,
 }) => {
   const [jobs, setJobs] = useState<Job[]>([]);
-  // Keyed by page ID, apart from the jobs: a success notification, the completion grace or a queue
-  // clear drops jobs but never review work. `failed` keeps the last pages and says the list could
-  // not be refreshed, rather than showing "nothing to review".
-  const [review, setReview] = useState<{
-    pages: ReviewPage[];
-    failed: boolean;
-  }>({ pages: [], failed: false });
   const [isPaused, setIsPaused] = useState(false);
   const [collapsedChapters, setCollapsedChapters] = useState<Set<string>>(
     new Set(),
@@ -399,22 +410,13 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
 
   const fetchJobs = useCallback(async () => {
     if (!token) return;
-    // A request that fails says nothing about review work: keep the last pages and say so.
-    const reviewUnavailable = () =>
-      setReview((prev) => ({ pages: prev.pages, failed: true }));
     try {
       const res = await safeFetch("/api/jobs", {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!res.ok) reviewUnavailable();
       if (res.ok) {
         const data = await res.json();
         setIsPaused(data.isPaused);
-        setReview((prev) =>
-          Array.isArray(data.reviewPages)
-            ? { pages: data.reviewPages as ReviewPage[], failed: false }
-            : { pages: prev.pages, failed: data.reviewPages === null },
-        );
 
         setJobs((prevJobs) => {
           const rows: Job[] = [...prevJobs];
@@ -463,7 +465,6 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
         });
       }
     } catch (err) {
-      reviewUnavailable();
       console.error("Failed to fetch jobs", err);
     }
   }, [token, sortJobs]);
@@ -480,33 +481,13 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
     return () => clearTimeout(timeout);
   }, [token, fetchJobs]);
 
-  // Review rows are refreshed when the drawer opens, and after work that can change them (a job
-  // settling, a review edit in the Reader), coalesced: never on every heartbeat.
-  const reviewRefreshRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const scheduleReviewRefresh = useCallback(() => {
-    if (reviewRefreshRef.current) clearTimeout(reviewRefreshRef.current);
-    reviewRefreshRef.current = setTimeout(() => {
-      reviewRefreshRef.current = null;
-      void fetchJobs();
-    }, REVIEW_REFRESH_DELAY_MS);
-  }, [fetchJobs]);
-  useEffect(
-    () => () => {
-      if (reviewRefreshRef.current) clearTimeout(reviewRefreshRef.current);
-    },
-    [],
-  );
+  // Opening the drawer refreshes the list. (Pages that need review live in the notification
+  // drawer now, #421: they are not jobs.)
   useEffect(() => {
     if (!token || !forceOpen) return;
     const timeout = setTimeout(() => fetchJobs(), 0);
     return () => clearTimeout(timeout);
   }, [token, forceOpen, fetchJobs]);
-  useEffect(() => {
-    if (!token) return;
-    window.addEventListener(REVIEW_PAGES_CHANGED, scheduleReviewRefresh);
-    return () =>
-      window.removeEventListener(REVIEW_PAGES_CHANGED, scheduleReviewRefresh);
-  }, [token, scheduleReviewRefresh]);
 
   // Finished jobs age out of the drawer on a timer, not on a fetch.
   //
@@ -532,13 +513,6 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
       if (event.type === "job_update") {
         try {
           const data = JSON.parse(event.data);
-          if (
-            REVIEW_AFFECTING_TYPES.has(data.type) &&
-            (data.status === "COMPLETED" ||
-              data.status === "FAILED" ||
-              data.status === "NEEDS_REVIEW")
-          )
-            scheduleReviewRefresh();
           setJobs((prev) => {
             const imageId = data.imageId;
             if (!imageId) return prev;
@@ -609,80 +583,49 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
       } else if (event.type === "queue_resumed") {
         setIsPaused(false);
       } else if (event.type === "queue_cleared") {
+        // The event names the statuses it removed (#421); an older server's event did not, and
+        // cleared everything but the running jobs.
+        let statuses: string[] = ["PENDING", "PAUSED", "FAILED"];
         try {
           const data = JSON.parse(event.data);
-          if (data?.force === true) {
-            setJobs([]);
-          } else {
-            setJobs((prev) => prev.filter((j) => j.status === "PROCESSING"));
-          }
+          if (Array.isArray(data?.statuses)) statuses = data.statuses;
+          else if (data?.force === true) statuses = CLEAR_ACTIONS.all.statuses;
         } catch {
-          setJobs((prev) => prev.filter((j) => j.status === "PROCESSING"));
+          // keep the older meaning
         }
+        setJobs((prev) => prev.filter((j) => !statuses.includes(j.status)));
       }
     });
-  }, [token, subscribe, sortJobs, scheduleReviewRefresh]);
+  }, [token, subscribe, sortJobs]);
 
-  const handleClearQueue = () => {
+  const handleClear = (scope: ClearScope) => {
+    const action = CLEAR_ACTIONS[scope];
     setConfirmModal({
       isOpen: true,
-      title: "Clear Pending/Failed Jobs",
-      message:
-        "Are you sure you want to clear the queue? This will delete all pending, paused, and failed jobs.",
+      title: action.title,
+      message: action.message,
       isDangerous: true,
       action: async () => {
         setConfirmModal((prev) => ({ ...prev, isOpen: false }));
         if (!token) return;
         try {
-          const res = await safeFetch("/api/jobs/clear", {
+          const res = await safeFetch(`/api/jobs/clear?scope=${scope}`, {
             method: "DELETE",
             headers: { Authorization: `Bearer ${token}` },
           });
           if (res.ok) {
-            setJobs((prev) => prev.filter((j) => j.status === "PROCESSING"));
-            showToast("Queue cleared successfully", "success");
+            setJobs((prev) =>
+              prev.filter((j) => !action.statuses.includes(j.status)),
+            );
+            showToast(action.done, "success");
           } else if (res.status === 403) {
             showToast("You don't have permission to clear the queue.", "error");
           } else {
-            showToast("Failed to clear queue", "error");
+            showToast("Failed to clear the queue", "error");
           }
         } catch (err) {
-          console.error("Failed to clear queue", err);
-          showToast("Error clearing queue", "error");
-        }
-      },
-    });
-  };
-
-  const handleForceClearQueue = () => {
-    setConfirmModal({
-      isOpen: true,
-      title: "Force Clear Queue",
-      message:
-        "Are you sure you want to immediately clear ALL jobs, including those currently running? This action cannot be undone.",
-      isDangerous: true,
-      action: async () => {
-        setConfirmModal((prev) => ({ ...prev, isOpen: false }));
-        if (!token) return;
-        try {
-          const res = await safeFetch("/api/jobs/clear?force=true", {
-            method: "DELETE",
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          if (res.ok) {
-            setJobs([]);
-            showToast("Queue force cleared successfully", "success");
-          } else if (res.status === 403) {
-            showToast(
-              "You don't have permission to force clear the queue.",
-              "error",
-            );
-          } else {
-            showToast("Failed to force clear queue", "error");
-          }
-        } catch (err) {
-          console.error("Failed to force clear queue", err);
-          showToast("Error force clearing queue", "error");
+          console.error("Failed to clear the queue", err);
+          showToast("Error clearing the queue", "error");
         }
       },
     });
@@ -794,9 +737,17 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
     job.status === "COMPLETED" ? nextPipelineStage(job.type) : null;
 
   type Bucket = "running" | "waiting" | "failed" | "done";
-  type Filter = "all" | "running" | "waiting" | "failed" | "review";
+  type Filter = "all" | "running" | "waiting" | "failed";
   const [filter, setFilter] = useState<Filter>("all");
-  const [menuAnchor, setMenuAnchor] = useState<null | HTMLElement>(null);
+  // Narrow screens fold the three clears into one menu (#421); wider ones show each button.
+  const theme = useTheme();
+  const narrow = useMediaQuery(theme.breakpoints.down("sm"));
+  const [clearMenuAnchor, setClearMenuAnchor] = useState<null | HTMLElement>(
+    null,
+  );
+  /** What each clear would remove, so a clear with nothing to do is disabled. */
+  const clearable = (scope: ClearScope) =>
+    jobs.some((j) => CLEAR_ACTIONS[scope].statuses.includes(j.status));
   // The one row whose error is shown whole in a popover, opened by a tap or a key rather than
   // hover. Rows keep their fixed height, so the full text cannot open in place.
   const [errorPopover, setErrorPopover] = useState<{
@@ -887,8 +838,6 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
 
   const matchesFilter = (job: Job) =>
     filter === "all" ? true : bucketOf(job) === filter;
-  const showReview = filter === "all" || filter === "review";
-  const showJobs = filter !== "review";
 
   const jobGroups = useMemo(() => {
     const result: {
@@ -924,7 +873,6 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
     { key: "running", label: "Running", count: counts.running },
     { key: "waiting", label: "Waiting", count: counts.waiting },
     { key: "failed", label: "Failed", count: counts.failed },
-    { key: "review", label: "Needs review", count: review.pages.length },
   ];
 
   return (
@@ -937,9 +885,9 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
         title="Queue Manager"
       >
         <Badge
-          badgeContent={jobs.length + review.pages.length}
+          badgeContent={jobs.length}
           color="primary"
-          invisible={jobs.length + review.pages.length === 0}
+          invisible={jobs.length === 0}
         >
           <ChecklistIcon />
         </Badge>
@@ -969,7 +917,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
         }}
       >
         <Box sx={{ display: "flex", flexDirection: "column", height: "100%" }}>
-          {/* Header: what the queue is doing, and the two queue-wide actions. */}
+          {/* Header: what the queue is doing. */}
           <Box
             sx={{
               display: "flex",
@@ -977,7 +925,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
               gap: 1,
               px: 2.5,
               pt: 2,
-              pb: 1.5,
+              pb: 1,
             }}
           >
             <Box sx={{ flex: 1, minWidth: 0 }}>
@@ -995,18 +943,33 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                 {statusLine}
               </Typography>
             </Box>
+            <IconButton
+              size="small"
+              onClick={onClose}
+              aria-label="Close queue"
+            >
+              <CloseIcon fontSize="small" />
+            </IconButton>
+          </Box>
+
+          {/* The queue-wide actions, each a button (#421). Narrow screens fold the clears into a
+              menu. */}
+          <Box
+            role="toolbar"
+            aria-label="Queue actions"
+            sx={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 1,
+              px: 2.5,
+              pb: 1.5,
+            }}
+          >
             <Button
               size="small"
               variant="outlined"
               onClick={handlePauseResumeQueue}
               aria-label={isPaused ? "Resume Queue" : "Pause Queue"}
-              sx={{
-                minWidth: { xs: 36, sm: 64 },
-                "& .MuiButton-startIcon": {
-                  mr: { xs: 0, sm: 1 },
-                  ml: { xs: 0, sm: -0.5 },
-                },
-              }}
               startIcon={
                 isPaused ? (
                   <PlayArrowIcon fontSize="small" />
@@ -1015,51 +978,55 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                 )
               }
             >
-              <Box
-                component="span"
-                sx={{ display: { xs: "none", sm: "inline" } }}
-              >
-                {isPaused ? "Resume" : "Pause all"}
-              </Box>
+              {isPaused ? "Resume" : "Pause all"}
             </Button>
-            <IconButton
-              size="small"
-              aria-label="Queue actions"
-              aria-haspopup="true"
-              onClick={(e) => setMenuAnchor(e.currentTarget)}
-            >
-              <MoreVertIcon fontSize="small" />
-            </IconButton>
-            <Menu
-              anchorEl={menuAnchor}
-              open={Boolean(menuAnchor)}
-              onClose={() => setMenuAnchor(null)}
-            >
-              <MenuItem
-                onClick={() => {
-                  setMenuAnchor(null);
-                  handleClearQueue();
-                }}
-              >
-                Clear waiting and failed jobs
-              </MenuItem>
-              <MenuItem
-                onClick={() => {
-                  setMenuAnchor(null);
-                  handleForceClearQueue();
-                }}
-                sx={{ color: "error.main" }}
-              >
-                Clear everything, including running jobs
-              </MenuItem>
-            </Menu>
-            <IconButton
-              size="small"
-              onClick={onClose}
-              aria-label="Close queue"
-            >
-              <CloseIcon fontSize="small" />
-            </IconButton>
+            {narrow ? (
+              <>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="error"
+                  aria-haspopup="true"
+                  aria-label="Clear jobs"
+                  startIcon={<DeleteSweepIcon fontSize="small" />}
+                  onClick={(e) => setClearMenuAnchor(e.currentTarget)}
+                >
+                  Clear
+                </Button>
+                <Menu
+                  anchorEl={clearMenuAnchor}
+                  open={Boolean(clearMenuAnchor)}
+                  onClose={() => setClearMenuAnchor(null)}
+                >
+                  {CLEAR_ORDER.map((scope) => (
+                    <MenuItem
+                      key={scope}
+                      disabled={!clearable(scope)}
+                      onClick={() => {
+                        setClearMenuAnchor(null);
+                        handleClear(scope);
+                      }}
+                      sx={scope === "all" ? { color: "error.main" } : undefined}
+                    >
+                      {CLEAR_ACTIONS[scope].label}
+                    </MenuItem>
+                  ))}
+                </Menu>
+              </>
+            ) : (
+              CLEAR_ORDER.map((scope) => (
+                <Button
+                  key={scope}
+                  size="small"
+                  variant="outlined"
+                  color={scope === "all" ? "error" : "primary"}
+                  disabled={!clearable(scope)}
+                  onClick={() => handleClear(scope)}
+                >
+                  {CLEAR_ACTIONS[scope].label}
+                </Button>
+              ))
+            )}
           </Box>
 
           {/* Filters: the counts double as the summary. */}
@@ -1121,16 +1088,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
           </Box>
 
           <Box sx={{ flex: 1, overflowY: "auto" }}>
-            {showReview && (
-              <ReviewPagesSection
-                pages={review.pages}
-                failed={review.failed}
-                onOpenPage={onOpenPage}
-                onRetry={() => void fetchJobs()}
-                hideWhenEmpty={filter === "all"}
-              />
-            )}
-            {!showJobs ? null : jobs.length === 0 ? (
+            {jobs.length === 0 ? (
               <Box sx={{ px: 3, py: 6, textAlign: "center" }}>
                 <Typography sx={{ fontWeight: 600 }}>
                   Nothing in the queue
@@ -1221,6 +1179,17 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                         {visibleJobs.map((job) => {
                           const parsed = getParsed(job);
                           const { pageLabel } = renderJobLocation(parsed);
+                          // Page jobs carry their chapter and page (coordinator payload), so the
+                          // label can open the page: the way into a failed one to see what broke.
+                          const pagePath =
+                            onOpenPage &&
+                            parsed?.chapterId &&
+                            parsed.pageNumber !== undefined
+                              ? readerPagePath(
+                                  parsed.chapterId,
+                                  parsed.pageNumber,
+                                )
+                              : null;
                           const providerModel = renderProviderModel(
                             job,
                             parsed,
@@ -1273,15 +1242,36 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                                   minWidth: 0,
                                 }}
                               >
-                                <Typography
-                                  sx={{
-                                    fontSize: "0.875rem",
-                                    fontWeight: 600,
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  {pageLabel ?? formatJobType(job.type)}
-                                </Typography>
+                                {pagePath ? (
+                                  <Tooltip title="Open in Reader">
+                                    <Link
+                                      component="button"
+                                      type="button"
+                                      underline="hover"
+                                      color="inherit"
+                                      aria-label={`Open ${pageLabel} in Reader`}
+                                      onClick={() => onOpenPage?.(pagePath)}
+                                      sx={{
+                                        fontSize: "0.875rem",
+                                        fontWeight: 600,
+                                        flexShrink: 0,
+                                        "&:hover": { color: "primary.main" },
+                                      }}
+                                    >
+                                      {pageLabel}
+                                    </Link>
+                                  </Tooltip>
+                                ) : (
+                                  <Typography
+                                    sx={{
+                                      fontSize: "0.875rem",
+                                      fontWeight: 600,
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {pageLabel ?? formatJobType(job.type)}
+                                  </Typography>
+                                )}
                                 <Typography
                                   variant="body2"
                                   sx={{
@@ -1318,15 +1308,17 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                                 )}
                               </Box>
 
-                              {/* Three fixed slots, always in place: Retry, Pause/Resume,
-                                  Remove. A slot that does not apply stays empty but keeps its
-                                  space, so the buttons never move between rows. */}
+                              {/* Two fixed slots, always in place: the row's action (Retry on a
+                                  failed page, Pause/Resume on any other) and Remove. A slot that
+                                  does not apply stays empty but keeps its space, so the buttons
+                                  never move between rows. */}
                               <Box
                                 sx={{
                                   gridColumn: 2,
                                   gridRow: "1 / span 3",
                                   display: "grid",
-                                  gridTemplateColumns: "repeat(3, 28px)",
+                                  gridTemplateColumns: "repeat(2, 28px)",
+                                  gap: "4px",
                                   justifyContent: "end",
                                   alignItems: "center",
                                 }}
@@ -1341,13 +1333,12 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                                         size="small"
                                         aria-label="Retry"
                                         onClick={() => handleRetryJob(job.id)}
+                                        sx={rowToolSx("primary.main")}
                                       >
                                         <RestartAltIcon fontSize="small" />
                                       </IconButton>
                                     </Tooltip>
                                   )}
-                                </Box>
-                                <Box>
                                   {/* Shown on every page still in the pipeline. A running page,
                                       or one between stages, shows it disabled: the backend can
                                       only pause a job that has not started (#225). */}
@@ -1375,6 +1366,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                                               handleToggleJobPause(job)
                                             }
                                             disabled={pauseDisabled}
+                                            sx={rowToolSx("primary.main")}
                                           >
                                             {job.status === "PAUSED" ? (
                                               <PlayArrowIcon fontSize="small" />
@@ -1396,7 +1388,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
                                         size="small"
                                         aria-label="Delete"
                                         onClick={() => handleDeleteJob(job.id)}
-                                        sx={{ color: "text.secondary" }}
+                                        sx={rowToolSx("error.main")}
                                       >
                                         <ClearIcon fontSize="small" />
                                       </IconButton>

@@ -1,5 +1,6 @@
 import React from "react";
 import Box from "@mui/material/Box";
+import Chip from "@mui/material/Chip";
 import FormControl from "@mui/material/FormControl";
 import FormHelperText from "@mui/material/FormHelperText";
 import IconButton from "@mui/material/IconButton";
@@ -12,15 +13,22 @@ import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
 import CloseIcon from "@mui/icons-material/Close";
 import { modelOptionLabel } from "../modelPricing";
 import type { ModelEntry } from "../types";
+import { CUSTOM_MODEL_VALUE } from "../utils/customModels";
+import type { ModelNote } from "../utils/modelSync";
 
 /**
  * An ordered list of exact catalog model IDs (refusal plan §4): the refusal alternates beside the
  * translation model, the vision alternates beside the vision QA model.
  *
  * Only catalog entries (custom IDs included) can be added, each shown with its price or tier
- * before it is picked. A saved ID the catalog no longer lists is kept and marked, not dropped:
- * during a catalog outage the saved choice survives, and the backend refuses new unvalidated IDs.
+ * before it is picked. With `onAddCustom`, "Custom model ID…" registers a model the catalog does
+ * not list and adds it, as in every other model list. A saved ID the catalog no longer lists is
+ * kept and marked, not dropped: during a catalog outage the saved choice survives, and the backend
+ * refuses new unvalidated IDs (custom ones too, so "Custom model ID…" waits for the catalog).
  * The order is the preference: the worker uses the first eligible entry only.
+ *
+ * Model sync (#440): `noteFor` badges an entry its provider no longer lists ("Not listed", then
+ * "Retired" once its two days are up and the clean-up has run).
  */
 const OrderedModelList: React.FC<{
   id: string;
@@ -35,6 +43,13 @@ const OrderedModelList: React.FC<{
   primary?: string;
   /** Why the list cannot be edited right now, shown in place of the add control. */
   disabledReason?: string | null;
+  /**
+   * Offer "Custom model ID…": called with the step that adds the ID once it is registered
+   * (`CustomModelDialog`). Absent where custom IDs make no sense (the local provider).
+   */
+  onAddCustom?: (add: (id: string) => void) => void;
+  /** A badge for an entry the provider no longer lists. */
+  noteFor?: (modelId: string) => ModelNote | null;
   onChange: (next: string[]) => void;
 }> = ({
   id,
@@ -45,9 +60,12 @@ const OrderedModelList: React.FC<{
   options,
   primary,
   disabledReason = null,
+  onAddCustom,
+  noteFor,
   onChange,
 }) => {
   const byId = new Map(options.map((m) => [m.id, m]));
+  const canAddCustom = Boolean(onAddCustom) && options.length > 0;
   const addable = options.filter((m) => !value.includes(m.id));
   const locked = disabledReason !== null;
   const move = (from: number, to: number) => {
@@ -105,6 +123,18 @@ const OrderedModelList: React.FC<{
                       " (availability unknown)"}
                     {modelId === primary && " (the primary itself, skipped)"}
                   </Box>
+                  {(() => {
+                    const note = noteFor?.(modelId);
+                    return note ? (
+                      <Chip
+                        size="small"
+                        label={note.label}
+                        color={note.color}
+                        title={note.title}
+                        variant="outlined"
+                      />
+                    ) : null;
+                  })()}
                   <IconButton
                     size="small"
                     aria-label={`Move ${modelId} up`}
@@ -147,10 +177,14 @@ const OrderedModelList: React.FC<{
             labelId={`${id}-add-label`}
             label="Add a model"
             value=""
-            disabled={addable.length === 0}
+            disabled={addable.length === 0 && !canAddCustom}
             onChange={(e) => {
               const picked = String(e.target.value);
-              if (picked && !value.includes(picked))
+              if (picked === CUSTOM_MODEL_VALUE) {
+                onAddCustom?.((id) => {
+                  if (!value.includes(id)) onChange([...value, id]);
+                });
+              } else if (picked && !value.includes(picked))
                 onChange([...value, picked]);
             }}
           >
@@ -162,6 +196,19 @@ const OrderedModelList: React.FC<{
                 {modelOptionLabel(m)}
               </MenuItem>
             ))}
+            {canAddCustom && (
+              <MenuItem
+                value={CUSTOM_MODEL_VALUE}
+                sx={{
+                  fontStyle: "italic",
+                  ...(addable.length > 0
+                    ? { borderTop: 1, borderColor: "divider" }
+                    : {}),
+                }}
+              >
+                Custom model ID…
+              </MenuItem>
+            )}
           </Select>
           <FormHelperText>
             {addable.length === 0 && options.length === 0

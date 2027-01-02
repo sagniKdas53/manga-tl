@@ -388,6 +388,72 @@ async fn jobs_list_pause_gate_clear_and_per_job_rules() {
     // resume pushes the resumed job back onto its queue when the gate is open.
     assert!(redis.queue_size("queue:ocr").await.unwrap_or(0) >= 1);
 
+    // --- scoped clears (#421): failed only, then waiting only ---
+    seed_job(&pool, "FAILED", "ocr", None, None, None).await;
+    let scoped_pending = seed_job(&pool, "PENDING", "ocr", None, None, None).await;
+    let queued_before = redis.queue_size("queue:ocr").await.unwrap_or(0);
+    assert!(queued_before >= 1, "resume left a payload on queue:ocr");
+    let (status, _, _) = send(
+        app.clone(),
+        "DELETE",
+        "/tlhub/api/jobs/clear?scope=failed",
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let statuses: Vec<String> = sqlx::query_as("SELECT status FROM jobs WHERE id LIKE 'e2e-%'")
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(s,)| s)
+        .collect();
+    assert!(
+        !statuses.iter().any(|s| s == "FAILED"),
+        "scope=failed removes every FAILED job: {statuses:?}"
+    );
+    assert_eq!(job_status(&pool, &scoped_pending).await.0, "PENDING");
+    assert_eq!(
+        redis.queue_size("queue:ocr").await.unwrap_or(-1),
+        queued_before,
+        "clearing failed jobs leaves the waiting payloads in Redis"
+    );
+
+    let kept_failed = seed_job(&pool, "FAILED", "ocr", None, None, None).await;
+    seed_job(&pool, "PAUSED", "layout", None, None, None).await;
+    let (status, _, _) = send(
+        app.clone(),
+        "DELETE",
+        "/tlhub/api/jobs/clear?scope=waiting",
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let statuses: Vec<String> = sqlx::query_as("SELECT status FROM jobs WHERE id LIKE 'e2e-%'")
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(s,)| s)
+        .collect();
+    assert!(
+        !statuses.iter().any(|s| s == "PENDING" || s == "PAUSED"),
+        "scope=waiting removes PENDING and PAUSED: {statuses:?}"
+    );
+    assert_eq!(job_status(&pool, &kept_failed).await.0, "FAILED");
+    assert!(statuses.iter().any(|s| s == "PROCESSING"));
+    assert_eq!(redis.queue_size("queue:ocr").await.unwrap_or(-1), 0);
+
+    let (status, _, _) = send(
+        app.clone(),
+        "DELETE",
+        "/tlhub/api/jobs/clear?scope=everything",
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(job_status(&pool, &kept_failed).await.0, "FAILED");
+
     // --- clear: without force PROCESSING survives; with force everything goes ---
     seed_job(&pool, "PAUSED", "layout", None, None, None).await;
     let (status, _, _) = send(app.clone(), "DELETE", "/tlhub/api/jobs/clear", &token).await;

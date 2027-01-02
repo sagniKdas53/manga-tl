@@ -170,10 +170,12 @@ export const PillRow: React.FC<{ children: React.ReactNode }> = ({
 /** Cover on the left, details on the right; stacks on a phone. */
 export const HeaderShell: React.FC<{
   coverUrl?: string | null;
+  /** The translated cover, shown in place of `coverUrl` while it loads. */
+  renderedCoverUrl?: string | null;
   coverAlt: string;
   coverFallback: string;
   children: React.ReactNode;
-}> = ({ coverUrl, coverAlt, coverFallback, children }) => (
+}> = ({ coverUrl, renderedCoverUrl, coverAlt, coverFallback, children }) => (
   <Box
     sx={{
       bgcolor: "background.paper",
@@ -197,9 +199,10 @@ export const HeaderShell: React.FC<{
         justifyContent: "center",
       }}
     >
-      {coverUrl ? (
+      {renderedCoverUrl || coverUrl ? (
         <LazyImage
-          src={coverUrl}
+          src={renderedCoverUrl || coverUrl}
+          fallbackSrc={coverUrl}
           alt={coverAlt}
           sx={{ width: "100%", height: "100%", objectFit: "cover" }}
         />

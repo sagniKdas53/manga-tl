@@ -11,6 +11,8 @@
 //!     worker callbacks after a recovery requeue are dropped, not reapplied.
 //!   * trace ids: `pipeline:trace:{imageId}` with a 12h TTL refreshed on every enqueue.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -201,7 +203,49 @@ pub fn qa_incomplete_cause(accounting: &Value) -> Option<String> {
     };
     let text = |key: &str| last.get(key).and_then(Value::as_str).unwrap_or("-");
     let number = |key: &str| last.get(key).and_then(Value::as_u64).unwrap_or(0);
-    let reason = match text("reason") {
+    let reason = reason_words(text("reason"));
+    let exhausted = stage
+        .get("remaining")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    // The last rung alone hid the real failure on 2026-12-15: the error named a free fallback
+    // that timed out, while the series model before it had its every answer cut off.
+    let earlier = stage
+        .get("attempts")
+        .and_then(Value::as_array)
+        .map(|attempts| {
+            attempts[..attempts.len().saturating_sub(1)]
+                .iter()
+                .map(|a| {
+                    format!(
+                        "{}: {} after {:.1} s",
+                        a.get("model").and_then(Value::as_str).unwrap_or("-"),
+                        reason_words(a.get("reason").and_then(Value::as_str).unwrap_or("-")),
+                        a.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0) as f64 / 1000.0,
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(format!(
+        "{name} QA stopped at {model}: {reason} after {secs:.1} s ({prompt} in / {completion} out \
+         tokens){tail}{before}",
+        model = text("model"),
+        secs = number("elapsedMs") as f64 / 1000.0,
+        prompt = number("promptTokens"),
+        completion = number("completionTokens"),
+        tail = if exhausted { ", chain exhausted" } else { "" },
+        before = if earlier.is_empty() {
+            String::new()
+        } else {
+            format!("; tried before it: {}", earlier.join("; "))
+        },
+    ))
+}
+
+/// A worker reason code (`services/qa_coverage.py`) in words a person can act on.
+fn reason_words(code: &str) -> String {
+    match code {
         "no_compatible_endpoint" => {
             "no compatible endpoint (pick a model that supports this request)".to_string()
         }
@@ -214,20 +258,7 @@ pub fn qa_incomplete_cause(accounting: &Value) -> Option<String> {
         "rate_limited" => "rate limited".to_string(),
         "missing_verdict" => "the reply left regions without a verdict".to_string(),
         other => other.to_string(),
-    };
-    let exhausted = stage
-        .get("remaining")
-        .and_then(Value::as_array)
-        .is_some_and(Vec::is_empty);
-    Some(format!(
-        "{name} QA stopped at {model}: {reason} after {secs:.1} s ({prompt} in / {completion} out \
-         tokens){tail}",
-        model = text("model"),
-        secs = number("elapsedMs") as f64 / 1000.0,
-        prompt = number("promptTokens"),
-        completion = number("completionTokens"),
-        tail = if exhausted { ", chain exhausted" } else { "" },
-    ))
+    }
 }
 
 pub fn qa_coverage_problems(
@@ -1089,34 +1120,72 @@ pub async fn enqueue_job_returning_id(
                 // snapshotted at queue time like every switch above, so a Settings edit affects
                 // the next job and never one in flight. Always written (an empty array included):
                 // the worker reads its environment only for a job queued without the key.
-                let tl_refusal_list =
-                    if resolved_tl_provider.eq_ignore_ascii_case(&settings.tl_provider) {
-                        settings.tl_refusal_fallback_models.clone()
-                    } else {
-                        crate::settings::model_list_setting(
-                            &state.pool,
-                            crate::settings::TL_REFUSAL_FALLBACK_MODELS,
-                            &resolved_tl_provider,
-                            &defaults.env_tl_provider(),
-                            &defaults.tl_refusal_fallback_models,
-                        )
-                        .await
-                    };
+                // Chapter, then series, then System Settings for the resolved provider (§4).
+                let tl_refusal_list = crate::settings::resolve_tl_refusal_list(
+                    &state.pool,
+                    &settings,
+                    &resolved_tl_provider,
+                    chapter
+                        .tl_refusal_fallback_models
+                        .as_ref()
+                        .map(|l| l.0.as_slice()),
+                    series
+                        .tl_refusal_fallback_models
+                        .as_ref()
+                        .map(|l| l.0.as_slice()),
+                )
+                .await;
                 job.insert("tlRefusalFallbackModels".into(), json!(tl_refusal_list));
-                let qa_vlm_list =
-                    if resolved_qa_provider.eq_ignore_ascii_case(&settings.qa_provider) {
-                        settings.qa_vlm_fallback_models.clone()
+                // Model sync (#441): each stage's ordered fallback list, resolved like the refusal
+                // list (chapter, series, Settings for the resolved provider, env seed) and ending
+                // on the Settings model. Always written: the worker reads its env only for a job
+                // queued without the key. The local OCR provider has no list (det+rec pairs).
+                let chapter_lists = chapter.fallback_models.as_ref().map(|l| &l.0);
+                let series_lists = series.fallback_models.as_ref().map(|l| &l.0);
+                for (stage, provider) in [
+                    (
+                        crate::settings::FallbackStage::Ocr,
+                        resolved_ocr_provider.as_str(),
+                    ),
+                    (
+                        crate::settings::FallbackStage::Tl,
+                        resolved_tl_provider.as_str(),
+                    ),
+                    (
+                        crate::settings::FallbackStage::QaLlm,
+                        resolved_qa_provider.as_str(),
+                    ),
+                    (
+                        crate::settings::FallbackStage::QaVlm,
+                        resolved_qa_provider.as_str(),
+                    ),
+                ] {
+                    let primary = job
+                        .get(match stage {
+                            crate::settings::FallbackStage::Ocr => "ocrModel",
+                            crate::settings::FallbackStage::Tl => "tlModel",
+                            crate::settings::FallbackStage::QaLlm => "qaLlmModel",
+                            crate::settings::FallbackStage::QaVlm => "qaVlmModel",
+                        })
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let list = if provider.eq_ignore_ascii_case("local") {
+                        Vec::new()
                     } else {
-                        crate::settings::model_list_setting(
+                        crate::settings::job_fallback_list(
                             &state.pool,
-                            crate::settings::QA_VLM_FALLBACK_MODELS,
-                            &resolved_qa_provider,
-                            &defaults.env_qa_provider(),
-                            &defaults.qa_vlm_fallback_models,
+                            &settings,
+                            stage,
+                            provider,
+                            &primary,
+                            chapter_lists,
+                            series_lists,
                         )
                         .await
                     };
-                job.insert("qaVlmFallbackModels".into(), json!(qa_vlm_list));
+                    job.insert(stage.job_key().into(), json!(list));
+                }
 
                 // Refusal plan §6: the stage efforts, snapshotted like the lists. "" keeps the
                 // model's default; the worker gates any other value by the model's capability.
@@ -1545,6 +1614,34 @@ pub fn update_payload_attempt_and_lease(payload: &str, attempt: i32, lease_token
         }
         _ => update_payload_attempt(payload, attempt),
     }
+}
+
+/// A job's global-only switches (the reasoning efforts, vision crops, refusal fields) as Settings
+/// has them now. Queued jobs keep the values they were queued with, so a Settings edit never
+/// changes a job in flight; a person's Retry is a new run, and runs with today's values. Without
+/// this, a QA that failed at "high" effort failed again on Retry after Settings went back to the
+/// model default (2026-12-15). Only keys the payload already carries are touched, and models,
+/// providers and fallback lists (resolved per chapter and series) stay as they were.
+pub fn refresh_global_switches(
+    payload: &str,
+    settings: &crate::settings::GlobalSettings,
+) -> String {
+    let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(payload) else {
+        return payload.to_owned();
+    };
+    let current = [
+        ("tlReasoningEffort", json!(settings.tl_reasoning_effort)),
+        ("qaReasoningEffort", json!(settings.qa_reasoning_effort)),
+        ("qaVisionCrops", json!(settings.qa_vision_crops)),
+        ("qaSkipUncroppable", json!(settings.qa_skip_uncroppable)),
+        ("refusalFields", json!(settings.refusal_fields)),
+    ];
+    for (key, value) in current {
+        if let Some(slot) = obj.get_mut(key) {
+            *slot = value;
+        }
+    }
+    Value::Object(obj).to_string()
 }
 
 fn has_usable_model(state: &AppState, provider: &str, model: &str, task: &str) -> bool {
@@ -3038,7 +3135,9 @@ pub fn page_text_boxes(
 /// - free-standing text (LOCK-1) and turned text, which has its own box until E3;
 /// - a `safe_text` box equal to the balloon, as the worker writes for a contour-recovered balloon:
 ///   it would put the text right against the outline;
-/// - growth that would run into a neighbour's box (#182).
+/// - growth that would run into a neighbour's box (#182). For a neighbour in the same balloon only
+///   the overlap the growth adds counts: a tall column sitting on top of a short line it was split
+///   from may still grow sideways past the strip they already share.
 pub fn grow_into_safe_text(
     inset: TextBox,
     region: &OcrRegion,
@@ -3062,14 +3161,35 @@ pub fn grow_into_safe_text(
         return inset;
     };
 
+    // Lettering (an SFX or a sign) is artwork the detector put in the balloon, not text split off
+    // from this one, so running over it always counts in full.
+    let is_lettering = |other: &OcrRegion| {
+        other.region_type.as_deref().is_some_and(|kind| {
+            kind.eq_ignore_ascii_case("sfx") || kind.eq_ignore_ascii_case("sign")
+        })
+    };
+    let in_same_balloon = |id: &Uuid| {
+        region.bubble_id.is_some()
+            && page_regions.iter().any(|other| {
+                other.id == *id && other.bubble_id == region.bubble_id && !is_lettering(other)
+            })
+    };
     let runs_into_neighbour = neighbour_boxes
         .iter()
         .filter(|(id, _)| *id != region.id)
-        .any(|(_, neighbour)| {
+        .any(|(id, neighbour)| {
             let shared = overlap_area(box_rect(grown), box_rect(*neighbour));
+            let before = overlap_area(box_rect(inset), box_rect(*neighbour));
             let smaller = box_area(grown).min(box_area(*neighbour));
-            shared > overlap_area(box_rect(inset), box_rect(*neighbour))
-                && shared > NEIGHBOUR_OVERLAP_LIMIT * smaller
+            // A neighbour in the same balloon was split off with a crop around its own text, and
+            // the worker measured the room beside it, so only the overlap the growth adds counts.
+            // Text in another balloon, or lettering, keeps the whole overlap counted (#424 replay).
+            let counted = if in_same_balloon(id) {
+                shared - before
+            } else {
+                shared
+            };
+            shared > before && counted > NEIGHBOUR_OVERLAP_LIMIT * smaller
         });
     if runs_into_neighbour { inset } else { grown }
 }
@@ -3386,6 +3506,54 @@ async fn add_untranslated_region_rows(
     Ok(())
 }
 
+/// Where a page notification points: series/chapter/page labels for the message, and the page
+/// and chapter IDs the client needs to open the page in the Reader (#421).
+///
+/// The page is the callback's own page when it names one on this image, else the image's first
+/// page. Empty when the image has no page. Labels and IDs only, never page text.
+pub async fn notification_context(
+    pool: &PgPool,
+    image_id: Uuid,
+    callback_page_id: Option<Uuid>,
+) -> HashMap<String, String> {
+    let mut context = HashMap::new();
+    let pages: Vec<Page> = sqlx::query_as("SELECT * FROM pages WHERE image_id = $1")
+        .bind(image_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    let Some(page) = callback_page_id
+        .and_then(|pid| pages.iter().find(|p| p.id == pid))
+        .or_else(|| pages.first())
+    else {
+        return context;
+    };
+    context.insert("pageNumber".into(), page.page_number.to_string());
+    context.insert("pageId".into(), page.id.to_string());
+    context.insert("chapterId".into(), page.chapter_id.to_string());
+
+    let chapter: Option<Chapter> = sqlx::query_as("SELECT * FROM chapters WHERE id = $1")
+        .bind(page.chapter_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    if let Some(chapter) = chapter {
+        context.insert("chapterNumber".into(), chapter.chapter_number.to_string());
+        context.insert("chapterTitle".into(), chapter.title.unwrap_or_default());
+        let series: Option<Series> = sqlx::query_as("SELECT * FROM series WHERE id = $1")
+            .bind(chapter.series_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+        if let Some(series) = series {
+            context.insert("seriesTitle".into(), series.title);
+        }
+    }
+    context
+}
+
 pub async fn handle_translation_callback(
     state: &AppState,
     job_id: Option<&str>,
@@ -3549,6 +3717,8 @@ pub async fn handle_translation_callback(
                     )
                     .await;
             }
+            let ctx =
+                notification_context(&state.pool, image_id, page.as_ref().map(|p| p.id)).await;
             state
                 .sse
                 .emit_notification_for_image(
@@ -3556,7 +3726,7 @@ pub async fn handle_translation_callback(
                     "WARNING",
                     "Cleanup Review Required",
                     &message,
-                    None,
+                    Some(&ctx),
                 )
                 .await;
             return Ok(());
@@ -3586,6 +3756,7 @@ pub async fn handle_translation_callback(
                 )
                 .await;
         }
+        let ctx = notification_context(&state.pool, image_id, page.as_ref().map(|p| p.id)).await;
         state
             .sse
             .emit_notification_for_image(
@@ -3596,7 +3767,7 @@ pub async fn handle_translation_callback(
                     "Nothing on this page could be translated — all {} detected region(s) came back empty. The page is left as it is.",
                     translations.len()
                 ),
-                None,
+                Some(&ctx),
             )
             .await;
         return Ok(());
@@ -4118,15 +4289,34 @@ pub async fn render_after_late_patch(state: &AppState, image_id: Uuid, page_id: 
     enqueue_final_pass_render(state, image_id, Some(page_id), false).await;
 }
 
-/// `(is_final_pass, completes_pipeline)` for a render job, read from its stored payload.
+/// The render-job payload key that marks a render a person's edit asked for: the debounce sweep's
+/// and Render now's. The pipeline's own renders (after a page translation, QA's final pass, a late
+/// patch, the overlap shrink) never carry it.
+///
+/// A render with it does not queue QA. Resolving a finding in the Reader (accept, keep the
+/// original, mask, delete, a region redo or a merge) is the person's decision; running QA again
+/// off the re-render undid it and, on a failed verdict, re-translated the whole page. Ten pages of
+/// one chapter were re-translated that way in seven minutes of review (user review, 2026-12-15).
+/// QA runs again when the person re-translates the page.
+pub const EDIT_RENDER_FLAG: &str = "fromEdit";
+
+/// The flags a render job carries in its stored payload.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RenderJobFlags {
+    final_pass: bool,
+    completes_pipeline: bool,
+    from_edit: bool,
+}
+
+/// [`RenderJobFlags`] for a render job, read from its stored payload.
 ///
 /// Read from the job row rather than threaded through the callback, because the worker's render
-/// callback does not echo the payload back. A job that cannot be resolved reads as `(false, false)`,
+/// callback does not echo the payload back. A job that cannot be resolved reads as all false,
 /// which keeps the pre-existing behaviour (run QA, notify from the QA callback) for every job that
 /// predates these flags.
-async fn final_pass_flags(state: &AppState, job_id: Option<&str>) -> (bool, bool) {
+async fn render_job_flags(state: &AppState, job_id: Option<&str>) -> RenderJobFlags {
     let Some(job_id) = job_id else {
-        return (false, false);
+        return RenderJobFlags::default();
     };
     let payload: Option<String> = sqlx::query_scalar("SELECT payload FROM jobs WHERE id = $1")
         .bind(job_id)
@@ -4135,10 +4325,18 @@ async fn final_pass_flags(state: &AppState, job_id: Option<&str>) -> (bool, bool
         .ok()
         .flatten();
     let Some(value) = payload.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
-        return (false, false);
+        return RenderJobFlags::default();
     };
-    let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
-    (flag("finalPass"), flag("completesPipeline"))
+    render_flags_of(&value)
+}
+
+fn render_flags_of(payload: &Value) -> RenderJobFlags {
+    let flag = |key: &str| payload.get(key).and_then(Value::as_bool).unwrap_or(false);
+    RenderJobFlags {
+        final_pass: flag("finalPass"),
+        completes_pipeline: flag("completesPipeline"),
+        from_edit: flag(EDIT_RENDER_FLAG),
+    }
 }
 
 /// Result of applying a render callback.
@@ -4404,10 +4602,19 @@ pub async fn handle_render_callback(
         }
     }
 
-    let (is_final_pass, completes_pipeline) = final_pass_flags(state, job_id).await;
+    let flags = render_job_flags(state, job_id).await;
+    let (is_final_pass, completes_pipeline) = (flags.final_pass, flags.completes_pipeline);
     if is_final_pass {
         tracing::info!(
             "Received Render callback for image: {image_id}. This was QA's own re-render; not re-running QA."
+        );
+        if let Some(redis) = &state.redis {
+            let _ = redis.delete(&format!("pipeline:trace:{image_id}")).await;
+        }
+    } else if flags.from_edit {
+        tracing::info!(
+            "Received Render callback for image: {image_id}. It follows an edit or a review \
+             decision; not running QA."
         );
         if let Some(redis) = &state.redis {
             let _ = redis.delete(&format!("pipeline:trace:{image_id}")).await;
@@ -5476,6 +5683,24 @@ pub async fn refresh_review_summary(
     Ok(())
 }
 
+/// A failed QA verdict whose only problem is how the English fits its balloon (the worker's
+/// `escalation.fitOnly`). It is not retried: a whole-page re-translation lands new text in the
+/// same box, and on one chapter 44 of 75 QA findings were fit complaints, each costing up to two
+/// re-translations of its page while every later page waited (2026-12-15). A verdict that also
+/// asks for a re-OCR, a corrected source or a new reading order is not fit-only.
+fn fit_only(verdict: &Value) -> bool {
+    let Some(escalation) = verdict.get("escalation") else {
+        return false;
+    };
+    let flag = |key: &str| {
+        escalation
+            .get(key)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    flag("fitOnly") && !flag("needsReOcr") && !flag("ocrBad") && !flag("orderBad")
+}
+
 async fn apply_uncertain_checks(
     state: &AppState,
     accounting: &Value,
@@ -5635,6 +5860,8 @@ pub async fn handle_qa_callback(
     }
 
     let mut needs_retry = false;
+    // Failed verdicts whose only problem is fit (`fit_only`): left for a person, never retried.
+    let mut fit_held = 0usize;
     let mut needs_manual_intervention = false;
     // AUDIT-B12: set when QA rewrote text or hid an element, i.e. when the rendered PNG on disk
     // no longer matches the layers. See the final render pass at the end of this function.
@@ -5845,6 +6072,10 @@ pub async fn handle_qa_callback(
                 .unwrap_or(false);
             if manual {
                 needs_manual_intervention = true;
+            } else if fit_only(r) {
+                // Translating the page again cannot fix a fit problem: the new text lands in the
+                // same box. The region keeps its failed verdict for a person to resolve.
+                fit_held += 1;
             } else {
                 needs_retry = true;
             }
@@ -6088,6 +6319,11 @@ pub async fn handle_qa_callback(
             tracing::warn!(
                 "QA failed for image {image_id} but reached max retries. Completing pipeline."
             );
+        } else if fit_held > 0 {
+            tracing::info!(
+                "QA left {fit_held} fit finding(s) on image {image_id} for review; a re-translation \
+                 cannot change the box the text sits in, so not retrying. Completing pipeline."
+            );
         } else if qa_unusable {
             tracing::warn!(
                 "QA returned no usable results for image {image_id}. Completing pipeline without a QA verdict."
@@ -6113,7 +6349,8 @@ pub async fn handle_qa_callback(
         // applied, so there is nothing to re-render and COMPLETED_NO_QA still answers here.
         // Retry exhaustion leaves failed verdicts standing: the page is finished, not passed, so
         // no render may announce "Page Processing Complete" for it.
-        let exhausted = needs_retry;
+        // A held fit finding leaves a failed verdict standing just as exhaustion does.
+        let exhausted = needs_retry || fit_held > 0;
         if qa_changed_the_page {
             enqueue_final_pass_render(state, image_id, qa_page_id, !exhausted).await;
         }
@@ -6141,6 +6378,41 @@ pub async fn handle_qa_callback(
 #[cfg(test)]
 mod render_layout_tests {
     use super::*;
+
+    #[test]
+    fn only_a_pure_fit_finding_is_held_back_from_a_retry() {
+        let verdict = |escalation: serde_json::Value| serde_json::json!({ "qaStatus": "failed", "escalation": escalation });
+        assert!(fit_only(&verdict(serde_json::json!({ "fitOnly": true }))));
+        assert!(!fit_only(&verdict(serde_json::json!({ "fitOnly": false }))));
+        assert!(!fit_only(&verdict(serde_json::json!({}))));
+        assert!(!fit_only(&serde_json::json!({ "qaStatus": "failed" })));
+        for other in ["needsReOcr", "ocrBad", "orderBad"] {
+            assert!(
+                !fit_only(&verdict(
+                    serde_json::json!({ "fitOnly": true, other: true })
+                )),
+                "{other} still needs its own fix"
+            );
+        }
+    }
+
+    #[test]
+    fn render_flags_read_the_edit_mark_and_default_to_the_pipeline() {
+        let edit = render_flags_of(&serde_json::json!({ "fromEdit": true }));
+        assert!(edit.from_edit && !edit.final_pass && !edit.completes_pipeline);
+        let final_pass =
+            render_flags_of(&serde_json::json!({ "finalPass": true, "completesPipeline": true }));
+        assert!(final_pass.final_pass && final_pass.completes_pipeline && !final_pass.from_edit);
+        // A payload from before the flag, or a string where a bool belongs, is a pipeline render.
+        assert_eq!(
+            render_flags_of(&serde_json::json!({ "fromEdit": "true" })),
+            RenderJobFlags::default()
+        );
+        assert_eq!(
+            render_flags_of(&serde_json::json!({})),
+            RenderJobFlags::default()
+        );
+    }
 
     #[test]
     fn resolved_font_sizes_reads_text_objects_in_either_case() {
@@ -6751,6 +7023,41 @@ mod textbox_tests {
     }
 
     #[test]
+    fn f5_an_overlap_the_box_already_had_does_not_stop_it_growing() {
+        // A tall column above a short line in the same balloon: today's box already reaches 40 px
+        // into the line's box. Growing sideways makes that strip wider (11,200 to 16,800 px², over
+        // the limit of 11,760), but adds only 5,600, so the column still gets its room.
+        let (r, _) = sharing_with_room(50, 500);
+        let below = region(bubble_region(60, 540, 440, 300));
+        assert_eq!(
+            grown(&r, &[r.clone(), below]),
+            TextBox {
+                x: 50.0,
+                y: 210.0,
+                w: 500,
+                h: 380
+            }
+        );
+    }
+
+    #[test]
+    fn f5_an_overlap_with_another_balloon_still_counts_in_full() {
+        // The same geometry, but the line below sits in a balloon of its own (or is an SFX): the
+        // whole overlap counts, as before, and the box stays.
+        let (r, _) = sharing_with_room(50, 500);
+        let mut below = bubble_region(60, 540, 440, 300);
+        below["bubbleId"] = serde_json::json!("bubble_9");
+        let below = region(below);
+        assert_eq!(grown(&r, &[r.clone(), below]), INSET_BOX);
+
+        // So does a sign or an SFX the detector put in the same balloon.
+        let mut sign = bubble_region(60, 540, 440, 300);
+        sign["regionType"] = serde_json::json!("sign");
+        let sign = region(sign);
+        assert_eq!(grown(&r, &[r.clone(), sign]), INSET_BOX);
+    }
+
+    #[test]
     fn f5_a_small_widening_stops_at_the_outline_because_the_fitter_would_drop_it() {
         // layout.ts ignores an outline more than 2 px narrower than the box, and the text then
         // sets about 15 % smaller. Measured: 54 to 48 px in a box 13 % wider.
@@ -6849,7 +7156,50 @@ mod qa_coverage_tests {
         let cause = qa_incomplete_cause(&acc).unwrap();
         assert!(cause.starts_with("vision QA stopped at v2: no compatible endpoint"));
         assert!(cause.contains("after 1.5 s (1200 in / 0 out tokens)"));
-        assert!(cause.ends_with(", chain exhausted"));
+        assert!(cause.contains(", chain exhausted"));
+        assert!(cause.ends_with("; tried before it: v1: the model declined after 0.2 s"));
+    }
+
+    #[test]
+    fn a_retry_takes_todays_global_switches_and_nothing_else() {
+        let settings = crate::settings::GlobalSettings {
+            qa_reasoning_effort: String::new(),
+            tl_reasoning_effort: "low".into(),
+            qa_vision_crops: true,
+            ..Default::default()
+        };
+        let queued = json!({
+            "jobId": "j", "attempt": 2, "qaReasoningEffort": "high", "qaVisionCrops": false,
+            "qaVlmModel": "series/model", "qaVlmFallbackModels": ["fallback/free"]
+        })
+        .to_string();
+        let refreshed: Value =
+            serde_json::from_str(&refresh_global_switches(&queued, &settings)).unwrap();
+        assert_eq!(refreshed["qaReasoningEffort"], "");
+        assert_eq!(refreshed["qaVisionCrops"], true);
+        // Keys the job never carried stay out; models and lists keep their queued values.
+        assert!(refreshed.get("tlReasoningEffort").is_none());
+        assert!(refreshed.get("refusalFields").is_none());
+        assert_eq!(refreshed["qaVlmModel"], "series/model");
+        assert_eq!(refreshed["qaVlmFallbackModels"], json!(["fallback/free"]));
+        assert_eq!(refreshed["attempt"], 2);
+        assert_eq!(refresh_global_switches("not json", &settings), "not json");
+    }
+
+    #[test]
+    fn an_incomplete_qa_names_every_model_it_asked() {
+        let acc = staged(json!([
+            {"stage": "vision", "complete": false, "remaining": [], "attempts": [
+                {"model": "series/model", "reason": "deadline", "elapsedMs": 55000},
+                {"model": "fallback/free", "reason": "deadline", "elapsedMs": 55000},
+                {"model": "worker/default", "reason": "delivery_uncertain", "elapsedMs": 45200}]},
+        ]));
+        let cause = qa_incomplete_cause(&acc).unwrap();
+        assert!(cause.starts_with("vision QA stopped at worker/default: delivery_uncertain"));
+        assert!(cause.ends_with(
+            "; tried before it: series/model: no answer before the deadline after 55.0 s; \
+             fallback/free: no answer before the deadline after 55.0 s"
+        ));
     }
 
     #[test]

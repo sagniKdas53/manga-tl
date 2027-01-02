@@ -921,6 +921,27 @@ async fn review_pages_count_open_regions_per_page_until_the_last_is_settled() {
         vec![(pages[0].to_string(), 2), (pages[1].to_string(), 1)],
         "per page, overlapping causes once, settled regions and clean pages left out"
     );
+    // The notification drawer's own endpoint (#421) answers the same rows.
+    let (status, _, alone) = send(
+        app.clone(),
+        "GET",
+        "/tlhub/api/jobs/review-pages",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ours(&alone), ours(&body));
+
+    // A page notification names the page it is about, so the drawer can open it (#421): the
+    // callback's own page when it is on the image, not the image's first page.
+    let ctx =
+        manga_backend::jobs::coordinator::notification_context(&pool, image_id, Some(pages[1]))
+            .await;
+    assert_eq!(ctx["pageId"], pages[1].to_string());
+    assert_eq!(ctx["chapterId"], chapter_id.to_string());
+    assert_eq!(ctx["pageNumber"], "2");
+    assert_eq!(ctx["chapterNumber"], "3");
     let row = body["reviewPages"]
         .as_array()
         .unwrap()
@@ -932,6 +953,28 @@ async fn review_pages_count_open_regions_per_page_until_the_last_is_settled() {
     assert!(
         !row.to_string().contains("あいうえお"),
         "locations and counts, never page text"
+    );
+    // Which regions, and what each needs, so the drawer can redo them and tell new work from old.
+    let mut kinds: Vec<(String, String)> = row["regions"]
+        .as_array()
+        .expect("regions is a list")
+        .iter()
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap().to_string(),
+                r["kind"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    kinds.sort();
+    let mut expected = vec![
+        (region_ids[0].to_string(), "qa".to_string()),
+        (region_ids[1].to_string(), "cleanup".to_string()),
+    ];
+    expected.sort();
+    assert_eq!(
+        kinds, expected,
+        "a QA verdict is named before a failed translation"
     );
 
     // Settling the last open region on page 2 drops its row; page 1 keeps its count.
@@ -953,6 +996,749 @@ async fn review_pages_count_open_regions_per_page_until_the_last_is_settled() {
         .await;
     let _ = sqlx::query("DELETE FROM images WHERE id = $1")
         .bind(image_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM chapters WHERE id = $1")
+        .bind(chapter_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM series WHERE id = $1")
+        .bind(series_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM users WHERE email = $1")
+        .bind(&email)
+        .execute(&pool)
+        .await;
+}
+
+/// Refusal plan §4: "Resolve chapter → series → global Settings → environment default → none",
+/// for the refusal list too. A chapter's own list wins, then the series'; a saved empty list at
+/// either level means none, even when System Settings has one; null hands the choice back up.
+#[tokio::test]
+async fn chapter_and_series_refusal_lists_win_over_settings() {
+    let Some((app, pool, jwt, _redis, state)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL/REDIS_TEST_ADDR not set");
+        return;
+    };
+    let (token, email) = probe_user(&pool, &jwt, "admin").await;
+
+    let (status, _, series) = send(
+        app.clone(),
+        "POST",
+        "/tlhub/api/series",
+        Some(&token),
+        Some(
+            json!({
+                "title": format!("__alt-e2e-overrides-{}", Uuid::new_v4()),
+                "originalLanguage": "ja",
+                "readingDirection": "rightToLeft",
+                "tlRefusalFallbackModels": [" series-alt-b ", "series-alt-a", "series-alt-b", ""],
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{series}");
+    assert_eq!(
+        series["tlRefusalFallbackModels"],
+        json!(["series-alt-b", "series-alt-a"]),
+        "trimmed, de-duplicated, blanks dropped, order kept"
+    );
+    let series_id = series["id"].as_str().unwrap().to_string();
+
+    // Chapter 1 inherits the series; chapter 2 names its own; chapter 3 says none.
+    let mut chapters = Vec::new();
+    for (number, list) in [
+        (1.0, serde_json::Value::Null),
+        (2.0, json!(["chapter-alt"])),
+        (3.0, json!([])),
+    ] {
+        let (status, _, chapter) = send(
+            app.clone(),
+            "POST",
+            &format!("/tlhub/api/series/{series_id}/chapters"),
+            Some(&token),
+            Some(json!({ "chapterNumber": number, "tlRefusalFallbackModels": list }).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{chapter}");
+        assert_eq!(chapter["tlRefusalFallbackModels"], list);
+        chapters.push(Uuid::parse_str(chapter["id"].as_str().unwrap()).unwrap());
+    }
+
+    let expected = [
+        json!(["series-alt-b", "series-alt-a"]),
+        json!(["chapter-alt"]),
+        json!([]),
+    ];
+    let mut images = Vec::new();
+    for (chapter_id, expected) in chapters.iter().zip(&expected) {
+        let image_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO images (id, created_at, filename, storage_path, hash, width, height) \
+             VALUES ($1, now(), 'alt.png', $2, $3, 64, 64)",
+        )
+        .bind(image_id)
+        .bind(format!("originals/alt-{image_id}.png"))
+        .bind(format!("alt-{image_id}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let page_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO pages (id, page_number, chapter_id, image_id) VALUES ($1, 1, $2, $3)",
+        )
+        .bind(page_id)
+        .bind(chapter_id)
+        .bind(image_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        images.push(image_id);
+        let job_id = manga_backend::jobs::coordinator::enqueue_job_returning_id(
+            &state,
+            "translation",
+            image_id,
+            Some(page_id),
+            None,
+            "normal",
+            |_| {},
+            None,
+        )
+        .await
+        .expect("job persisted");
+        let raw: String = sqlx::query_scalar("SELECT payload FROM jobs WHERE id = $1")
+            .bind(&job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            &payload["tlRefusalFallbackModels"], expected,
+            "job snapshot"
+        );
+        // The inspectors read the same decision off the chapter.
+        let (_, _, chapter) = send(
+            app.clone(),
+            "GET",
+            &format!("/tlhub/api/series/chapters/{chapter_id}"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(&chapter["resolvedTlRefusalFallbackModels"], expected);
+    }
+
+    // Saving chapter 2 with null hands the choice back to the series.
+    let (status, _, cleared) = send(
+        app.clone(),
+        "PUT",
+        &format!("/tlhub/api/series/chapters/{}", chapters[1]),
+        Some(&token),
+        Some(json!({ "chapterNumber": 2.0, "tlRefusalFallbackModels": null }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["tlRefusalFallbackModels"], serde_json::Value::Null);
+    assert_eq!(
+        cleared["resolvedTlRefusalFallbackModels"],
+        json!(["series-alt-b", "series-alt-a"])
+    );
+
+    // A move with keepSettings keeps the list chapter 1 inherited from its old series.
+    let (status, _, other) = send(
+        app.clone(),
+        "POST",
+        "/tlhub/api/series",
+        Some(&token),
+        Some(
+            json!({
+                "title": format!("__alt-e2e-overrides-{}", Uuid::new_v4()),
+                "originalLanguage": "ja",
+                "readingDirection": "rightToLeft",
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_eq!(other["tlRefusalFallbackModels"], serde_json::Value::Null);
+    let other_id = other["id"].as_str().unwrap().to_string();
+    let (status, _, moved) = send(
+        app.clone(),
+        "POST",
+        &format!("/tlhub/api/series/chapters/{}/move", chapters[0]),
+        Some(&token),
+        Some(json!({ "seriesId": other_id, "keepSettings": true }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(
+        moved["chapter"]["tlRefusalFallbackModels"],
+        json!(["series-alt-b", "series-alt-a"])
+    );
+
+    // A chapter that inherited all the way to System Settings keeps that list too, when the series
+    // it moves to has its own.
+    let (status, _, inheriting) = send(
+        app.clone(),
+        "POST",
+        &format!("/tlhub/api/series/{other_id}/chapters"),
+        Some(&token),
+        Some(json!({ "chapterNumber": 9.0 }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inheriting}");
+    let inheriting_id = inheriting["id"].as_str().unwrap().to_string();
+    chapters.push(Uuid::parse_str(&inheriting_id).unwrap());
+    assert_eq!(
+        inheriting["tlRefusalFallbackModels"],
+        serde_json::Value::Null
+    );
+    assert_ne!(
+        inheriting["resolvedTlRefusalFallbackModels"],
+        json!(["third-alt"])
+    );
+    let (status, _, third) = send(
+        app.clone(),
+        "POST",
+        "/tlhub/api/series",
+        Some(&token),
+        Some(
+            json!({
+                "title": format!("__alt-e2e-overrides-{}", Uuid::new_v4()),
+                "originalLanguage": "ja",
+                "readingDirection": "rightToLeft",
+                "tlRefusalFallbackModels": ["third-alt"],
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{third}");
+    let third_id = third["id"].as_str().unwrap().to_string();
+    let (status, _, moved) = send(
+        app.clone(),
+        "POST",
+        &format!("/tlhub/api/series/chapters/{inheriting_id}/move"),
+        Some(&token),
+        Some(json!({ "seriesId": third_id, "keepSettings": true }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    // Pinned, not handed to the new series. The exact list is System Settings' at the time of the
+    // move, which another test in this binary may be editing concurrently, so compare loosely.
+    let pinned = &moved["chapter"]["tlRefusalFallbackModels"];
+    assert!(pinned.is_array(), "pinned on the chapter: {pinned}");
+    assert_ne!(pinned, &json!(["third-alt"]));
+
+    let _ = sqlx::query("DELETE FROM jobs WHERE image_id = ANY($1)")
+        .bind(&images)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM pages WHERE image_id = ANY($1)")
+        .bind(&images)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM images WHERE id = ANY($1)")
+        .bind(&images)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM chapters WHERE id = ANY($1)")
+        .bind(&chapters)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM series WHERE id = ANY($1::uuid[])")
+        .bind(vec![series_id.clone(), other_id.clone(), third_id.clone()])
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM users WHERE email = $1")
+        .bind(&email)
+        .execute(&pool)
+        .await;
+}
+
+/// Model sync (#441): the per-stage fallback lists resolve chapter, then series, then the saved
+/// Settings list of the resolved provider, reach each job snapshot, and survive a save from a
+/// client that does not send them.
+#[tokio::test]
+async fn fallback_lists_resolve_per_stage_and_reach_jobs() {
+    use manga_backend::settings::{OCR_FALLBACK_MODELS, TL_FALLBACK_MODELS};
+    let Some((app, pool, jwt, _redis, state)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL/REDIS_TEST_ADDR not set");
+        return;
+    };
+    const FB_OCR: &str = "__fb-e2e-ocr";
+    const FB_TL: &str = "__fb-e2e-tl";
+    let keys = vec![
+        model_list_key(OCR_FALLBACK_MODELS, FB_OCR),
+        model_list_key(TL_FALLBACK_MODELS, FB_TL),
+    ];
+    let saved = snapshot(&pool, &keys).await;
+    save_model_list(&pool, OCR_FALLBACK_MODELS, FB_OCR, &["set-ocr".into()])
+        .await
+        .unwrap();
+    save_model_list(&pool, TL_FALLBACK_MODELS, FB_TL, &["set-tl".into()])
+        .await
+        .unwrap();
+    let (token, email) = probe_user(&pool, &jwt, "admin").await;
+
+    let (status, _, series) = send(
+        app.clone(),
+        "POST",
+        "/tlhub/api/series",
+        Some(&token),
+        Some(
+            json!({
+                "title": format!("__fb-e2e-{}", Uuid::new_v4()),
+                "originalLanguage": "ja",
+                "readingDirection": "rightToLeft",
+                "ocrProvider": FB_OCR, "ocrModel": "ocr-p",
+                "tlProvider": FB_TL, "tlModel": "tl-p",
+                "fallbackModels": {"tl": [" series-a ", "series-b", "series-a", ""], "qaLlm": []},
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{series}");
+    assert_eq!(
+        series["fallbackModels"],
+        json!({"tl": ["series-a", "series-b"], "qaLlm": []}),
+        "trimmed, de-duplicated, blanks dropped; stages left out inherit"
+    );
+    let series_id = series["id"].as_str().unwrap().to_string();
+
+    // Chapter 1 inherits; chapter 2 names its own translation list.
+    let mut chapters = Vec::new();
+    for (number, lists) in [
+        (1.0, serde_json::Value::Null),
+        (2.0, json!({"tl": ["ch-a"]})),
+    ] {
+        let (status, _, chapter) = send(
+            app.clone(),
+            "POST",
+            &format!("/tlhub/api/series/{series_id}/chapters"),
+            Some(&token),
+            Some(json!({ "chapterNumber": number, "fallbackModels": lists }).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{chapter}");
+        chapters.push(Uuid::parse_str(chapter["id"].as_str().unwrap()).unwrap());
+    }
+
+    let mut images = Vec::new();
+    for (chapter_id, tl_list) in chapters
+        .iter()
+        .zip([json!(["series-a", "series-b"]), json!(["ch-a"])])
+    {
+        let image_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO images (id, created_at, filename, storage_path, hash, width, height) \
+             VALUES ($1, now(), 'fb.png', $2, $3, 64, 64)",
+        )
+        .bind(image_id)
+        .bind(format!("originals/fb-{image_id}.png"))
+        .bind(format!("fb-{image_id}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let page_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO pages (id, page_number, chapter_id, image_id) VALUES ($1, 1, $2, $3)",
+        )
+        .bind(page_id)
+        .bind(chapter_id)
+        .bind(image_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        images.push(image_id);
+        let job_id = manga_backend::jobs::coordinator::enqueue_job_returning_id(
+            &state,
+            "translation",
+            image_id,
+            Some(page_id),
+            None,
+            "normal",
+            |_| {},
+            None,
+        )
+        .await
+        .expect("job persisted");
+        let raw: String = sqlx::query_scalar("SELECT payload FROM jobs WHERE id = $1")
+            .bind(&job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(payload["tlModelList"], tl_list, "translation list snapshot");
+        assert_eq!(
+            payload["ocrFallbackModels"],
+            json!(["set-ocr"]),
+            "no override anywhere: the Settings list of the resolved OCR provider"
+        );
+        assert_eq!(
+            payload["qaLlmFallbackModels"],
+            json!([]),
+            "the series says none"
+        );
+        assert!(payload["qaVlmFallbackModels"].is_array());
+
+        let (_, _, chapter) = send(
+            app.clone(),
+            "GET",
+            &format!("/tlhub/api/series/chapters/{chapter_id}"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(chapter["resolvedFallbackModels"]["tl"], tl_list);
+        assert_eq!(chapter["resolvedFallbackModels"]["ocr"], json!(["set-ocr"]));
+    }
+
+    // A save that leaves the field out keeps the chapter's lists; null hands them back.
+    let (status, _, kept) = send(
+        app.clone(),
+        "PUT",
+        &format!("/tlhub/api/series/chapters/{}", chapters[1]),
+        Some(&token),
+        Some(json!({ "chapterNumber": 2.0, "title": "renamed" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(kept["fallbackModels"], json!({"tl": ["ch-a"]}));
+    let (status, _, cleared) = send(
+        app.clone(),
+        "PUT",
+        &format!("/tlhub/api/series/chapters/{}", chapters[1]),
+        Some(&token),
+        Some(json!({ "chapterNumber": 2.0, "fallbackModels": null }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["fallbackModels"], serde_json::Value::Null);
+    assert_eq!(
+        cleared["resolvedFallbackModels"]["tl"],
+        json!(["series-a", "series-b"])
+    );
+
+    // A move with keepSettings keeps the list chapter 1 inherited from its old series.
+    let (status, _, other) = send(
+        app.clone(),
+        "POST",
+        "/tlhub/api/series",
+        Some(&token),
+        Some(
+            json!({
+                "title": format!("__fb-e2e-{}", Uuid::new_v4()),
+                "originalLanguage": "ja",
+                "readingDirection": "rightToLeft",
+                "ocrProvider": FB_OCR,
+                "tlProvider": FB_TL,
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    let other_id = other["id"].as_str().unwrap().to_string();
+    let (status, _, moved) = send(
+        app.clone(),
+        "POST",
+        &format!("/tlhub/api/series/chapters/{}/move", chapters[0]),
+        Some(&token),
+        Some(json!({ "seriesId": other_id, "keepSettings": true }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    // Translation is pinned: the new series resolves to the Settings list instead. OCR resolves to
+    // the Settings list in both. Text QA is [] in the old series and, with no seed in this suite's
+    // environment, the global list is empty too, unless another test saved one meanwhile.
+    let pinned = &moved["chapter"]["fallbackModels"];
+    assert_eq!(pinned["tl"], json!(["series-a", "series-b"]), "{pinned}");
+    assert!(pinned.get("ocr").is_none(), "{pinned}");
+
+    restore(&pool, &saved).await;
+    let _ = sqlx::query("DELETE FROM jobs WHERE image_id = ANY($1)")
+        .bind(&images)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM pages WHERE image_id = ANY($1)")
+        .bind(&images)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM images WHERE id = ANY($1)")
+        .bind(&images)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM chapters WHERE id = ANY($1)")
+        .bind(&chapters)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM series WHERE id = ANY($1::uuid[])")
+        .bind(vec![series_id.clone(), other_id.clone()])
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM users WHERE email = $1")
+        .bind(&email)
+        .execute(&pool)
+        .await;
+}
+
+/// Model sync (#440): a model the live catalog leaves out is noted (and handed to the worker), and
+/// once missing for two days its fallback takes its place in Settings, a series and a chapter. A
+/// model with no fallback left is kept and reported, and a model that comes back is forgotten.
+#[tokio::test]
+async fn retired_models_are_replaced_by_their_fallbacks() {
+    use manga_backend::model_sync::{CHECK_REPORT_KEY, LIVE_MODELS_KEY, RETIRED_KEY, check_models};
+    use manga_backend::settings::TL_FALLBACK_MODELS;
+    let Some((app, pool, jwt, redis, state)) = app().await else {
+        eprintln!("skipping: SPRING_DATASOURCE_URL/REDIS_TEST_ADDR not set");
+        return;
+    };
+    // The check reads and writes Redis; this suite's state runs without it.
+    let mut state = state;
+    let addr = std::env::var("REDIS_TEST_ADDR").unwrap();
+    let (host, port) = addr.split_once(':').unwrap();
+    state.redis = Some(std::sync::Arc::new(
+        manga_backend::redis_service::RedisService::connect(host, port.parse().unwrap())
+            .await
+            .unwrap(),
+    ));
+    const P: &str = "__ms-e2e";
+    let keys = vec![
+        model_list_key(TL_FALLBACK_MODELS, P),
+        model_list_key(TL_REFUSAL_FALLBACK_MODELS, P),
+    ];
+    let saved = snapshot(&pool, &keys).await;
+    let redis_saved: Vec<(&str, Option<String>)> = {
+        let mut out = Vec::new();
+        for key in [LIVE_MODELS_KEY, RETIRED_KEY, CHECK_REPORT_KEY] {
+            out.push((key, redis.get(key).await.unwrap()));
+        }
+        out
+    };
+    let _ = sqlx::query("DELETE FROM model_tombstones WHERE provider = $1")
+        .bind(P)
+        .execute(&pool)
+        .await;
+    // Left behind by an earlier run that failed: they would name the same models.
+    let _ = sqlx::query(
+        "DELETE FROM chapters WHERE series_id IN (SELECT id FROM series WHERE title LIKE '\\_\\_ms-e2e-%')",
+    )
+    .execute(&pool)
+    .await;
+    let _ = sqlx::query("DELETE FROM series WHERE title LIKE '\\_\\_ms-e2e-%'")
+        .execute(&pool)
+        .await;
+    let set_live = |ids: Vec<&'static str>| {
+        let redis = &redis;
+        async move {
+            let value = json!({ P: { "fetchedAt": chrono::Utc::now().to_rfc3339(), "ids": ids } });
+            redis
+                .set(LIVE_MODELS_KEY, &value.to_string())
+                .await
+                .unwrap();
+        }
+    };
+    set_live(vec!["ms-next", "ms-other", "ms-series-next"]).await;
+    save_model_list(
+        &pool,
+        TL_FALLBACK_MODELS,
+        P,
+        &["ms-dead".into(), "ms-other".into()],
+    )
+    .await
+    .unwrap();
+    let (token, email) = probe_user(&pool, &jwt, "admin").await;
+
+    let (status, _, series) = send(
+        app.clone(),
+        "POST",
+        "/tlhub/api/series",
+        Some(&token),
+        Some(
+            json!({
+                "title": format!("__ms-e2e-{}", Uuid::new_v4()),
+                "originalLanguage": "ja",
+                "readingDirection": "rightToLeft",
+                "ocrProvider": P, "ocrModel": "ms-dead-ocr",
+                "tlProvider": P, "tlModel": "ms-dead",
+                "tlRefusalFallbackModels": ["ms-dead", "ms-other"],
+                "fallbackModels": {"tl": ["ms-dead2", "ms-series-next"], "ocr": []},
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{series}");
+    let series_id: Uuid = series["id"].as_str().unwrap().parse().unwrap();
+    let (status, _, chapter) = send(
+        app.clone(),
+        "POST",
+        &format!("/tlhub/api/series/{series_id}/chapters"),
+        Some(&token),
+        Some(
+            json!({ "chapterNumber": 1.0, "tlModel": "ms-dead",
+                    "fallbackModels": {"tl": ["ms-other"]} })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{chapter}");
+    let chapter_id: Uuid = chapter["id"].as_str().unwrap().parse().unwrap();
+
+    // First check: noted and handed to the worker, nothing changed yet.
+    let report = check_models(&state).await;
+    let missing: Vec<String> = report["newlyMissing"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{report}"))
+        .iter()
+        .filter(|m| m["provider"] == P)
+        .map(|m| m["model"].as_str().unwrap().to_string())
+        .collect();
+    for model in ["ms-dead", "ms-dead2", "ms-dead-ocr"] {
+        assert!(missing.contains(&model.to_string()), "{report}");
+    }
+    let retired: serde_json::Value =
+        serde_json::from_str(&redis.get(RETIRED_KEY).await.unwrap().unwrap()).unwrap();
+    assert!(retired[P]["ms-dead"]["retiredAt"].is_null(), "{retired}");
+    let tl_model: Option<String> = sqlx::query_scalar("SELECT tl_model FROM series WHERE id = $1")
+        .bind(series_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tl_model.as_deref(),
+        Some("ms-dead"),
+        "nothing changes before two days"
+    );
+
+    // Two days later, still missing: retired and cleaned up.
+    sqlx::query(
+        "UPDATE model_tombstones SET first_missing_at = now() - interval '49 hours' \
+         WHERE provider = $1",
+    )
+    .bind(P)
+    .execute(&pool)
+    .await
+    .unwrap();
+    set_live(vec!["ms-next", "ms-other", "ms-series-next"]).await;
+    let report = check_models(&state).await;
+    let actions = report["actions"].as_array().unwrap();
+    let needs = actions
+        .iter()
+        .find(|a| a["kind"] == "needsModel" && a["model"] == "ms-dead-ocr")
+        .unwrap_or_else(|| panic!("no fallback, so the OCR model is reported: {report}"));
+    assert_eq!(needs["use"]["field"], "ocrModel");
+
+    let row: (
+        Option<String>,
+        Option<String>,
+        serde_json::Value,
+        serde_json::Value,
+    ) = sqlx::query_as(
+        "SELECT tl_model, ocr_model, fallback_models, tl_refusal_fallback_models \
+             FROM series WHERE id = $1",
+    )
+    .bind(series_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row.0.as_deref(),
+        Some("ms-series-next"),
+        "next live entry moved up"
+    );
+    assert_eq!(
+        row.1.as_deref(),
+        Some("ms-dead-ocr"),
+        "no fallback: left as it is"
+    );
+    assert_eq!(
+        row.2,
+        json!({"tl": [], "ocr": []}),
+        "dead and promoted entries leave the list"
+    );
+    assert_eq!(row.3, json!(["ms-other"]));
+    let chapter_row: (Option<String>, serde_json::Value) =
+        sqlx::query_as("SELECT tl_model, fallback_models FROM chapters WHERE id = $1")
+            .bind(chapter_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(chapter_row.0.as_deref(), Some("ms-other"));
+    assert_eq!(chapter_row.1, json!({"tl": []}));
+    assert_eq!(
+        model_list_setting(&pool, TL_FALLBACK_MODELS, P, "", &[]).await,
+        vec!["ms-other".to_string()],
+        "the Settings list for the provider loses the dead entry"
+    );
+    let retired: serde_json::Value =
+        serde_json::from_str(&redis.get(RETIRED_KEY).await.unwrap().unwrap()).unwrap();
+    assert!(retired[P]["ms-dead"]["retiredAt"].is_string(), "{retired}");
+
+    // A second run changes nothing more.
+    let report = check_models(&state).await;
+    assert!(
+        report["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["kind"] == "needsModel" || a["provider"] != P),
+        "{report}"
+    );
+
+    // The status view lists where the remaining one is named.
+    let (status, _, view) = send(
+        app.clone(),
+        "GET",
+        "/tlhub/api/settings/models",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let ocr = view["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["provider"] == P && m["model"] == "ms-dead-ocr")
+        .unwrap_or_else(|| panic!("{view}"));
+    assert!(
+        ocr["uses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["seriesId"] == series_id.to_string() && u["field"] == "ocrModel"),
+        "{ocr}"
+    );
+
+    // A model that comes back is forgotten.
+    set_live(vec!["ms-dead-ocr", "ms-other", "ms-series-next"]).await;
+    let report = check_models(&state).await;
+    assert!(
+        report["returned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["provider"] == P && m["model"] == "ms-dead-ocr"),
+        "{report}"
+    );
+
+    restore(&pool, &saved).await;
+    for (key, value) in redis_saved {
+        match value {
+            Some(value) => redis.set(key, &value).await.unwrap(),
+            None => {
+                redis.delete(key).await.unwrap();
+            }
+        }
+    }
+    let _ = sqlx::query("DELETE FROM model_tombstones WHERE provider = $1")
+        .bind(P)
         .execute(&pool)
         .await;
     let _ = sqlx::query("DELETE FROM chapters WHERE id = $1")

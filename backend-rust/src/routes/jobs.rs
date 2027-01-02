@@ -4,7 +4,7 @@
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
@@ -54,13 +54,16 @@ pub async fn get_jobs(State(state): State<AppState>, _user: AuthUser) -> Respons
 }
 
 /// Pages with unresolved regions, one entry per page (keyed by page, not image: two pages may
-/// share an image), with where the page is and how many distinct regions need a person.
+/// share an image), with where the page is, how many distinct regions need a person, and which
+/// ones (`regions`: ID, Reader number and kind), so the notification drawer can tell new review
+/// work from work already seen and redo those regions without opening the Reader.
 ///
 /// A region is open when QA or cleanup asked for a person (`failed`, `manual_review`,
 /// `cleanup_review`) or its translation failed (a decline, a block, an unreadable source, no
 /// usable answer) -- the server-side half of the Reader's issue list. Settled decisions
 /// (`rejected`, `reject_sfx`: keep original, a sound effect left as drawn) are not work. A region
-/// with two causes counts once. Locations and counts only, never page text.
+/// with two causes counts once, under the kind the Reader shows first. Locations, counts and kinds
+/// only, never page text.
 pub async fn review_pages(pool: &sqlx::PgPool) -> Result<Vec<Value>, sqlx::Error> {
     #[derive(sqlx::FromRow)]
     struct Row {
@@ -71,12 +74,16 @@ pub async fn review_pages(pool: &sqlx::PgPool) -> Result<Vec<Value>, sqlx::Error
         chapter_title: Option<String>,
         series_id: uuid::Uuid,
         series_title: Option<String>,
-        open_regions: i64,
+        region_id: uuid::Uuid,
+        bubble_reading_order: Option<i32>,
+        qa_status: Option<String>,
+        translation_failure_reason: Option<String>,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT p.id AS page_id, p.page_number, c.id AS chapter_id, \
                 c.chapter_number::float8 AS chapter_number, c.title AS chapter_title, \
-                s.id AS series_id, s.title AS series_title, COUNT(DISTINCT r.id) AS open_regions \
+                s.id AS series_id, s.title AS series_title, r.id AS region_id, \
+                r.bubble_reading_order, r.qa_status, r.translation_failure_reason \
          FROM ocr_regions r \
          JOIN pages p ON p.id = r.page_id \
          JOIN chapters c ON c.id = p.chapter_id \
@@ -84,14 +91,27 @@ pub async fn review_pages(pool: &sqlx::PgPool) -> Result<Vec<Value>, sqlx::Error
          WHERE COALESCE(r.qa_status, '') NOT IN ('rejected', 'reject_sfx') \
            AND (r.qa_status IN ('failed', 'manual_review', 'cleanup_review') \
                 OR r.translation_failed IS TRUE) \
-         GROUP BY p.id, p.page_number, c.id, c.chapter_number, c.title, s.id, s.title \
-         ORDER BY s.title, c.chapter_number, p.page_number",
+         ORDER BY s.title, c.chapter_number, p.page_number, p.id, \
+                  r.bubble_reading_order NULLS LAST, r.id",
     )
     .fetch_all(pool)
     .await?;
-    Ok(rows
+
+    let mut pages: Vec<(Row, Vec<Value>)> = Vec::new();
+    for row in rows {
+        let region = json!({
+            "id": row.region_id,
+            "bubbleReadingOrder": row.bubble_reading_order,
+            "kind": review_kind(row.qa_status.as_deref(), row.translation_failure_reason.as_deref()),
+        });
+        match pages.last_mut() {
+            Some((page, regions)) if page.page_id == row.page_id => regions.push(region),
+            _ => pages.push((row, vec![region])),
+        }
+    }
+    Ok(pages
         .into_iter()
-        .map(|row| {
+        .map(|(row, regions)| {
             json!({
                 "pageId": row.page_id,
                 "pageNumber": row.page_number,
@@ -100,10 +120,44 @@ pub async fn review_pages(pool: &sqlx::PgPool) -> Result<Vec<Value>, sqlx::Error
                 "chapterTitle": row.chapter_title,
                 "seriesId": row.series_id,
                 "seriesTitle": row.series_title,
-                "openRegions": row.open_regions,
+                "openRegions": regions.len(),
+                "regions": regions,
             })
         })
         .collect())
+}
+
+/// What an open region needs, in the Reader's words (`regionIssues.ts`): a QA or cleanup verdict
+/// comes first, then the reason a translation failed.
+fn review_kind(qa_status: Option<&str>, failure_reason: Option<&str>) -> &'static str {
+    match qa_status {
+        Some("cleanup_review") => "cleanup",
+        Some("failed" | "manual_review") => "qa",
+        _ => match failure_reason {
+            Some("refused") => "declined",
+            Some("provider_blocked") => "blocked",
+            Some("unreadable") => "unreadable",
+            _ => "failed",
+        },
+    }
+}
+
+/// The SSE event that tells every open tab a page's review rows may have changed.
+pub const REVIEW_CHANGED_EVENT: &str = "review_changed";
+
+/// Tell every open tab that a page's review state may have changed: a region accepted, rejected,
+/// masked, deleted, merged or retyped, or the page removed. Sent after the change commits. A job
+/// settling already says so through `job_update`; this covers the edits a person makes, so the
+/// notification drawer's "Needs review" rows in another tab (or on another device) refetch without a reopen.
+///
+/// Every connected user gets it, because the review rows are not filtered per user
+/// ([`review_pages`]). Live only, never queued: a tab that connects later fetches anyway. The
+/// payload is the page ID and nothing else.
+pub fn announce_review_change(state: &AppState, page_id: uuid::Uuid) {
+    state.sse.emit_event_to_all_users(
+        REVIEW_CHANGED_EVENT,
+        &json!({ "pageId": page_id }).to_string(),
+    );
 }
 
 /// POST /api/jobs/pause
@@ -141,17 +195,41 @@ fn queue_keys() -> impl Iterator<Item = &'static str> {
         .chain(["queue:region-redo"])
 }
 
-/// DELETE /api/jobs/clear?force=
+/// Which jobs a queue clear removes (#421). `waiting` is PENDING and PAUSED, `failed` is FAILED,
+/// `all` adds the running jobs. No scope keeps the old meaning, waiting and failed together, and
+/// `force=true` (the old spelling) is `all`.
+fn clear_statuses(scope: Option<&str>, force: bool) -> Option<Vec<&'static str>> {
+    match scope {
+        Some("waiting") => Some(vec!["PENDING", "PAUSED"]),
+        Some("failed") => Some(vec!["FAILED"]),
+        Some("all") => Some(vec!["PENDING", "PAUSED", "FAILED", "PROCESSING"]),
+        Some(_) => None,
+        None if force => Some(vec!["PENDING", "PAUSED", "FAILED", "PROCESSING"]),
+        None => Some(vec!["PENDING", "PAUSED", "FAILED"]),
+    }
+}
+
+/// DELETE /api/jobs/clear?scope=waiting|failed|all (or the older `?force=true`)
+///
+/// A clear that removes waiting jobs also empties the Redis queues, so no worker pops a payload
+/// whose row is gone. Clearing only failed jobs leaves the queues alone: a failed job has no
+/// payload there, and the waiting jobs' payloads must stay.
+///
+/// The `queue_cleared` event lists the statuses it removed, so every open Queue drops the same
+/// rows.
 pub async fn clear_queue(
     State(state): State<AppState>,
     _user: AuthUser,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let force = params.get("force").map(|v| v == "true").unwrap_or(false);
-    let statuses: Vec<&str> = if force {
-        vec!["PENDING", "PAUSED", "FAILED", "PROCESSING"]
-    } else {
-        vec!["PENDING", "PAUSED", "FAILED"]
+    let scope = params.get("scope").map(String::as_str);
+    let Some(statuses) = clear_statuses(scope, force) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "scope must be waiting, failed or all" })),
+        )
+            .into_response();
     };
 
     let result = sqlx::query("DELETE FROM jobs WHERE status = ANY($1)")
@@ -161,19 +239,26 @@ pub async fn clear_queue(
 
     match result {
         Ok(res) => {
-            if let Some(r) = redis(&state).await {
+            if statuses.contains(&"PENDING")
+                && let Some(r) = redis(&state).await
+            {
                 for key in queue_keys() {
                     let _ = r.delete(key).await;
                 }
             }
             tracing::info!(
-                "Cleared queue via API (force={force}): removing {} jobs",
+                "Cleared queue via API ({statuses:?}): removing {} jobs",
                 res.rows_affected()
             );
             let cleared = res.rows_affected() as i64;
             state.sse.emit_event_to_all_users(
                 "queue_cleared",
-                &json!({ "event": "queue_cleared", "clearedCount": cleared }).to_string(),
+                &json!({
+                    "event": "queue_cleared",
+                    "clearedCount": cleared,
+                    "statuses": statuses,
+                })
+                .to_string(),
             );
             StatusCode::OK.into_response()
         }
@@ -182,6 +267,25 @@ pub async fn clear_queue(
             Json(json!({ "error": err.to_string() })),
         )
             .into_response(),
+    }
+}
+
+/// GET /api/jobs/review-pages — the pages that need a person, on their own (#421).
+///
+/// The same rows as `reviewPages` on `GET /api/jobs` ([`review_pages`]), for the notification
+/// drawer, which lists review work without loading the queue. A failed query is a 500, so a client
+/// can tell "could not load" from "nothing to review".
+pub async fn get_review_pages(State(state): State<AppState>, _user: AuthUser) -> Response {
+    match review_pages(&state.pool).await {
+        Ok(pages) => Json(json!({ "reviewPages": pages })).into_response(),
+        Err(err) => {
+            tracing::warn!("Could not load the review pages: {err}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Could not load the review pages" })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -235,10 +339,18 @@ pub async fn retry_job(
     // callback claim is cleared so the retried attempt's result is applied, not read as a
     // duplicate of the result that made the job fail (e.g. an incomplete QA verdict set).
     let lease_token = uuid::Uuid::new_v4().to_string();
-    let payload = job
-        .payload
-        .as_deref()
-        .map(|p| crate::jobs::coordinator::update_payload_attempt_and_lease(p, 1, &lease_token));
+    // A retry runs with today's global switches (reasoning efforts and the like), not the ones the
+    // failed run was queued with: see `refresh_global_switches`.
+    let defaults = crate::settings::PipelineDefaults::from_env();
+    let settings =
+        crate::settings::load_global_settings(&state.pool, &defaults, &state.providers).await;
+    let payload = job.payload.as_deref().map(|p| {
+        crate::jobs::coordinator::update_payload_attempt_and_lease(
+            &crate::jobs::coordinator::refresh_global_switches(p, &settings),
+            1,
+            &lease_token,
+        )
+    });
     sqlx::query(
         "UPDATE jobs SET status = 'PENDING', error = NULL, attempt = 1, started_at = NULL, \
            payload = COALESCE($2, payload), lease_token = $3, lease_expires_at = NULL, \
@@ -381,6 +493,7 @@ pub fn router() -> Router<AppState> {
         .route("/pause", post(pause_queue))
         .route("/resume", post(resume_queue))
         .route("/clear", axum::routing::delete(clear_queue))
+        .route("/review-pages", get(get_review_pages))
         .route("/{id}/retry", post(retry_job))
         .route("/{id}/pause", post(pause_job))
         .route("/{id}/resume", post(resume_job))
@@ -392,4 +505,32 @@ pub fn router() -> Router<AppState> {
 
 fn get_jobs_route() -> axum::routing::MethodRouter<AppState> {
     axum::routing::get(get_jobs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clear_statuses;
+
+    #[test]
+    fn clear_scopes_name_their_statuses() {
+        assert_eq!(
+            clear_statuses(Some("waiting"), false),
+            Some(vec!["PENDING", "PAUSED"])
+        );
+        assert_eq!(clear_statuses(Some("failed"), true), Some(vec!["FAILED"]));
+        assert_eq!(
+            clear_statuses(Some("all"), false),
+            Some(vec!["PENDING", "PAUSED", "FAILED", "PROCESSING"])
+        );
+        assert_eq!(clear_statuses(Some("running"), false), None);
+        // The older spellings keep their meaning.
+        assert_eq!(
+            clear_statuses(None, true),
+            Some(vec!["PENDING", "PAUSED", "FAILED", "PROCESSING"])
+        );
+        assert_eq!(
+            clear_statuses(None, false),
+            Some(vec!["PENDING", "PAUSED", "FAILED"])
+        );
+    }
 }

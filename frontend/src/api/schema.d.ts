@@ -558,6 +558,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/review-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getReviewPages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/pause": {
         parameters: {
             query?: never;
@@ -812,7 +828,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Quick resolution for a region that needs a look. `reject` keeps the original (marks it rejected, hides its translations); `accept` keeps the translation (clears the flag, shows it); `mask` covers the region with a plain plate of its background colour, stored as its cleanup; `delete` removes the region and its elements. All refresh the page QA summary and advance its revision. */
+        /** @description Quick resolution for a region that needs a look. `reject` keeps the original (marks it rejected, hides its translations); `accept` keeps the translation (clears the flag, shows it); `keep_layout` keeps the region as it is drawn (marks it `layout_accepted`, so the Reader stops raising its layout findings; 409 while QA or cleanup still asks for a person; the revision is left alone); `mask` covers the region with a plain plate of its background colour, stored as its cleanup; `delete` removes the region and its elements. All refresh the page QA summary; all but `keep_layout` advance its revision. */
         post: operations["reviewOcrRegion"];
         delete?: never;
         options?: never;
@@ -940,6 +956,26 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getPageRenderedFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/pages/{pageId}/rendered/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Thumbnail of the page's current render
+         * @description A 512 px WebP thumbnail of the same immutable artifact as /api/pages/{pageId}/rendered. A revision or sceneSha256 that is no longer current is answered 409 superseded, never with another revision's pixels. With both given the response may be cached; without them it is resolved afresh.
+         */
+        get: operations["getPageRenderedThumbnail"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1207,6 +1243,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Model sync (#440): last catalog refresh and check, and every model a setting names that its provider no longer lists. */
+        get: operations["getModelStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/models/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description "Sync models now": the worker refreshes the catalogs, then the check runs. 502 when no worker could refresh. */
+        post: operations["syncModels"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/custom-models": {
         parameters: {
             query?: never;
@@ -1289,6 +1359,8 @@ export interface components {
             /** @description Cleanup reconstruction mode: auto, telea, aot or off (null inherits). */
             cleanupMode?: string;
             coverImageUrl?: string;
+            /** @description Thumbnail of the cover page's current render, when it has one: the translated cover. Null keeps coverImageUrl. */
+            renderedCoverUrl?: string | null;
             /** Format: date-time */
             createdAt?: string;
             /** Format: uuid */
@@ -1325,6 +1397,12 @@ export interface components {
             ocrTextAngle?: boolean;
             /** @description Cleanup erases the outline or glow round lettering on art; null inherits. */
             cleanupHaloGrow?: boolean;
+            /** @description Refusal plan section 4: this chapter's own ordered models to try when a model refuses. null inherits the series' list, then System Settings; an empty list means none. */
+            tlRefusalFallbackModels?: string[];
+            /** @description Model sync (#441): this chapter's own fallback lists per stage. A stage left out inherits the series, then System Settings; an empty list means none. Omitted on a PUT leaves the lists alone; null inherits every stage. */
+            fallbackModels?: components["schemas"]["FallbackOverrides"] | null;
+            /** @description The fallback list of every stage for the chapter's resolved providers, as its jobs resolve them (before the Settings model is added as the last rung). */
+            resolvedFallbackModels?: components["schemas"]["FallbackOverrides"];
         };
         CleanupCallbackDto: {
             /** @description Echo of the digest of the dispatched region list. */
@@ -1642,6 +1720,7 @@ export interface components {
             renderRevision?: number;
             /** @enum {string} */
             renderStatus?: "ready" | "pending" | "failed";
+            /** @description Thumbnail of the same artifact as renderedUrl (same revision and scene digest); null when renderedUrl is. */
             renderedThumbnailUrl?: string | null;
             renderedUrl?: string | null;
             thumbnailUrl?: string;
@@ -1733,6 +1812,8 @@ export interface components {
             /** @description Cleanup reconstruction mode: auto, telea, aot or off (null inherits). */
             cleanupMode?: string;
             coverImageUrl?: string;
+            /** @description Thumbnail of the cover page's current render, when it has one: the translated cover. Null keeps coverImageUrl. */
+            renderedCoverUrl?: string | null;
             /** Format: date-time */
             createdAt?: string;
             /** Format: uuid */
@@ -1764,6 +1845,10 @@ export interface components {
             ocrTextAngle?: boolean;
             /** @description Cleanup erases the outline or glow round lettering on art; null inherits. */
             cleanupHaloGrow?: boolean;
+            /** @description Refusal plan section 4: this series' own ordered models to try when a model refuses. null inherits System Settings; an empty list means none. */
+            tlRefusalFallbackModels?: string[];
+            /** @description Model sync (#441): this series' own fallback lists per stage. A stage left out inherits System Settings; an empty list means none. Omitted on a PUT leaves the lists alone; null inherits every stage. */
+            fallbackModels?: components["schemas"]["FallbackOverrides"] | null;
             /**
              * @description series or oneshot (a series holding exactly one chapter, #226).
              * @enum {string}
@@ -1845,6 +1930,12 @@ export interface components {
             tlRefusalFallbackModels?: string[];
             /** @description Vision QA alternates, in order, for qaProvider. Same rules as tlRefusalFallbackModels. */
             qaVlmFallbackModels?: string[];
+            /** @description Model sync (#441): OCR models to try next, in order, for ocrProvider. Same rules as tlRefusalFallbackModels. */
+            ocrFallbackModels?: string[];
+            /** @description Translation models to try next when a model fails or is retired, for tlProvider. Not the refusal list. Same rules. */
+            tlFallbackModels?: string[];
+            /** @description Text QA models to try next, for qaProvider. Same rules. */
+            qaLlmFallbackModels?: string[];
             /** @description Reasoning effort for QA calls (max, xhigh, high, medium, low, minimal, none), or empty for the model default. Same rules as tlReasoningEffort. */
             qaReasoningEffort?: string;
             /** @description Reasoning effort for translation (max, xhigh, high, medium, low, minimal, none), or empty for the model default. Applied only where the model's catalog entry says it reasons. Omitted on a PUT leaves it unchanged. */
@@ -1856,6 +1947,13 @@ export interface components {
             /** Format: uuid */
             pageId?: string;
             status?: string;
+        };
+        /** @description Model sync (#441): ordered fallback lists per stage. A stage left out (or null) inherits; an empty list means none. */
+        FallbackOverrides: {
+            ocr?: string[] | null;
+            tl?: string[] | null;
+            qaLlm?: string[] | null;
+            qaVlm?: string[] | null;
         };
         CustomModel: {
             provider: string;
@@ -3081,6 +3179,8 @@ export interface operations {
         parameters: {
             query?: {
                 force?: boolean;
+                /** @description waiting (PENDING and PAUSED), failed (FAILED) or all (adds PROCESSING). Without it, force=true means all and the default is waiting and failed together. */
+                scope?: "waiting" | "failed" | "all";
             };
             header?: never;
             path?: never;
@@ -3096,6 +3196,42 @@ export interface operations {
                 content: {
                     "*/*": Record<string, never>;
                 };
+            };
+            /** @description Unknown scope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getReviewPages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": {
+                        [key: string]: Record<string, never>;
+                    };
+                };
+            };
+            /** @description The review pages could not be loaded */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -3535,7 +3671,7 @@ export interface operations {
             content: {
                 "application/json": {
                     /** @enum {string} */
-                    action: "reject" | "accept" | "mask" | "delete";
+                    action: "reject" | "accept" | "keep_layout" | "mask" | "delete";
                 };
             };
         };
@@ -3564,6 +3700,13 @@ export interface operations {
             };
             /** @description Region not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `keep_layout` on a region QA or cleanup still asks about */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3902,6 +4045,52 @@ export interface operations {
                 content: {
                     "*/*": components["schemas"]["StreamingResponseBody"];
                 };
+            };
+            /** @description Current render is pending or failed, or the requested revision is superseded */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: int32 */
+                        revision: number;
+                        /** @enum {string} */
+                        status: "pending" | "failed" | "superseded";
+                    };
+                };
+            };
+        };
+    };
+    getPageRenderedThumbnail: {
+        parameters: {
+            query?: {
+                revision?: number;
+                sceneSha256?: string;
+            };
+            header?: never;
+            path: {
+                pageId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/webp": string;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Current render is pending or failed, or the requested revision is superseded */
             409: {
@@ -4587,6 +4776,50 @@ export interface operations {
                 content: {
                     "*/*": {
                         [key: string]: Record<string, never>;
+                    };
+                };
+            };
+        };
+    };
+    getModelStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    syncModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
                     };
                 };
             };

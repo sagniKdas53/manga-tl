@@ -1161,7 +1161,24 @@
       "defaultTLModel": "z-ai/glm-5.3-flash",
       "defaultQALLMModel": "z-ai/glm-5.3-flash",
       "defaultQAVLMModel": "google/gemini-3.5-flash-lite",
-      "defaultOCRModel": "qwen/qwen3.7-flash"
+      "defaultOCRModel": "qwen/qwen3.7-flash",
+      "providerPins": {
+        "google/gemini-4-neon": "google-ai-studio",
+        "google/gemini-4-hydrogen": "google-ai-studio",
+        "google/gemini-4-carbon": "google-ai-studio",
+        "google/gemini-4-argon": "google-ai-studio",
+        "google/gemini-3.8-flash": "google-ai-studio",
+        "google/gemini-3.7-flash": "google-ai-studio",
+        "google/gemini-3.6-flash": "google-ai-studio",
+        "google/gemini-3.5-flash": "google-ai-studio",
+        "google/gemini-3.5-flash-lite": "google-ai-studio",
+        "google/gemini-3.1-pro-preview": "google-ai-studio",
+        "google/gemini-3.1-pro-preview-customtools": "google-ai-studio",
+        "google/gemini-3.1-flash-lite": "google-ai-studio",
+        "google/gemini-3.1-flash-lite-preview": "google-ai-studio",
+        "google/gemini-3-flash-preview": "google-ai-studio",
+        "google/gemini-2.5-flash-lite": "google-ai-studio"
+      }
     },
     "nvidia": {
       "displayName": "NVIDIA NIM",

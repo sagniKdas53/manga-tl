@@ -4,6 +4,7 @@ import {
   fireEvent,
   waitFor,
   act,
+  cleanup,
 } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import Reader from "../../components/Reader";
@@ -100,7 +101,7 @@ const pageDetails = (box: Record<string, unknown> = {}) => ({
   panels: [],
   conversations: [],
   image: { width: 1200, height: 1600 },
-  ocrRegions: [],
+  ocrRegions: [] as Record<string, unknown>[],
   layers: [
     {
       layer: {
@@ -330,5 +331,62 @@ describe("Reshape on a rotated element (#179)", () => {
     expect(undone.maxWidth ?? null).toBeNull();
     expect(undone.maxHeight ?? null).toBeNull();
     expect([undone.x, undone.y]).toEqual([BOX.x, BOX.y]);
+  });
+
+  it("re-reads a kept region's verdict after an edit to its box, and only then", async () => {
+    // Codex on #427: the server drops "Keep as is" when a save changes how the text is laid out.
+    const region = {
+      id: "r1",
+      text: "あいう",
+      bboxX: BOX.x,
+      bboxY: BOX.y,
+      bboxW: BOX.w,
+      bboxH: BOX.h,
+      bubbleReadingOrder: 1,
+    };
+    const pageReads = () =>
+      mockSafeFetch.mock.calls.filter(
+        ([url]) => typeof url === "string" && /\/api\/pages\/p1$/.test(url),
+      ).length;
+    const drag = async (handles: Element[]) => {
+      const [tx, ty] = OUTLINE[1];
+      fireEvent.pointerDown(handles[1], {
+        clientX: tx,
+        clientY: ty,
+        pointerId: 1,
+      });
+      fireEvent.pointerMove(window, {
+        clientX: tx + 10,
+        clientY: ty,
+        pointerId: 1,
+      });
+      fireEvent.pointerUp(window, {
+        clientX: tx + 10,
+        clientY: ty,
+        pointerId: 1,
+      });
+      await waitFor(() => expect(puts().length).toBeGreaterThan(0));
+    };
+
+    details = {
+      ...pageDetails({ regionId: "r1" }),
+      ocrRegions: [{ ...region, qaStatus: "passed" }],
+    };
+    let handles = await enterReshape();
+    const loaded = pageReads();
+    await drag(handles);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(pageReads()).toBe(loaded);
+    cleanup();
+
+    mockSafeFetch.mockClear();
+    details = {
+      ...pageDetails({ regionId: "r1" }),
+      ocrRegions: [{ ...region, qaStatus: "layout_accepted" }],
+    };
+    handles = await enterReshape();
+    const before = pageReads();
+    await drag(handles);
+    await waitFor(() => expect(pageReads()).toBeGreaterThan(before));
   });
 });

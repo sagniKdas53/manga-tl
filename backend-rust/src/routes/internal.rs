@@ -1145,7 +1145,8 @@ pub async fn translation_callback(
 /// The translation stage's verdict once its callback has committed (refusal plan §7).
 ///
 /// Failure rate = regions that exhausted operational or format recovery ("unavailable",
-/// "rejected") over the regions that were translated or failed that way. Declines, blocks and
+/// "rejected", and "delivery_uncertain": a reply lost in transit, which the worker never re-sends
+/// on its own) over the regions that were translated or failed that way. Declines, blocks and
 /// unreadable sources are explained work for a person, not a failed stage, so they are in neither
 /// count; settled and skipped regions are not in the callback at all. At half or more of a nonzero
 /// denominator the stage is FAILED (retryable from the Queue). Below it, a page left with open
@@ -1166,7 +1167,9 @@ pub fn translation_stage_failed(translations: &[Value]) -> Option<(usize, usize)
             continue;
         }
         match entry.get("failureReason").and_then(Value::as_str) {
-            Some("unavailable") | Some("rejected") | None => exhausted += 1,
+            Some("unavailable") | Some("rejected") | Some("delivery_uncertain") | None => {
+                exhausted += 1
+            }
             _ => {}
         }
     }
@@ -1963,46 +1966,14 @@ pub async fn qa_callback(
     }
 }
 
-/// Series/chapter/page labels appended to callback notifications (" (Series Ch.2 p.14)").
+/// Series/chapter/page labels appended to callback notifications (" (Series Ch.2 p.14)"), plus
+/// the IDs the client needs to open the page. See [`coordinator::notification_context`].
 async fn resolve_notification_context(
     state: &AppState,
     image_id: Uuid,
     callback_page_id: Option<Uuid>,
 ) -> HashMap<String, String> {
-    let mut context = HashMap::new();
-    let pages: Vec<Page> = sqlx::query_as("SELECT * FROM pages WHERE image_id = $1")
-        .bind(image_id)
-        .fetch_all(&state.pool)
-        .await
-        .unwrap_or_default();
-    let Some(page) = callback_page_id
-        .and_then(|pid| pages.iter().find(|p| p.id == pid))
-        .or_else(|| pages.first())
-    else {
-        return context;
-    };
-    context.insert("pageNumber".into(), page.page_number.to_string());
-
-    let chapter: Option<Chapter> = sqlx::query_as("SELECT * FROM chapters WHERE id = $1")
-        .bind(page.chapter_id)
-        .fetch_optional(&state.pool)
-        .await
-        .ok()
-        .flatten();
-    if let Some(chapter) = chapter {
-        context.insert("chapterNumber".into(), chapter.chapter_number.to_string());
-        context.insert("chapterTitle".into(), chapter.title.unwrap_or_default());
-        let series: Option<Series> = sqlx::query_as("SELECT * FROM series WHERE id = $1")
-            .bind(chapter.series_id)
-            .fetch_optional(&state.pool)
-            .await
-            .ok()
-            .flatten();
-        if let Some(series) = series {
-            context.insert("seriesTitle".into(), series.title);
-        }
-    }
-    context
+    coordinator::notification_context(&state.pool, image_id, callback_page_id).await
 }
 
 fn format_message(base: &str, ctx: &HashMap<String, String>) -> String {
@@ -2282,6 +2253,15 @@ pub async fn region_callback(
         .filter(|detail| !detail.is_empty())
         .map(|detail| detail.chars().take(500).collect::<String>());
 
+    // A translation redo that produced text also clears a QA verdict on the wording it replaced
+    // (`failed`, `manual_review`). QA does not run after a redo from the Reader -- the person asked
+    // for it (`EDIT_RENDER_FLAG`) -- so the old verdict would otherwise keep the region on the
+    // Needs review list for good. Settled verdicts (rejected, reject_sfx, cleanup_review) stay.
+    //
+    // A "Keep as is" (`layout_accepted`) was about the text it replaced too: the same redo clears
+    // it, so the Reader judges the new text's layout again. A redo that produced nothing keeps it,
+    // along with the reading it was about.
+    //
     // This used to write `translated_text = $5` whenever the key was present and, in the same
     // breath, `translation_failed = FALSE` -- so a failed redo nulled a good translation *and*
     // cleared the flag that marks it unusable. One click on "Redo TL" against a model that
@@ -2301,7 +2281,11 @@ pub async fn region_callback(
                                             ELSE translation_failure_reason END, \
            translation_refusal_detail = CASE WHEN $4 THEN NULL \
                                             WHEN $6 THEN COALESCE($9, translation_refusal_detail) \
-                                            ELSE translation_refusal_detail END \
+                                            ELSE translation_refusal_detail END, \
+           qa_status = CASE WHEN $4 AND $6 AND qa_status IN ('failed', 'manual_review', 'layout_accepted') THEN NULL \
+                            ELSE qa_status END, \
+           qa_feedback = CASE WHEN $4 AND $6 AND qa_status IN ('failed', 'manual_review') THEN NULL \
+                              ELSE qa_feedback END \
          WHERE id = $1",
     )
     .bind(region_id)
@@ -2644,6 +2628,9 @@ mod stage_verdict_tests {
         assert_eq!(translation_stage_failed(&at), Some((1, 2)));
         let above = [ok(), failed("unavailable"), failed("rejected")];
         assert_eq!(translation_stage_failed(&above), Some((2, 3)));
+        // A lost reply is operational too: the stage fails, and a retry is the user's call.
+        let lost = [ok(), failed("delivery_uncertain")];
+        assert_eq!(translation_stage_failed(&lost), Some((1, 2)));
     }
 
     #[test]

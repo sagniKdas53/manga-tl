@@ -138,7 +138,13 @@ export const ChapterCardGrid: React.FC<ChapterCardGridProps> = ({
             >
               {c.coverImageUrl || series.coverImageUrl ? (
                 <LazyImage
-                  src={(c.coverImageUrl || series.coverImageUrl)!}
+                  // The chapter's own cover first, translated when it can be; else the series'.
+                  src={
+                    c.coverImageUrl
+                      ? c.renderedCoverUrl || c.coverImageUrl
+                      : series.renderedCoverUrl || series.coverImageUrl!
+                  }
+                  fallbackSrc={c.coverImageUrl || series.coverImageUrl}
                   alt={
                     c.coverImageUrl
                       ? c.title || `Chapter ${c.chapterNumber}`

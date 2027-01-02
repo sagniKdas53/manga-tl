@@ -101,6 +101,16 @@ pub struct SystemSettingsDto {
     /// Vision-QA alternates, in order, for `qaProvider`. Same rules as the refusal list.
     #[serde(default)]
     pub qaVlmFallbackModels: Option<Vec<String>>,
+    /// Model sync (#441): OCR models to try next, in order, for `ocrProvider`. Same rules.
+    #[serde(default)]
+    pub ocrFallbackModels: Option<Vec<String>>,
+    /// Translation models to try next when a model fails or is retired, for `tlProvider`. Not
+    /// the refusal list, which is for declines.
+    #[serde(default)]
+    pub tlFallbackModels: Option<Vec<String>>,
+    /// Text-QA models to try next, for `qaProvider`.
+    #[serde(default)]
+    pub qaLlmFallbackModels: Option<Vec<String>>,
     /// Reasoning effort for translation (`max` … `none`), or "" for the model's default. Global
     /// only; the worker applies it only where the model's catalog entry says it reasons, moving
     /// an unsupported effort to the nearest supported one below it. `None` on a PUT leaves it.
@@ -183,6 +193,9 @@ async fn build_dto(state: &AppState) -> SystemSettingsDto {
         customModels: Some(state.providers.custom_models()),
         tlRefusalFallbackModels: Some(global.tl_refusal_fallback_models),
         qaVlmFallbackModels: Some(global.qa_vlm_fallback_models),
+        ocrFallbackModels: Some(global.ocr_fallback_models),
+        tlFallbackModels: Some(global.tl_fallback_models),
+        qaLlmFallbackModels: Some(global.qa_llm_fallback_models),
         tlReasoningEffort: Some(global.tl_reasoning_effort),
         qaReasoningEffort: Some(global.qa_reasoning_effort),
     }
@@ -191,9 +204,10 @@ async fn build_dto(state: &AppState) -> SystemSettingsDto {
 /// Checks an ordered model list before anything is saved: every entry must be an exact model ID
 /// the provider's catalog (or the owner's custom models) offers for `task`.
 ///
-/// With no catalog yet (the worker publishes it), nothing new can be checked, so only entries
-/// already saved for that provider are accepted: a save made during a catalog outage keeps the
-/// operator's choices but cannot add unvalidated ones. Returns the offending IDs.
+/// Entries the list already holds are always accepted (see below). With no catalog yet (the
+/// worker publishes it), nothing new can be checked, so only those are: a save made during a
+/// catalog outage keeps the operator's choices but cannot add unvalidated ones. Returns the
+/// offending IDs.
 async fn invalid_list_entries(
     state: &AppState,
     key: &str,
@@ -203,29 +217,36 @@ async fn invalid_list_entries(
 ) -> Vec<String> {
     let models = crate::settings::normalize_model_list(models);
     let catalog_loaded = !state.providers.get_providers_for_task(task).is_empty();
-    let saved = if catalog_loaded {
-        Vec::new()
-    } else {
-        let raw = setting_value(
-            &state.pool,
-            &crate::settings::model_list_key(key, provider),
-            "[]",
-        )
-        .await;
-        serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default()
-    };
+    // Model sync (#440): an entry the list already holds is kept even when the catalog has dropped
+    // it. Settings are saved whole, so refusing it would block every save until the model is
+    // retired and cleaned up, two days later.
+    let current = current_model_list(state, key, provider).await;
     models
         .into_iter()
         .filter(|model| {
-            if catalog_loaded {
-                !state
-                    .providers
-                    .is_valid_provider_model(provider, model, task)
-            } else {
-                !saved.iter().any(|s| s.trim() == model)
-            }
+            !current.iter().any(|s| s.trim() == model)
+                && (!catalog_loaded
+                    || !state
+                        .providers
+                        .is_valid_provider_model(provider, model, task))
         })
         .collect()
+}
+
+/// The list in force for `key` and `provider`: the saved one, else the environment seed.
+async fn current_model_list(state: &AppState, key: &str, provider: &str) -> Vec<String> {
+    let defaults = PipelineDefaults::from_env();
+    let stage = crate::settings::FallbackStage::ALL
+        .into_iter()
+        .find(|stage| stage.settings_key() == key);
+    let (env_provider, seed) = match stage {
+        Some(stage) => (defaults.env_provider(stage), defaults.fallback_seed(stage)),
+        None => (
+            defaults.env_tl_provider(),
+            defaults.tl_refusal_fallback_models.clone(),
+        ),
+    };
+    crate::settings::model_list_setting(&state.pool, key, provider, &env_provider, &seed).await
 }
 
 /// Drops a list sent in the same update that switches its provider.
@@ -241,10 +262,16 @@ async fn drop_lists_on_provider_switch(state: &AppState, dto: &mut SystemSetting
     let saved_tl = setting_value(&state.pool, "tlProvider", &defaults.env_tl_provider()).await;
     if !same(&saved_tl, &dto.tlProvider) {
         dto.tlRefusalFallbackModels = None;
+        dto.tlFallbackModels = None;
     }
     let saved_qa = setting_value(&state.pool, "qaProvider", &defaults.env_qa_provider()).await;
     if !same(&saved_qa, &dto.qaProvider) {
         dto.qaVlmFallbackModels = None;
+        dto.qaLlmFallbackModels = None;
+    }
+    let saved_ocr = setting_value(&state.pool, "ocrProvider", &defaults.env_ocr_provider()).await;
+    if !same(&saved_ocr, &dto.ocrProvider) {
+        dto.ocrFallbackModels = None;
     }
 }
 
@@ -267,6 +294,30 @@ async fn reject_invalid_lists(state: &AppState, dto: &SystemSettingsDto) -> Opti
             dto.qaProvider.as_str(),
             "qaVLM",
             "vision QA",
+        ),
+        (
+            "ocrFallbackModels",
+            crate::settings::OCR_FALLBACK_MODELS,
+            &dto.ocrFallbackModels,
+            dto.ocrProvider.as_str(),
+            "ocr",
+            "OCR",
+        ),
+        (
+            "tlFallbackModels",
+            crate::settings::TL_FALLBACK_MODELS,
+            &dto.tlFallbackModels,
+            dto.tlProvider.as_str(),
+            "tl",
+            "translation",
+        ),
+        (
+            "qaLlmFallbackModels",
+            crate::settings::QA_LLM_FALLBACK_MODELS,
+            &dto.qaLlmFallbackModels,
+            dto.qaProvider.as_str(),
+            "qaLLM",
+            "text QA",
         ),
     ];
     for (field, key, list, provider, task, what) in checks {
@@ -406,6 +457,27 @@ async fn save_dto_settings(
             list,
         )
         .await?;
+    }
+    for (key, list, provider) in [
+        (
+            crate::settings::OCR_FALLBACK_MODELS,
+            &dto.ocrFallbackModels,
+            &dto.ocrProvider,
+        ),
+        (
+            crate::settings::TL_FALLBACK_MODELS,
+            &dto.tlFallbackModels,
+            &dto.tlProvider,
+        ),
+        (
+            crate::settings::QA_LLM_FALLBACK_MODELS,
+            &dto.qaLlmFallbackModels,
+            &dto.qaProvider,
+        ),
+    ] {
+        if let Some(list) = list {
+            crate::settings::save_model_list(pool, key, provider, list).await?;
+        }
     }
     // These three apply to jobs queued from now on: each job carries the value it was queued with.
     for (key, value) in [
@@ -618,4 +690,33 @@ pub fn router() -> Router<AppState> {
         .route("/", get(get_settings).put(update_settings))
         .route("/validate", get(validate_settings))
         .route("/custom-models", axum::routing::put(put_custom_models))
+        .route("/models", get(get_model_status))
+        .route("/models/sync", axum::routing::post(sync_models))
+}
+
+/// GET /api/settings/models — model sync (#440): the last catalog refresh and check, and every
+/// model a setting names that its provider no longer lists, with where it is named.
+pub async fn get_model_status(State(state): State<AppState>, _user: AuthUser) -> Response {
+    Json(crate::model_sync::status(&state).await).into_response()
+}
+
+/// POST /api/settings/models/sync — "Sync models now": the worker refreshes the provider
+/// catalogs, then every named model is checked. Answers with the same view as the GET, or 502
+/// when no worker could refresh.
+pub async fn sync_models(State(state): State<AppState>, user: AuthUser) -> Response {
+    if !may_write_settings(&user) {
+        return crate::error::access_denied("/api/settings/models/sync");
+    }
+    if let Err(err) = crate::model_sync::request_worker_sync().await {
+        return crate::error::bad_gateway(
+            &format!("The catalog refresh did not run: {err}"),
+            "/api/settings/models/sync",
+        );
+    }
+    // The worker has published the refreshed catalog; take it before checking.
+    if let Some(redis) = &state.redis {
+        state.providers.reload(redis).await;
+    }
+    crate::model_sync::check_models(&state).await;
+    Json(crate::model_sync::status(&state).await).into_response()
 }

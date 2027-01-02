@@ -389,6 +389,8 @@ describe("Dashboard Component", () => {
             ocrTextAngle: null,
             cleanupHaloGrow: null,
             useFallbackModels: null,
+            tlRefusalFallbackModels: null,
+            fallbackModels: {},
           }),
         });
         expect(mockSetSeriesList).toHaveBeenCalled();
@@ -461,6 +463,8 @@ describe("Dashboard Component", () => {
           ocrTextAngle: null,
           cleanupHaloGrow: null,
           useFallbackModels: null,
+          tlRefusalFallbackModels: null,
+          fallbackModels: {},
         }),
       });
     });
@@ -889,6 +893,8 @@ describe("Dashboard Component", () => {
             ocrTextAngle: null,
             cleanupHaloGrow: null,
             useFallbackModels: null,
+            tlRefusalFallbackModels: null,
+            fallbackModels: {},
           }),
         });
         expect(mockSetSeriesList).toHaveBeenCalled();

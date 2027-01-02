@@ -13,6 +13,11 @@ import { fetchHighestChapterNumber } from "./chapterNumbering";
 import ModelOverridesAccordion, {
   type ModelOverridesValue,
 } from "./ModelOverridesAccordion";
+import {
+  cleanFallbackOverrides,
+  inheritedFallbackLists,
+  type FallbackOverrides,
+} from "../utils/fallbackLists";
 
 interface CreateChapterDialogProps {
   open: boolean;
@@ -80,8 +85,14 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
   const [cleanupHaloGrow, setCleanupHaloGrow] = useState<boolean | null>(
     editingChapter?.cleanupHaloGrow ?? null,
   );
+  const [tlRefusalFallbackModels, setTlRefusalFallbackModels] = useState<
+    string[] | null
+  >(editingChapter?.tlRefusalFallbackModels ?? null);
   const [useFallbackModels, setUseFallbackModels] = useState<boolean | null>(
     editingChapter?.useFallbackModels ?? null,
+  );
+  const [fallbackModels, setFallbackModels] = useState<FallbackOverrides>(
+    cleanFallbackOverrides(editingChapter?.fallbackModels),
   );
 
   const [settings, setSettings] = useState<SystemSettingsDto | null>(null);
@@ -117,7 +128,11 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
       setOcrMergeThreshold(editingChapter.ocrMergeThreshold ?? null);
       setOcrTextAngle(editingChapter.ocrTextAngle ?? null);
       setCleanupHaloGrow(editingChapter.cleanupHaloGrow ?? null);
+      setTlRefusalFallbackModels(
+        editingChapter.tlRefusalFallbackModels ?? null,
+      );
       setUseFallbackModels(editingChapter.useFallbackModels ?? null);
+      setFallbackModels(cleanFallbackOverrides(editingChapter.fallbackModels));
     } else {
       setNumber(defaultNum);
       setTitle("");
@@ -135,7 +150,9 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
       setOcrMergeThreshold(null);
       setOcrTextAngle(null);
       setCleanupHaloGrow(null);
+      setTlRefusalFallbackModels(null);
       setUseFallbackModels(null);
+      setFallbackModels({});
     }
   } else if (!open && prevOpen) {
     setPrevOpen(false);
@@ -192,6 +209,8 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
     };
   }, [open, editingChapter, selectedSeries, user.token]);
 
+  const inheritedFallbacks = inheritedFallbackLists(selectedSeries, settings);
+
   const overridesValue: ModelOverridesValue = {
     ocrProvider,
     ocrModel,
@@ -207,6 +226,8 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
     ocrTextAngle,
     cleanupHaloGrow,
     useFallbackModels,
+    tlRefusalFallbackModels,
+    fallbackModels,
   };
 
   const overrideSetters: {
@@ -225,7 +246,9 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
     ocrMergeThreshold: setOcrMergeThreshold,
     ocrTextAngle: setOcrTextAngle,
     cleanupHaloGrow: setCleanupHaloGrow,
+    tlRefusalFallbackModels: setTlRefusalFallbackModels,
     useFallbackModels: setUseFallbackModels,
+    fallbackModels: setFallbackModels,
   };
 
   const handleOverrideChange = <K extends keyof ModelOverridesValue>(
@@ -266,6 +289,8 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
           ocrTextAngle,
           cleanupHaloGrow,
           useFallbackModels: useFallbackModels,
+          tlRefusalFallbackModels,
+          fallbackModels,
         }),
       });
       if (!res.ok) {
@@ -357,6 +382,18 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
               selectedSeries?.cleanupHaloGrow ?? settings?.cleanupHaloGrow,
             useFallbackModels:
               selectedSeries?.useFallbackModels ?? settings?.useFallbackModels,
+            // System Settings' list belongs to its own translation provider: under a series
+            // that picks another provider, the inherited list is that provider's, unknown here.
+            tlRefusalFallbackModels:
+              selectedSeries?.tlRefusalFallbackModels ??
+              (!selectedSeries?.tlProvider ||
+              selectedSeries.tlProvider === settings?.tlProvider
+                ? settings?.tlRefusalFallbackModels
+                : undefined),
+            tlRefusalFallbackModelsFromSeries:
+              selectedSeries?.tlRefusalFallbackModels != null,
+            fallbackModels: inheritedFallbacks.lists,
+            fallbackModelsFromSeries: inheritedFallbacks.fromSeries,
           }}
         />
       </DialogContent>

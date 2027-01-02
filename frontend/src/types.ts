@@ -12,6 +12,8 @@ export interface Series {
   originalLanguage: string;
   readingDirection: string;
   coverImageUrl?: string | null;
+  /** Thumbnail of the cover page's current render (the translated cover); null keeps `coverImageUrl`. */
+  renderedCoverUrl?: string | null;
   sourceLanguage?: string;
   targetLanguage?: string;
   ocrProvider?: string;
@@ -31,6 +33,12 @@ export interface Series {
   cleanupHaloGrow?: boolean | null;
   useFallbackModels?: boolean | null;
   resolvedUseFallbackModels?: boolean;
+  /** Refusal plan §4: own "models to try when a model refuses"; null inherits, [] is none. */
+  tlRefusalFallbackModels?: string[] | null;
+  /** Model sync (#441): own fallback lists per stage; a stage left out inherits. */
+  fallbackModels?: Partial<
+    Record<"ocr" | "tl" | "qaLlm" | "qaVlm", string[] | null>
+  > | null;
   createdAt?: string;
   updatedAt?: string;
   /** #226: a one-shot is a series holding exactly one chapter. */
@@ -62,6 +70,8 @@ export interface Chapter {
   chapterNumber: number;
   title: string;
   coverImageUrl?: string | null;
+  /** Thumbnail of the cover page's current render (the translated cover); null keeps `coverImageUrl`. */
+  renderedCoverUrl?: string | null;
   ocrProvider?: string;
   ocrModel?: string;
   tlProvider?: string;
@@ -79,12 +89,22 @@ export interface Chapter {
   cleanupHaloGrow?: boolean | null;
   useFallbackModels?: boolean | null;
   resolvedUseFallbackModels?: boolean;
+  /** Refusal plan §4: own "models to try when a model refuses"; null inherits, [] is none. */
+  tlRefusalFallbackModels?: string[] | null;
   /**
    * The ordered refusal alternates of the chapter's resolved translation provider: what a region
    * redo's job will carry. "Try another model" can run only when one of them differs from the
    * resolved primary (utils/retryAvailability.ts).
    */
   resolvedTlRefusalFallbackModels?: string[];
+  /** Model sync (#441): own fallback lists per stage; a stage left out inherits. */
+  fallbackModels?: Partial<
+    Record<"ocr" | "tl" | "qaLlm" | "qaVlm", string[] | null>
+  > | null;
+  /** Every stage's list as the chapter's jobs resolve it. */
+  resolvedFallbackModels?: Partial<
+    Record<"ocr" | "tl" | "qaLlm" | "qaVlm", string[] | null>
+  >;
   useContextMemory?: boolean;
   pageCount?: number;
   createdAt?: string;
@@ -110,7 +130,7 @@ export interface Page {
    * field a pipeline run changes.
    */
   lastRenderedAt?: string | null;
-  /** Thumbnail of the *rendered* page, cache-keyed by `lastRenderedAt`; null until one exists. */
+  /** Thumbnail of the page's current render, pinned to its revision; null until one exists. */
   renderedThumbnailUrl?: string | null;
 }
 
@@ -161,6 +181,7 @@ export interface OcrRegion {
     | "manual_review"
     | "cleanup_review"
     | "rejected"
+    | "layout_accepted"
     | null;
   translationFailed?: boolean | null;
   /**
@@ -171,6 +192,9 @@ export interface OcrRegion {
    * error, so the fix is to try again. "provider_blocked" means the provider's own filter stopped
    * the request, so no model on that provider is asked again for it. "no_alternate" means "Try
    * another model" was asked for with no eligible model to try, so nothing was asked at all.
+   * "delivery_uncertain" means the request reached the provider but the reply was lost (a read
+   * timeout or a dropped connection), so the call may have been charged; it is not re-sent on its
+   * own, to avoid paying twice.
    *
    * Describes the last attempt, and the backend clears it as soon as an attempt produces text.
    * Never use it to decide whether to offer a retry.
@@ -182,6 +206,7 @@ export interface OcrRegion {
     | "rejected"
     | "provider_blocked"
     | "no_alternate"
+    | "delivery_uncertain"
     | null;
   /**
    * The model's last stated reason for declining. It can come from an earlier attempt than the
@@ -354,6 +379,12 @@ export interface SystemSettingsDto {
   tlRefusalFallbackModels?: string[];
   /** Vision QA alternates, in order, for `qaProvider`. Same rules. */
   qaVlmFallbackModels?: string[];
+  /** Model sync (#441): OCR models to try next, in order, for `ocrProvider`. Same rules. */
+  ocrFallbackModels?: string[];
+  /** Translation models to try next, for `tlProvider` (not the refusal list). */
+  tlFallbackModels?: string[];
+  /** Text QA models to try next, for `qaProvider`. */
+  qaLlmFallbackModels?: string[];
   /**
    * Refusal plan §6: reasoning effort for translation calls (see `utils/reasoningEfforts`), or ""
    * for the model's default. The worker applies it only to models that publish reasoning controls.

@@ -466,6 +466,17 @@ def test_a_request_with_no_targets_is_a_fixture_miss_not_an_empty_success(router
     assert call(base, "/v1/chat/completions", unknown_model)[0] == 500
 
 
+def test_a_scenario_file_is_only_ever_one_of_the_listed_files(router):
+    _, base = router
+    for name in ("../mock_router.py", "/etc/hostname", "scenarios/faults.json", "missing.json"):
+        status, _, body = call(base, "/__control", {"action": "load", "file": name})
+        assert status == 400, name
+        assert body["error"]["code"] == "bad_scenario"
+    status, _, body = call(base, "/__control", {"action": "load", "file": "faults.json", "case": "no-such-case"})
+    assert status == 400
+    load(base, "faults.json", "truncated")
+
+
 def test_app_region_ids_are_matched_by_source_text_and_answered_under_their_own_id(router):
     """The app sends region UUIDs, not fixture names: the text picks the behaviour, the id is echoed."""
     _, base = router

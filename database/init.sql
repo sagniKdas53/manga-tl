@@ -63,7 +63,12 @@ CREATE TABLE public.chapters (
     ocr_merge_threshold double precision,
     ocr_text_angle boolean,
     cleanup_halo_grow boolean,
-    series_id uuid NOT NULL
+    series_id uuid NOT NULL,
+    -- NULL inherits the series' list, then System Settings; [] means none for this chapter.
+    tl_refusal_fallback_models jsonb,
+    -- Model sync (#441): {"ocr"|"tl"|"qaLlm"|"qaVlm": [model, ...]}. A stage absent inherits the
+    -- series, then System Settings; [] means none. NULL inherits every stage.
+    fallback_models jsonb
 );
 
 
@@ -595,7 +600,12 @@ CREATE TABLE public.series (
     cleanup_halo_grow boolean,
     use_fallback_models boolean,
     created_by uuid,
-    kind character varying(16) DEFAULT 'series'::character varying NOT NULL CONSTRAINT series_kind_check CHECK (kind IN ('series', 'oneshot'))
+    kind character varying(16) DEFAULT 'series'::character varying NOT NULL CONSTRAINT series_kind_check CHECK (kind IN ('series', 'oneshot')),
+    -- Refusal plan section 4: the ordered "models to try when a model refuses" for this series'
+    -- chapters. NULL inherits System Settings; [] means none for this series.
+    tl_refusal_fallback_models jsonb,
+    -- Model sync (#441): per-stage fallback lists, as on chapters. NULL inherits every stage.
+    fallback_models jsonb
 );
 
 
@@ -613,6 +623,21 @@ CREATE TABLE public.system_settings (
 
 
 ALTER TABLE public.system_settings OWNER TO tladmin;
+
+-- Model sync (#440): models a setting names that the provider's live catalog no longer lists.
+-- first/last_missing_at are the catalog fetch times that first and last showed it missing;
+-- retired_at is set once it has been missing for MODEL_RETIRE_AFTER_HOURS (48 h).
+CREATE TABLE public.model_tombstones (
+    provider character varying(64) NOT NULL,
+    model character varying(255) NOT NULL,
+    first_missing_at timestamp(6) with time zone NOT NULL,
+    last_missing_at timestamp(6) with time zone NOT NULL,
+    retired_at timestamp(6) with time zone,
+    CONSTRAINT model_tombstones_pkey PRIMARY KEY (provider, model)
+);
+
+
+ALTER TABLE public.model_tombstones OWNER TO tladmin;
 
 CREATE TABLE public.model_rates (
     model_id character varying(255) NOT NULL,

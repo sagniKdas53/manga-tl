@@ -31,6 +31,11 @@
           "coverImageUrl": {
             "type": "string"
           },
+          "renderedCoverUrl": {
+            "description": "Thumbnail of the cover page's current render, when it has one: the translated cover. Null keeps coverImageUrl.",
+            "nullable": true,
+            "type": "string"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -117,6 +122,13 @@
           "cleanupHaloGrow": {
             "description": "Cleanup erases the outline or glow round lettering on art; null inherits.",
             "type": "boolean"
+          },
+          "tlRefusalFallbackModels": {
+            "description": "Refusal plan section 4: this chapter's own ordered models to try when a model refuses. null inherits the series' list, then System Settings; an empty list means none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -860,7 +872,8 @@
           },
           "renderedThumbnailUrl": {
             "nullable": true,
-            "type": "string"
+            "type": "string",
+            "description": "Thumbnail of the same artifact as renderedUrl (same revision and scene digest); null when renderedUrl is."
           },
           "renderedUrl": {
             "nullable": true,
@@ -1099,6 +1112,11 @@
           "coverImageUrl": {
             "type": "string"
           },
+          "renderedCoverUrl": {
+            "description": "Thumbnail of the cover page's current render, when it has one: the translated cover. Null keeps coverImageUrl.",
+            "nullable": true,
+            "type": "string"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -1171,6 +1189,13 @@
           "cleanupHaloGrow": {
             "description": "Cleanup erases the outline or glow round lettering on art; null inherits.",
             "type": "boolean"
+          },
+          "tlRefusalFallbackModels": {
+            "description": "Refusal plan section 4: this series' own ordered models to try when a model refuses. null inherits System Settings; an empty list means none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "kind": {
             "description": "series or oneshot (a series holding exactly one chapter, #226).",
@@ -3513,6 +3538,20 @@
               "default": false,
               "type": "boolean"
             }
+          },
+          {
+            "description": "waiting (PENDING and PAUSED), failed (FAILED) or all (adds PROCESSING). Without it, force=true means all and the default is waiting and failed together.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "enum": [
+                "waiting",
+                "failed",
+                "all"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3525,6 +3564,35 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "description": "Unknown scope"
+          }
+        },
+        "tags": [
+          "job-controller"
+        ]
+      }
+    },
+    "/api/jobs/review-pages": {
+      "get": {
+        "operationId": "getReviewPages",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "object"
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "500": {
+            "description": "The review pages could not be loaded"
           }
         },
         "tags": [
@@ -4122,7 +4190,7 @@
     },
     "/api/ocr-regions/{id}/review": {
       "post": {
-        "description": "Quick resolution for a region that needs a look. `reject` keeps the original (marks it rejected, hides its translations); `accept` keeps the translation (clears the flag, shows it); `mask` covers the region with a plain plate of its background colour, stored as its cleanup; `delete` removes the region and its elements. All refresh the page QA summary and advance its revision.",
+        "description": "Quick resolution for a region that needs a look. `reject` keeps the original (marks it rejected, hides its translations); `accept` keeps the translation (clears the flag, shows it); `keep_layout` keeps the region as it is drawn (marks it `layout_accepted`, so the Reader stops raising its layout findings; 409 while QA or cleanup still asks for a person; the revision is left alone); `mask` covers the region with a plain plate of its background colour, stored as its cleanup; `delete` removes the region and its elements. All refresh the page QA summary; all but `keep_layout` advance its revision.",
         "operationId": "reviewOcrRegion",
         "parameters": [
           {
@@ -4144,6 +4212,7 @@
                     "enum": [
                       "reject",
                       "accept",
+                      "keep_layout",
                       "mask",
                       "delete"
                     ],
@@ -4188,6 +4257,9 @@
           },
           "404": {
             "description": "Region not found"
+          },
+          "409": {
+            "description": "`keep_layout` on a region QA or cleanup still asks about"
           },
           "422": {
             "description": "The plain mask could not be built (no page size, or the box lies off the page)"
@@ -4689,6 +4761,86 @@
         "tags": [
           "Page Controller"
         ]
+      }
+    },
+    "/api/pages/{pageId}/rendered/thumbnail": {
+      "get": {
+        "operationId": "getPageRenderedThumbnail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sceneSha256",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/webp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "revision": {
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "status": {
+                      "enum": [
+                        "pending",
+                        "failed",
+                        "superseded"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "revision"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Current render is pending or failed, or the requested revision is superseded"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        },
+        "tags": [
+          "Page Controller"
+        ],
+        "summary": "Thumbnail of the page's current render",
+        "description": "A 512 px WebP thumbnail of the same immutable artifact as /api/pages/{pageId}/rendered. A revision or sceneSha256 that is no longer current is answered 409 superseded, never with another revision's pixels. With both given the response may be cached; without them it is resolved afresh."
       }
     },
     "/api/pages/{pageId}/scene-assets/{sha256}": {

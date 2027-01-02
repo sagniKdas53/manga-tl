@@ -118,6 +118,7 @@ export const SeriesHeader: React.FC<SeriesHeaderProps> = ({
     <Box sx={{ mb: 4 }}>
       <HeaderShell
         coverUrl={series.coverImageUrl}
+        renderedCoverUrl={series.renderedCoverUrl}
         coverAlt={series.title}
         coverFallback={series.title}
       >

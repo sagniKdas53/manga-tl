@@ -15,6 +15,11 @@ import { useToast } from "./ToastContext";
 import ModelOverridesAccordion, {
   type ModelOverridesValue,
 } from "./ModelOverridesAccordion";
+import {
+  cleanFallbackOverrides,
+  settingsFallbackLists,
+  type FallbackOverrides,
+} from "../utils/fallbackLists";
 
 interface EditSeriesDialogProps {
   open: boolean;
@@ -70,8 +75,14 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
   const [cleanupHaloGrow, setCleanupHaloGrow] = useState<boolean | null>(
     series.cleanupHaloGrow ?? null,
   );
+  const [tlRefusalFallbackModels, setTlRefusalFallbackModels] = useState<
+    string[] | null
+  >(series.tlRefusalFallbackModels ?? null);
   const [useFallbackModels, setUseFallbackModels] = useState<boolean | null>(
     series.useFallbackModels ?? null,
+  );
+  const [fallbackModels, setFallbackModels] = useState<FallbackOverrides>(
+    cleanFallbackOverrides(series.fallbackModels),
   );
   const [overridesOpen, setOverridesOpen] = useState(false);
 
@@ -90,6 +101,8 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
     ocrTextAngle,
     cleanupHaloGrow,
     useFallbackModels,
+    tlRefusalFallbackModels,
+    fallbackModels,
   };
 
   const overrideSetters: {
@@ -108,7 +121,9 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
     ocrMergeThreshold: setOcrMergeThreshold,
     ocrTextAngle: setOcrTextAngle,
     cleanupHaloGrow: setCleanupHaloGrow,
+    tlRefusalFallbackModels: setTlRefusalFallbackModels,
     useFallbackModels: setUseFallbackModels,
+    fallbackModels: setFallbackModels,
   };
 
   const handleOverrideChange = <K extends keyof ModelOverridesValue>(
@@ -159,6 +174,8 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
           ocrTextAngle,
           cleanupHaloGrow,
           useFallbackModels: useFallbackModels,
+          tlRefusalFallbackModels,
+          fallbackModels,
         }),
       });
       if (res.ok) {
@@ -277,6 +294,8 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
               ocrTextAngle: settings?.ocrTextAngle,
               cleanupHaloGrow: settings?.cleanupHaloGrow,
               useFallbackModels: settings?.useFallbackModels,
+              tlRefusalFallbackModels: settings?.tlRefusalFallbackModels,
+              fallbackModels: settingsFallbackLists(settings),
             }}
             ocrModelLabel="OCR Model"
             tlModelLabel="TL Model"

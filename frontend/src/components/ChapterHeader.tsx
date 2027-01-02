@@ -123,6 +123,7 @@ const ChapterHeader: React.FC<ChapterHeaderProps> = ({
 
       <HeaderShell
         coverUrl={selectedChapter.coverImageUrl}
+        renderedCoverUrl={selectedChapter.renderedCoverUrl}
         coverAlt={
           selectedChapter.title || `Chapter ${selectedChapter.chapterNumber}`
         }
