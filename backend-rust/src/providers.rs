@@ -253,6 +253,20 @@ impl ProviderConfigCache {
         map.get(&key)?.defaults.get(task).cloned()
     }
 
+    /// The provider's free catalog models for a task, in catalog order (the worker ranks them best
+    /// first). Local models all cost nothing. Custom IDs are left out.
+    pub fn free_models(&self, provider: &str, task: &str) -> Vec<String> {
+        let key = provider.trim().to_lowercase();
+        self.snapshot()
+            .get(&key)
+            .and_then(|d| d.models.get(task))
+            .into_iter()
+            .flatten()
+            .filter(|m| m.free || key == "local")
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
     /// {provider: {task: [{id,name,free,pricing?,reasoning?}]}} in the shape SystemSettingsDto exposes.
     pub fn get_provider_models_map(&self) -> serde_json::Value {
         let map = self.snapshot();

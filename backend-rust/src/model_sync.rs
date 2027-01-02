@@ -11,8 +11,12 @@
 //!   chain of models while a later one is left.
 //! - Once it has been missing for [`retire_after`] (48 h), it is retired: a model it was the pick
 //!   for is replaced by the next usable model of that stage's fallback list, and it is taken out of
-//!   every fallback list. Where no fallback is left, nothing changes and the owner is told to pick
-//!   one (owner, 2026-12-17).
+//!   every fallback list (owner, 2026-12-17). "Sync models now" does this at once instead of
+//!   waiting, because the owner is there and asked for it.
+//! - With "keep models current" on ([`AUTO_MODELS`], the default), an empty fallback list of a
+//!   Settings stage is filled from the provider's free models, and a retired pick with no fallback
+//!   left takes the best free one. Nothing paid is ever chosen here. With it off, or with no free
+//!   model to offer, the owner is told to pick one (owner, 2027-01-02).
 //! - A model that comes back loses its tombstone.
 //!
 //! Custom model IDs are reported, never changed: a provider can serve a model it does not list.
@@ -28,12 +32,12 @@ use sqlx::types::Json;
 use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
-use crate::providers::CustomModel;
+use crate::providers::{CustomModel, ProviderConfigCache};
 use crate::resolve::{is_override, resolve_model};
 use crate::settings::{
     FallbackOverrides, FallbackStage, GlobalSettings, PipelineDefaults, TL_REFUSAL_FALLBACK_MODELS,
     load_global_settings, normalize_model_list, resolve_fallback_list, save_model_list,
-    save_setting,
+    save_setting, setting_value,
 };
 use crate::state::AppState;
 
@@ -48,6 +52,20 @@ pub const RETIRED_KEY: &str = "system:providers:retired";
 pub const CATALOG_REPORT_KEY: &str = "system:providers:catalog-refresh";
 /// What the last check here found and did.
 pub const CHECK_REPORT_KEY: &str = "system:models:check-report";
+
+/// Settings key of "keep models current": whether the check may choose free models itself.
+pub const AUTO_MODELS: &str = "autoModels";
+/// How many models an empty fallback list is filled with.
+const FILL_COUNT: usize = 3;
+
+/// What started a check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    /// The hourly tick, a worker refresh, or a saved setting.
+    Background,
+    /// "Sync models now": missing models are replaced without waiting for [`retire_after`].
+    Manual,
+}
 
 /// Catalogs are fetched about once a day, never on the same minute; an hour of slack keeps a
 /// model missing in three daily fetches from waiting a fourth day.
@@ -573,6 +591,87 @@ pub fn pick_replacement(
         .map(str::to_string)
 }
 
+/// The free models the check may choose from by itself: empty when the owner turned that off.
+struct AutoPick<'a> {
+    on: bool,
+    providers: &'a ProviderConfigCache,
+}
+
+impl AutoPick<'_> {
+    /// Free catalog models of `provider` for the stage that are still served, best first, without
+    /// those in `skip`.
+    fn candidates(
+        &self,
+        checker: &Checker,
+        provider: &str,
+        stage: FallbackStage,
+        skip: &[&str],
+    ) -> Vec<String> {
+        if !self.on {
+            return Vec::new();
+        }
+        self.providers
+            .free_models(provider, stage.task())
+            .into_iter()
+            .filter(|id| !skip.contains(&id.as_str()) && checker.usable(provider, id))
+            .collect()
+    }
+}
+
+fn first_free(
+    checker: &Checker,
+    auto: &AutoPick<'_>,
+    provider: &str,
+    stage: FallbackStage,
+    model: &str,
+) -> Option<String> {
+    auto.candidates(checker, provider, stage, &[model])
+        .into_iter()
+        .next()
+}
+
+/// A fallback list the check filled because it was empty.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Filled {
+    pub provider: String,
+    pub models: Vec<String>,
+    #[serde(rename = "use")]
+    pub at: ModelUse,
+}
+
+/// Fills the empty Settings fallback list of each stage's provider. Series and chapters inherit
+/// it; an empty list of their own means "none here" and stays empty.
+async fn fill_empty_lists(
+    pool: &PgPool,
+    snapshot: &mut Snapshot,
+    checker: &Checker,
+    auto: &AutoPick<'_>,
+) -> Result<Vec<Filled>, sqlx::Error> {
+    let mut filled = Vec::new();
+    for stage in FallbackStage::ALL {
+        let provider = stage.provider(&snapshot.global).trim().to_lowercase();
+        let key = (stage.settings_key(), provider.clone());
+        if snapshot.lists.get(&key).is_some_and(|l| !l.is_empty()) {
+            continue;
+        }
+        let primary = stage.model(&snapshot.global).trim();
+        let mut models = auto.candidates(checker, &provider, stage, &[primary]);
+        models.truncate(FILL_COUNT);
+        if models.is_empty() {
+            continue;
+        }
+        save_model_list(pool, stage.settings_key(), &provider, &models).await?;
+        snapshot.lists.insert(key, models.clone());
+        filled.push(Filled {
+            provider,
+            models,
+            at: settings_use(Slot::Fallback(stage)),
+        });
+    }
+    Ok(filled)
+}
+
 /// What the check did about one use of a retired model.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -606,6 +705,7 @@ async fn clean_up_settings(
     pool: &PgPool,
     snapshot: &mut Snapshot,
     checker: &Checker,
+    auto: &AutoPick<'_>,
     dead: &Dead,
 ) -> Result<Vec<Action>, sqlx::Error> {
     let mut actions = Vec::new();
@@ -641,7 +741,8 @@ async fn clean_up_settings(
         }
         let key = (stage.settings_key(), provider.clone());
         let list = snapshot.lists.get(&key).cloned().unwrap_or_default();
-        let replacement = pick_replacement(checker, &provider, &model, &list);
+        let replacement = pick_replacement(checker, &provider, &model, &list)
+            .or_else(|| first_free(checker, auto, &provider, stage, &model));
         if let Some(next) = &replacement {
             save_setting(pool, primary_key(stage), next).await?;
             let rest: Vec<String> = list.into_iter().filter(|m| m != next).collect();
@@ -668,6 +769,7 @@ async fn clean_up_row(
     pool: &PgPool,
     global: &GlobalSettings,
     checker: &Checker,
+    auto: &AutoPick<'_>,
     dead: &Dead,
     row: &mut ScopeRow,
     parent: Option<&ScopeRow>,
@@ -740,7 +842,8 @@ async fn clean_up_row(
             },
         )
         .await;
-        let replacement = pick_replacement(checker, &provider, &model, &candidates);
+        let replacement = pick_replacement(checker, &provider, &model, &candidates)
+            .or_else(|| first_free(checker, auto, &provider, stage, &model));
         if let Some(next) = &replacement {
             sqlx::query(AssertSqlSafe(format!(
                 "UPDATE {table} SET {} = $2 WHERE id = $1",
@@ -797,24 +900,35 @@ async fn clean_up(
     state: &AppState,
     snapshot: &mut Snapshot,
     checker: &Checker,
+    auto: &AutoPick<'_>,
     dead: &Dead,
 ) -> Result<Vec<Action>, sqlx::Error> {
     let pool = &state.pool;
-    let mut actions = clean_up_settings(pool, snapshot, checker, dead).await?;
+    let mut actions = clean_up_settings(pool, snapshot, checker, auto, dead).await?;
     // Series and chapters inherit the Settings lists just cleaned.
     snapshot.global =
         load_global_settings(pool, &PipelineDefaults::from_env(), &state.providers).await;
     let global = snapshot.global.clone();
     for i in 0..snapshot.series.len() {
         let mut row = snapshot.series[i].clone();
-        actions.extend(clean_up_row(pool, &global, checker, dead, &mut row, None).await?);
+        actions.extend(clean_up_row(pool, &global, checker, auto, dead, &mut row, None).await?);
         snapshot.series[i] = row;
     }
     for i in 0..snapshot.chapters.len() {
         let mut row = snapshot.chapters[i].clone();
         let parent = snapshot.parent(&row).cloned();
-        actions
-            .extend(clean_up_row(pool, &global, checker, dead, &mut row, parent.as_ref()).await?);
+        actions.extend(
+            clean_up_row(
+                pool,
+                &global,
+                checker,
+                auto,
+                dead,
+                &mut row,
+                parent.as_ref(),
+            )
+            .await?,
+        );
         snapshot.chapters[i] = row;
     }
     Ok(actions)
@@ -847,12 +961,18 @@ fn describe_uses(uses: &[&ModelUse]) -> String {
     parts.join(", ")
 }
 
-/// The message for a model that has just been retired.
-pub fn retired_message(provider: &str, model: &str, hours: i64, actions: &[&Action]) -> String {
-    let mut lines = vec![format!(
-        "{} has not listed {model} for {hours} hours.",
-        provider_name(provider)
-    )];
+/// The message for a model that has just been retired: after `hours` missing, or at once.
+pub fn retired_message(
+    provider: &str,
+    model: &str,
+    hours: Option<i64>,
+    actions: &[&Action],
+) -> String {
+    let provider = provider_name(provider);
+    let mut lines = vec![match hours {
+        Some(hours) => format!("{provider} has not listed {model} for {hours} hours."),
+        None => format!("{provider} no longer lists {model}."),
+    }];
     for action in actions.iter().filter(|a| a.kind == "promoted") {
         lines.push(format!(
             "{} in {} is now {}.",
@@ -907,9 +1027,9 @@ async fn notify_editors(state: &AppState, kind: &str, title: &str, message: &str
 /// Checks every model a setting names against the live catalogs, retires those missing long
 /// enough, cleans up after them and tells the owner. Returns the report also stored under
 /// [`CHECK_REPORT_KEY`].
-pub async fn check_models(state: &AppState) -> Value {
+pub async fn check_models(state: &AppState, trigger: Trigger) -> Value {
     let _guard = CHECK_LOCK.lock().await;
-    match check_models_locked(state).await {
+    match check_models_locked(state, trigger).await {
         Ok(report) => report,
         Err(err) => {
             tracing::error!("Model check failed: {err}");
@@ -918,7 +1038,7 @@ pub async fn check_models(state: &AppState) -> Value {
     }
 }
 
-async fn check_models_locked(state: &AppState) -> Result<Value, sqlx::Error> {
+async fn check_models_locked(state: &AppState, trigger: Trigger) -> Result<Value, sqlx::Error> {
     let pool = &state.pool;
     let Some(redis) = &state.redis else {
         return Ok(json!({ "checkedAt": Utc::now().to_rfc3339(), "ok": false,
@@ -929,6 +1049,10 @@ async fn check_models_locked(state: &AppState) -> Result<Value, sqlx::Error> {
         _ => HashMap::new(),
     };
     let checker = Checker::new(live, &state.providers.custom_models());
+    let auto = AutoPick {
+        on: setting_value(pool, AUTO_MODELS, "true").await != "false",
+        providers: &state.providers,
+    };
     let mut snapshot = Snapshot::load(state).await?;
     let uses = snapshot.uses();
 
@@ -964,14 +1088,24 @@ async fn check_models_locked(state: &AppState) -> Result<Value, sqlx::Error> {
         }
     }
 
-    // 3. Retire those missing long enough.
+    // 3. Retire those missing long enough; on a manual sync, every missing one but custom IDs.
     let after = retire_after();
+    let now = trigger == Trigger::Manual && auto.on;
+    let custom: Vec<String> = state
+        .providers
+        .custom_models()
+        .iter()
+        .map(|m| format!("{}/{}", m.provider.trim().to_lowercase(), m.id.trim()))
+        .collect();
     let newly_retired: Vec<(String, String)> = sqlx::query_as(
         "UPDATE model_tombstones SET retired_at = now() \
-         WHERE retired_at IS NULL AND last_missing_at - first_missing_at >= $1 \
+         WHERE retired_at IS NULL AND (last_missing_at - first_missing_at >= $1 \
+           OR ($2 AND provider || '/' || model <> ALL($3))) \
          RETURNING provider, model",
     )
     .bind(after - RETIRE_SLACK)
+    .bind(now)
+    .bind(&custom)
     .fetch_all(pool)
     .await?;
 
@@ -985,11 +1119,16 @@ async fn check_models_locked(state: &AppState) -> Result<Value, sqlx::Error> {
     let actions = if dead.is_empty() {
         Vec::new()
     } else {
-        clean_up(state, &mut snapshot, &checker, &dead).await?
+        clean_up(state, &mut snapshot, &checker, &auto, &dead).await?
     };
 
+    let filled = fill_empty_lists(pool, &mut snapshot, &checker, &auto).await?;
+
     // 5. Tell the owner: a heads-up when a model goes missing, and what was done once retired.
-    for (provider, model) in &newly_missing {
+    for (provider, model) in newly_missing
+        .iter()
+        .filter(|missing| !newly_retired.contains(missing))
+    {
         let at: Vec<&ModelUse> = uses
             .iter()
             .filter(|u| &u.provider == provider && &u.model == model)
@@ -1010,11 +1149,15 @@ async fn check_models_locked(state: &AppState) -> Result<Value, sqlx::Error> {
                 .unwrap_or_else(|| Utc::now() + after);
             format!(
                 "{} no longer lists {model} ({}). If it is still missing on {} UTC, the next \
-                 model in its fallback list takes its place; where there is none you will be \
-                 asked to pick one.",
+                 model in its fallback list takes its place; where there is none {}.",
                 provider_name(provider),
                 describe_uses(&at),
-                due.format("%Y-%m-%d %H:%M")
+                due.format("%Y-%m-%d %H:%M"),
+                if auto.on {
+                    "a free model is chosen"
+                } else {
+                    "you will be asked to pick one"
+                }
             )
         };
         notify_editors(state, "WARNING", "Model no longer listed", &message).await;
@@ -1040,8 +1183,20 @@ async fn check_models_locked(state: &AppState) -> Result<Value, sqlx::Error> {
         } else {
             "INFO"
         };
-        let message = retired_message(provider, model, after.num_hours(), &mine);
+        let message = retired_message(provider, model, (!now).then_some(after.num_hours()), &mine);
         notify_editors(state, kind, &format!("Model retired: {model}"), &message).await;
+    }
+
+    if !filled.is_empty() {
+        let lists: Vec<String> = filled
+            .iter()
+            .map(|f| format!("{}: {}", capitalize(&f.at.label), f.models.join(", ")))
+            .collect();
+        let message = format!(
+            "These lists were empty and now hold free models. {}. Change them in Settings.",
+            lists.join(". ")
+        );
+        notify_editors(state, "INFO", "Fallback models filled in", &message).await;
     }
 
     // 6. Hand the worker the models to skip.
@@ -1072,16 +1227,22 @@ async fn check_models_locked(state: &AppState) -> Result<Value, sqlx::Error> {
         "newlyRetired": newly_retired.iter().map(|(p, m)| json!({"provider": p, "model": m})).collect::<Vec<_>>(),
         "returned": returned,
         "actions": actions,
+        "filled": filled,
     });
     if let Err(err) = redis.set(CHECK_REPORT_KEY, &report.to_string()).await {
         tracing::warn!("Could not store {CHECK_REPORT_KEY}: {err}");
     }
-    if !newly_missing.is_empty() || !newly_retired.is_empty() || !actions.is_empty() {
+    if !newly_missing.is_empty()
+        || !newly_retired.is_empty()
+        || !actions.is_empty()
+        || !filled.is_empty()
+    {
         tracing::info!(
-            "Model check: {} newly missing, {} retired, {} clean-up actions",
+            "Model check: {} newly missing, {} retired, {} clean-up actions, {} lists filled",
             newly_missing.len(),
             newly_retired.len(),
-            actions.len()
+            actions.len(),
+            filled.len()
         );
     }
     Ok(report)
@@ -1127,10 +1288,10 @@ pub async fn status(state: &AppState) -> Value {
     };
     let checker = Checker::new(live, &state.providers.custom_models());
     let uses = match Snapshot::load(state).await {
-        Ok(snapshot) => snapshot.uses(),
+        Ok(snapshot) => Some(snapshot.uses()),
         Err(err) => {
             tracing::warn!("Model status: could not read settings: {err}");
-            Vec::new()
+            None
         }
     };
     let after = retire_after();
@@ -1138,13 +1299,18 @@ pub async fn status(state: &AppState) -> Value {
         .await
         .unwrap_or_default()
         .into_iter()
-        .map(|t| {
+        .filter_map(|t| {
             let at: Vec<&ModelUse> = uses
                 .iter()
+                .flatten()
                 .filter(|u| u.provider == t.provider && u.model == t.model)
                 .map(|u| &u.at)
                 .collect();
-            json!({
+            // Replaced everywhere since the last check: nothing left to tell the owner.
+            if at.is_empty() && uses.is_some() {
+                return None;
+            }
+            Some(json!({
                 "provider": t.provider,
                 "model": t.model,
                 "missingSince": t.first_missing_at.to_rfc3339(),
@@ -1152,7 +1318,7 @@ pub async fn status(state: &AppState) -> Value {
                 "retiredAt": t.retired_at.map(|r| r.to_rfc3339()),
                 "custom": checker.is_custom(&t.provider, &t.model),
                 "uses": at,
-            })
+            }))
         })
         .collect();
     json!({
@@ -1221,7 +1387,7 @@ pub fn spawn_model_sync(state: AppState) {
                 Ok(mut pubsub) => {
                     use futures_util::StreamExt;
                     while pubsub.on_message().next().await.is_some() {
-                        check_models(&listener_state).await;
+                        check_models(&listener_state, Trigger::Background).await;
                     }
                 }
                 Err(err) => {
@@ -1237,7 +1403,7 @@ pub fn spawn_model_sync(state: AppState) {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
         loop {
             tick.tick().await;
-            check_models(&state).await;
+            check_models(&state, Trigger::Background).await;
         }
     });
 }
@@ -1353,7 +1519,7 @@ mod tests {
         ];
         let refs: Vec<&Action> = actions.iter().collect();
         assert_eq!(
-            retired_message("openrouter", "m", 48, &refs),
+            retired_message("openrouter", "m", Some(48), &refs),
             "OpenRouter has not listed m for 48 hours. Translation model in Settings is now next. \
              Removed from 1 fallback list. No fallback left, pick a new model: OCR model in Series A."
         );

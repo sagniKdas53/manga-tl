@@ -392,6 +392,11 @@ export interface SystemSettingsDto {
   tlReasoningEffort?: string;
   /** Reasoning effort for QA calls. Same rules. */
   qaReasoningEffort?: string;
+  /**
+   * Model sync may fill empty fallback lists, and replace a withdrawn model that has none, with
+   * the provider's free models (default on).
+   */
+  autoModels?: boolean;
 
   activeProviders?: string[];
   activeOcrProviders?: string[];

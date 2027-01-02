@@ -27,6 +27,3 @@ export const modelPriceLabel = (model: ModelEntry) => {
   }
   return parts.length > 0 ? parts.join(" · ") : "Cost unknown";
 };
-
-export const modelOptionLabel = (model: ModelEntry) =>
-  `${model.name} · ${modelPriceLabel(model)}`;

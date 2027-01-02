@@ -1018,9 +1018,6 @@ export const ZipImportDialog: React.FC<ZipImportDialogProps> = ({
               inherited={inherited}
               showRefusalList={false}
               showFallbackLists={false}
-              ocrModelLabel="OCR Model"
-              tlModelLabel="TL Model"
-              localOcrModelLabel="Local"
               useResolvedQaModeForDisable={false}
             />
           </Box>

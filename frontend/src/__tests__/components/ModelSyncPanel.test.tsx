@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import ModelSyncPanel from "../../components/ModelSyncPanel";
 import type { ModelSyncStatus } from "../../utils/modelSync";
@@ -48,11 +48,12 @@ describe("ModelSyncPanel", () => {
     const list = screen.getByRole("list", {
       name: "Models no longer listed",
     });
-    expect(list).toHaveTextContent("gone/model:free (OpenRouter)");
     expect(list).toHaveTextContent(
-      "Used as: translation model in Settings; OCR fallback list in Series A.",
+      /gone\/model:free is no longer listed by OpenRouter\. Replaced on .*, or now with Sync models now\./,
     );
-    expect(within(list).getByText("Not listed")).toBeInTheDocument();
+    expect(list).toHaveTextContent(
+      "Settings: translation model; Series A: OCR fallback list",
+    );
   });
 
   it("runs a sync, and shows that one is running", () => {
@@ -64,9 +65,8 @@ describe("ModelSyncPanel", () => {
         onSync={onSync}
       />,
     );
-    expect(
-      screen.getByText("Every model in use is listed by its provider."),
-    ).toBeInTheDocument();
+    // Nothing wrong, so nothing is said about it.
+    expect(screen.queryByRole("list")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Sync models now" }));
     expect(onSync).toHaveBeenCalledTimes(1);
     rerender(
@@ -76,7 +76,9 @@ describe("ModelSyncPanel", () => {
         onSync={onSync}
       />,
     );
-    expect(screen.getByRole("button", { name: "Syncing…" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /Sync models now/ }),
+    ).toBeDisabled();
   });
 
   it("says when the last refresh failed", () => {
@@ -93,9 +95,8 @@ describe("ModelSyncPanel", () => {
         syncing={false}
       />,
     );
-    expect(
-      screen.getByText(/Last refresh failed.*timeout/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Last sync failed/)).toBeInTheDocument();
+    expect(screen.getByText("timeout")).toBeInTheDocument();
     expect(screen.queryByRole("button")).toBeNull();
   });
 });

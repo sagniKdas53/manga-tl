@@ -21,6 +21,8 @@ export interface CustomModelRequest {
   provider: string;
   task: string;
   apply: (id: string) => void;
+  /** What was typed in the model search, to start from. */
+  typed?: string;
 }
 
 interface CustomModelDialogProps {
@@ -33,7 +35,7 @@ interface CustomModelDialogProps {
 /**
  * Type a model ID the catalog does not list (a stealth model, say) and use it straight away. The
  * ID is registered for its provider and task only, so the pipeline accepts it; it can be removed
- * again under System Settings → Advanced Routing.
+ * again under System Settings → Model updates.
  */
 const CustomModelDialog: React.FC<CustomModelDialogProps> = ({
   request,
@@ -41,14 +43,15 @@ const CustomModelDialog: React.FC<CustomModelDialogProps> = ({
   token,
   onRegistered,
 }) => {
-  const [id, setId] = useState("");
+  const [edited, setEdited] = useState<string | null>(null);
+  const id = edited ?? request?.typed ?? "";
   const [saving, setSaving] = useState(false);
   // Shown inline rather than as a toast: the dialog is used inside dialogs rendered without a
   // toast provider (the override accordion's tests, for one).
   const [error, setError] = useState<string | null>(null);
 
   const close = () => {
-    setId("");
+    setEdited(null);
     setError(null);
     onClose();
   };
@@ -101,7 +104,7 @@ const CustomModelDialog: React.FC<CustomModelDialogProps> = ({
           value={id}
           error={error !== null}
           helperText={error ?? undefined}
-          onChange={(e) => setId(e.target.value)}
+          onChange={(e) => setEdited(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") void submit();
           }}

@@ -16,7 +16,7 @@ docker compose exec -T db psql -U tladmin -d manga_library -c "<query>"
 
 ## 1. Refusal fields — do they change how often a model declines?
 
-**Setting:** Settings → Translation → **Ask Models to Flag Refusals** (global, off by default).
+**Setting:** Settings → Translation → **Ask models to flag refusals** (global, off by default).
 
 When it is on, every translated line also carries `refused` and `refusalReason`, and the model is
 told to write `false` and `""` when it translated. Refusals written as text are still detected
@@ -26,15 +26,15 @@ when it is off. The risk being measured: offering the field may invite the model
 
 - [ ] Pin one translation model in Settings: one of the models that declines often, such as a
       Gemini, Muse or Qwen model.
-- [ ] Set **Use Fallback Models** to *Disabled*. Otherwise a declined region is handed to the next
+- [ ] Switch off **Use fallback models** (Settings → Model updates). Otherwise a declined region is handed to the next
       model, and the refusal is hidden behind its answer.
 - [ ] Upload the test pages once, to a throwaway chapter, and let them finish.
 
 **Run**
 
-- [ ] With the setting *Disabled*, press **Redo translation** on each test page. Repeat each page
+- [ ] With the setting off, press **Redo translation** on each test page. Repeat each page
       two or three times: refusals are random, and a handful of pages is a small sample.
-- [ ] Switch the setting to *Enabled* and do the same on the same pages, the same number of times.
+- [ ] Switch the setting on and do the same on the same pages, the same number of times.
       It applies to jobs queued from then on; no restart is needed.
 
 Use **Redo translation** for the whole page. A single-region redo goes through a plain-text path
@@ -78,9 +78,8 @@ GROUP BY 1, 2, 3 ORDER BY 2, 1, 3;
 
 ## 2. Vision QA crops — do they judge as well as the whole page?
 
-**Settings:** Settings → Quality Assurance → **Vision QA Shows** (*The Whole Page* / *Region
-Crops*), and **Region That Can't Be Cropped** (*Send the Whole Page* / *Skip It, Flag for
-Review*). Both are global and off by default.
+**Settings:** Settings → Quality check → **Show regions instead of the whole page**, and, with it
+on, **Skip regions that can't be cropped** (off sends the whole page; on flags them for review). Both are global and off by default.
 
 Crops were added because the whole page is what a vision model is most likely to refuse. The
 question here is whether QA still catches the same problems when it sees crops.
@@ -91,13 +90,13 @@ its own copy of the same translated pages. Uploading the same image again copies
 translation instead of redoing them, as long as the models and cleanup settings match. Don't
 change those between steps.
 
-- [ ] **Source (no QA).** Set QA Mode to *None*. In series **S1**, chapter **QA source**, upload
+- [ ] **Source (no QA).** Set **Check translations with** to *Off*. In series **S1**, chapter **QA source**, upload
       the test pages and wait until they are translated and rendered.
-- [ ] **Whole page.** Set QA Mode back to a vision mode (*Vision*, or *Auto* with a vision model),
-      and set **Vision QA Shows** to *The Whole Page*. Create series **S2** with no overrides and,
+- [ ] **Whole page.** Set it back to a vision mode (*Vision only*, or *Automatic* with a vision model),
+      and switch **Show regions instead of the whole page** off. Create series **S2** with no overrides and,
       in it, chapter **QA page**. Upload the same files. They are copied from QA source, rendered,
       and judged on the whole page.
-- [ ] **Crops.** Set **Vision QA Shows** to *Region Crops*. Back in **S1**, create chapter
+- [ ] **Crops.** Switch **Show regions instead of the whole page** on. Back in **S1**, create chapter
       **QA crops** and upload the same files. A copy prefers a source in the same series, so this
       one also comes from QA source, with the same starting text. It is judged on crops.
 

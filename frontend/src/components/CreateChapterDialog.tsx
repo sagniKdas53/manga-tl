@@ -317,7 +317,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
     <Dialog
       open={open}
       onClose={onClose}
-      maxWidth="sm"
+      maxWidth="md"
       fullWidth
     >
       <DialogTitle>

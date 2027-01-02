@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { modelNote, type ModelSyncStatus } from "../../utils/modelSync";
+import {
+  modelNote,
+  syncChanges,
+  type ModelSyncStatus,
+} from "../../utils/modelSync";
 import { inheritedFallbackLists } from "../../utils/fallbackLists";
 import type { Series, SystemSettingsDto } from "../../types";
 
@@ -85,5 +89,31 @@ describe("inheritedFallbackLists", () => {
       qaLlm: [],
       qaVlm: ["g-vlm"],
     });
+  });
+});
+
+describe("syncChanges", () => {
+  const use = {
+    scope: "settings" as const,
+    name: "Settings",
+    field: "tlModel",
+    label: "translation model",
+  };
+  it("says what a check changed, and nothing when it changed nothing", () => {
+    expect(syncChanges(null)).toBeNull();
+    expect(syncChanges({ actions: [], filled: [] })).toBeNull();
+    expect(
+      syncChanges({
+        actions: [
+          { kind: "promoted", model: "a", use },
+          { kind: "removed", model: "a", use },
+          { kind: "removed", model: "a", use },
+          { kind: "needsModel", model: "b", use },
+        ],
+        filled: [{ provider: "openrouter", models: ["c"], use }],
+      }),
+    ).toBe(
+      "1 model replaced, 1 empty list filled, 2 fallbacks removed, 1 model for you to pick",
+    );
   });
 });

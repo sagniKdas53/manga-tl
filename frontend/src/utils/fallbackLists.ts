@@ -12,8 +12,6 @@ export type FallbackOverrides = Partial<Record<FallbackStage, string[]>>;
 
 export interface FallbackStageInfo {
   stage: FallbackStage;
-  /** The list's heading. */
-  label: string;
   task: ModelCapability;
   /** The System Settings field holding the list for the stage's provider. */
   settingsKey:
@@ -28,7 +26,6 @@ export interface FallbackStageInfo {
 export const FALLBACK_STAGES: Record<FallbackStage, FallbackStageInfo> = {
   ocr: {
     stage: "ocr",
-    label: "OCR models to try next",
     task: "ocr",
     settingsKey: "ocrFallbackModels",
     providerKey: "ocrProvider",
@@ -36,7 +33,6 @@ export const FALLBACK_STAGES: Record<FallbackStage, FallbackStageInfo> = {
   },
   tl: {
     stage: "tl",
-    label: "Translation models to try next",
     task: "tl",
     settingsKey: "tlFallbackModels",
     providerKey: "tlProvider",
@@ -44,7 +40,6 @@ export const FALLBACK_STAGES: Record<FallbackStage, FallbackStageInfo> = {
   },
   qaLlm: {
     stage: "qaLlm",
-    label: "Text QA models to try next",
     task: "qaLLM",
     settingsKey: "qaLlmFallbackModels",
     providerKey: "qaProvider",
@@ -52,7 +47,6 @@ export const FALLBACK_STAGES: Record<FallbackStage, FallbackStageInfo> = {
   },
   qaVlm: {
     stage: "qaVlm",
-    label: "Vision QA models to try next",
     task: "qaVLM",
     settingsKey: "qaVlmFallbackModels",
     providerKey: "qaProvider",
@@ -66,10 +60,6 @@ export const FALLBACK_STAGE_ORDER: FallbackStage[] = [
   "qaLlm",
   "qaVlm",
 ];
-
-/** What a stage's list is for, shown under it. */
-export const FALLBACK_HELP =
-  "When the model fails, is unavailable or has been retired, the next model here is tried. Order is preference.";
 
 /** As stored: stages whose list is null are dropped (they inherit). */
 export const cleanFallbackOverrides = (

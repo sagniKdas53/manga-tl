@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
+import Badge from "@mui/material/Badge";
+import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
 import CircularProgress from "@mui/material/CircularProgress";
@@ -6,18 +8,16 @@ import Dialog from "@mui/material/Dialog";
 import DialogActions from "@mui/material/DialogActions";
 import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
-import FormControl from "@mui/material/FormControl";
-import FormHelperText from "@mui/material/FormHelperText";
-import Grid from "@mui/material/Grid";
-import InputLabel from "@mui/material/InputLabel";
-import MenuItem from "@mui/material/MenuItem";
-import Select from "@mui/material/Select";
-import TextField from "@mui/material/TextField";
+import Tab from "@mui/material/Tab";
+import Tabs from "@mui/material/Tabs";
 import Typography from "@mui/material/Typography";
+import useMediaQuery from "@mui/material/useMediaQuery";
+import { useTheme } from "@mui/material/styles";
 import { safeFetch } from "../utils";
 import { CLEANUP_MODE_OPTIONS } from "../utils/cleanupModes";
 import {
-  CUSTOM_MODEL_VALUE,
+  catalogModels,
+  firstModel,
   saveCustomModels,
   type ModelCapability,
 } from "../utils/customModels";
@@ -25,8 +25,6 @@ import type { CustomModel, SystemSettingsDto } from "../types";
 import CustomModelDialog, {
   type CustomModelRequest,
 } from "./CustomModelDialog";
-import { renderModelOptions } from "./modelOptions";
-import OrderedModelList from "./OrderedModelList";
 import ReasoningEffortSelect from "./ReasoningEffortSelect";
 import {
   qaStageModels,
@@ -34,12 +32,11 @@ import {
 } from "../utils/reasoningEfforts";
 import { useToast } from "./ToastContext";
 import ModelSyncPanel from "./ModelSyncPanel";
-import {
-  FALLBACK_HELP,
-  FALLBACK_STAGES,
-  type FallbackStage,
-} from "../utils/fallbackLists";
-import { modelNote, useModelSyncStatus } from "../utils/modelSync";
+import ModelChain from "./settings/ModelChain";
+import { NumberRow, SelectRow, SwitchRow } from "./settings/SettingRow";
+import { FALLBACK_STAGES, type FallbackStage } from "../utils/fallbackLists";
+import { modelNote, syncChanges, useModelSyncStatus } from "../utils/modelSync";
+import { QA_MODE_OPTIONS, qaOffReason } from "../utils/qaModes";
 
 export interface SettingsModalProps {
   isOpen: boolean;
@@ -49,7 +46,18 @@ export interface SettingsModalProps {
   token?: string;
 }
 
-const QA_MODES = ["auto", "llm", "vlm", "hybrid", "none"];
+const TABS = [
+  { id: "ocr", label: "OCR" },
+  { id: "tl", label: "Translation" },
+  { id: "qa", label: "Quality check" },
+  { id: "page", label: "Cleanup and text" },
+  { id: "models", label: "Model updates" },
+] as const;
+type TabId = (typeof TABS)[number]["id"];
+
+/** The tab a missing model's setting is on. */
+const tabOfField = (field: string): TabId =>
+  field.startsWith("ocr") ? "ocr" : field.startsWith("tl") ? "tl" : "qa";
 
 const PROVIDER_REFETCH_DELAY_MS = 2000;
 // About a minute: long enough for a worker on a cold start to publish its catalog (#192).
@@ -73,32 +81,13 @@ const isAnyProviderUnavailable = (data: SystemSettingsDto) => {
   );
 };
 
-const isCapabilityMissing = (
-  providerMap: SystemSettingsDto["providerModelsMap"],
-  provider: string,
-  capability: "ocr" | "tl" | "qaLLM" | "qaVLM",
-  legacyList: string[] | undefined,
-) => {
-  if (providerMap) {
-    const models = providerMap[provider]?.[capability];
-    return !models || models.length === 0;
-  }
-  return !legacyList || legacyList.length === 0;
-};
-
 /**
- * SettingsModal component allows users to configure global system defaults.
+ * The global defaults for OCR, translation, quality check and page output. Series and chapters
+ * inherit them unless they set their own.
  *
- * Model Resolution Logic:
- * The frontend receives provider capabilities via `providerModelsMap`.
- *
- * - If a provider has a capability array (even if empty `[]`), it is considered the absolute source of truth.
- *   For example, if `neurometric` has `qaVLM: []`, it means VLM is definitively not supported by Neurometric.
- * - If the backend does not provide `providerModelsMap` (legacy) or completely omits a capability array,
- *   the UI will safely fall back to legacy global configuration lists (e.g., `qaVlmModelList`).
- *
- * This ensures that modern backend configurations take precedence and capabilities missing from
- * a provider are cleanly greyed out in the interface as "Capability Missing".
+ * One tab per stage. Each stage's models are one ranked list (`ModelChain`): the first is the
+ * stage's model, the rest its fallbacks, though the backend stores them as two settings.
+ * Explanations sit behind info icons, so a tab shows controls and little else.
  */
 const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
@@ -108,6 +97,9 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [settings, setSettings] = useState<SystemSettingsDto | null>(null);
   const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<TabId>("ocr");
+  const theme = useTheme();
+  const narrow = useMediaQuery(theme.breakpoints.down("sm"));
   const [saving, setSaving] = useState(false);
   const [customRequest, setCustomRequest] = useState<CustomModelRequest | null>(
     null,
@@ -121,15 +113,6 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const providers = settings?.activeProviders || [];
   const ocrProviders = settings?.activeOcrProviders || [];
-
-  const tlProviderUnavailable = isProviderUnavailable(
-    settings?.tlProvider,
-    providers,
-  );
-  const qaProviderUnavailable = isProviderUnavailable(
-    settings?.qaProvider,
-    providers,
-  );
 
   // The providers the saved lists belong to. A list is per provider, and a save that switches the
   // provider ignores a list carried with it, so the list editors wait for that save.
@@ -273,24 +256,6 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     setSettings((prev) => (prev ? { ...prev, [field]: value } : prev));
   };
 
-  /** A model Select's change: a model, or "Custom model ID…", which asks for one first. */
-  const pickModel = (
-    field: "ocrModel" | "tlModel" | "qaLlmModel" | "qaVlmModel",
-    provider: string,
-    task: ModelCapability,
-    picked: string,
-  ) => {
-    if (picked === CUSTOM_MODEL_VALUE) {
-      setCustomRequest({
-        provider,
-        task,
-        apply: (id) => handleChange(field, id),
-      });
-    } else {
-      handleChange(field, picked);
-    }
-  };
-
   /** Custom IDs are saved on their own endpoint at once; the model lists follow locally. */
   const applyCustomModels = (models: CustomModel[]) => {
     setSettings((prev) => {
@@ -332,25 +297,20 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  // -------------------------------------------------------------------------------------
-  // MODEL INHERITANCE LOGIC & CAPABILITY CHECKING:
-  // - This modal manages the GLOBAL state. These settings act as the ultimate fallback
-  //   for Series and Chapter overrides.
-  // - Missing capabilities (e.g. `isCapabilityMissing` for `qaVLM`) will disable the
-  //   relevant dropdown and force the value to "N/A (Capability Missing)".
-  // -------------------------------------------------------------------------------------
-  const getFirstValidModel = (
-    provider: string,
-    capability: "ocr" | "tl" | "qaLLM" | "qaVLM",
-    legacyList: string[] | undefined,
-  ) => {
-    if (settings?.providerModelsMap) {
-      const models = settings.providerModelsMap[provider]?.[capability];
-      if (models && models.length > 0) return models[0].id;
-      return null;
-    }
-    if (legacyList && legacyList.length > 0) return legacyList[0];
-    return null;
+  /** The stage's models for `provider`, as the pickers list them. */
+  const stageModels = (stage: FallbackStage, provider: string) => {
+    const legacy = {
+      ocr: settings?.ocrVlmModelList,
+      tl: settings?.tlLlmModelList,
+      qaLlm: settings?.qaLlmModelList,
+      qaVlm: settings?.qaVlmModelList,
+    }[stage];
+    return catalogModels(
+      settings,
+      provider,
+      FALLBACK_STAGES[stage].task,
+      legacy,
+    );
   };
 
   const handleProviderChange = (
@@ -358,50 +318,56 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     value: string,
   ) => {
     handleChange(field, value);
-
-    if (field === "ocrProvider") {
-      // "local" now publishes real models (PP-OCRv6 / PP-OCRv5), so it picks a first valid model
-      // like any other provider instead of blanking the field.
-      const first = getFirstValidModel(value, "ocr", settings?.ocrVlmModelList);
-      handleChange("ocrModel", first || "");
-    } else if (field === "tlProvider") {
-      const first = getFirstValidModel(value, "tl", settings?.tlLlmModelList);
-      handleChange("tlModel", first || "");
-    } else if (field === "qaProvider") {
-      const firstLlm = getFirstValidModel(
-        value,
-        "qaLLM",
-        settings?.qaLlmModelList,
-      );
-      handleChange("qaLlmModel", firstLlm || "");
-      const firstVlm = getFirstValidModel(
-        value,
-        "qaVLM",
-        settings?.qaVlmModelList,
-      );
-      handleChange("qaVlmModel", firstVlm || "");
+    for (const stage of ["ocr", "tl", "qaLlm", "qaVlm"] as const) {
+      const info = FALLBACK_STAGES[stage];
+      if (info.providerKey === field)
+        handleChange(info.modelKey, firstModel(stageModels(stage, value)));
     }
   };
 
-  /** "Sync models now": a clean-up that changed Settings reloads them, unsaved edits included. */
+  /**
+   * "Sync models now": the pickers take the new catalog, and the model fields follow when the
+   * sync changed any. Other unsaved edits stay.
+   */
   const handleModelSync = async () => {
     try {
       const result = await runModelSync();
-      const changedSettings = (result.lastCheck?.actions ?? []).some(
-        (a) => a.use.scope === "settings" && a.kind !== "needsModel",
-      );
-      if (changedSettings) {
-        const res = await safeFetch("/api/settings", {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-        if (res.ok) setSettings(await res.json());
-        showToast(
-          "Models synced. Retired models were replaced, so Settings were reloaded",
-          "success",
+      const changes = syncChanges(result.lastCheck);
+      const res = await safeFetch("/api/settings", {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (res.ok) {
+        const fresh = (await res.json()) as SystemSettingsDto;
+        setSettings((prev) =>
+          prev
+            ? {
+                ...prev,
+                providerModelsMap: fresh.providerModelsMap,
+                activeProviders: fresh.activeProviders,
+                activeOcrProviders: fresh.activeOcrProviders,
+                ...(changes
+                  ? {
+                      ocrModel: fresh.ocrModel,
+                      tlModel: fresh.tlModel,
+                      qaLlmModel: fresh.qaLlmModel,
+                      qaVlmModel: fresh.qaVlmModel,
+                      ocrFallbackModels: fresh.ocrFallbackModels,
+                      tlFallbackModels: fresh.tlFallbackModels,
+                      qaLlmFallbackModels: fresh.qaLlmFallbackModels,
+                      qaVlmFallbackModels: fresh.qaVlmFallbackModels,
+                      tlRefusalFallbackModels: fresh.tlRefusalFallbackModels,
+                    }
+                  : {}),
+              }
+            : fresh,
         );
-      } else {
-        showToast("Models synced", "success");
       }
+      showToast(
+        changes
+          ? `Models synced: ${changes}`
+          : "Models synced, nothing to change",
+        "success",
+      );
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : "Could not sync models",
@@ -410,63 +376,360 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  /** A note under a model picker whose model its provider no longer lists. */
-  const missingHelper = (
-    provider: string | undefined,
-    model: string | undefined,
-  ) => {
-    const note = modelNote(syncStatus, provider, model);
-    if (!note) return null;
-    return (
-      <FormHelperText
-        sx={{
-          color: note.color === "error" ? "error.main" : "warning.main",
-        }}
-      >
-        {note.label}. {note.title}
-      </FormHelperText>
-    );
-  };
+  const savedProvider = (stage: FallbackStage) =>
+    stage === "ocr"
+      ? savedProviders.ocr
+      : stage === "tl"
+        ? savedProviders.tl
+        : savedProviders.qa;
 
-  /** A stage's "models to try next" list (#441), for the stage's saved provider. */
-  const fallbackList = (stage: Exclude<FallbackStage, "qaVlm">) => {
+  const addCustom = (provider: string, task: ModelCapability) =>
+    provider && provider !== "local"
+      ? (add: (id: string) => void, typed: string) =>
+          setCustomRequest({ provider, task, apply: add, typed })
+      : undefined;
+
+  /** A stage's model and its fallbacks as one ranked list. */
+  const stageChain = (
+    stage: FallbackStage,
+    title: string,
+    help: string,
+    extra: { withProvider?: boolean; offReason?: string | null } = {},
+  ) => {
     if (!settings) return null;
     const info = FALLBACK_STAGES[stage];
     const provider = settings[info.providerKey];
-    const saved =
-      info.providerKey === "ocrProvider"
-        ? savedProviders.ocr
-        : info.providerKey === "tlProvider"
-          ? savedProviders.tl
-          : savedProviders.qa;
+    const options = stageModels(stage, provider);
+    const primary =
+      settings[info.modelKey] ||
+      (stage === "ocr" ? settings.localOcrModel || "" : "");
+    const fallbacks = settings[info.settingsKey] ?? [];
+    // A list belongs to the provider it was saved for, so it waits for a provider change to save.
+    const saved = savedProvider(stage);
+    const switched = saved !== undefined && provider !== saved;
+    const value = [primary, ...(switched ? [] : fallbacks)].filter(
+      (id, i, all) => id && all.indexOf(id) === i,
+    );
+    const backupsOff = settings.useFallbackModels === false;
     return (
-      <OrderedModelList
-        id={`${stage}-fallback-models`}
-        label={info.label}
-        helperText={FALLBACK_HELP}
-        emptyText={
-          stage === "tl"
-            ? "None. With fallback models on, a failed job tries the Settings model only."
-            : "None."
+      <ModelChain
+        title={title}
+        help={help}
+        value={value}
+        required
+        single={switched}
+        options={options}
+        provider={
+          extra.withProvider === false
+            ? undefined
+            : {
+                label: `${title} provider`,
+                value: provider,
+                options: stage === "ocr" ? ocrProviders : providers,
+                onChange: (next) =>
+                  handleProviderChange(info.providerKey, next),
+              }
         }
-        value={settings[info.settingsKey] ?? []}
-        options={settings.providerModelsMap?.[provider]?.[info.task] ?? []}
-        primary={settings[info.modelKey]}
-        disabledReason={
-          saved !== undefined && provider !== saved
-            ? "This list belongs to the saved provider. Save the provider change first, then choose its models."
-            : null
+        offReason={extra.offReason}
+        backupsOff={backupsOff}
+        footnote={
+          switched
+            ? `Save to choose more ${provider} models.`
+            : backupsOff && value.length > 1
+              ? "Only the first is used: fallbacks are off under Model updates."
+              : options.length === 0 && providers.length > 0
+                ? `${provider} offers no model for this.`
+                : undefined
         }
-        onAddCustom={
-          provider && provider !== "local"
-            ? (add) =>
-                setCustomRequest({ provider, task: info.task, apply: add })
-            : undefined
-        }
+        onAddCustom={addCustom(provider, info.task)}
         noteFor={(id) => modelNote(syncStatus, provider, id)}
-        onChange={(next) => handleChange(info.settingsKey, next)}
+        onChange={(next) => {
+          handleChange(info.modelKey, next[0] ?? "");
+          if (!switched) handleChange(info.settingsKey, next.slice(1));
+        }}
       />
     );
+  };
+
+  const missingTabs = new Set(
+    (syncStatus?.models ?? [])
+      .flatMap((m) => m.uses)
+      .filter((u) => u.scope === "settings")
+      .map((u) => tabOfField(u.field)),
+  );
+
+  const renderTab = (current: SystemSettingsDto) => {
+    switch (tab) {
+      case "ocr":
+        return (
+          <>
+            {stageChain(
+              "ocr",
+              "OCR",
+              "Finds and reads the text on a page. The first model is used; the next one takes over when it fails.",
+            )}
+            <Box>
+              <NumberRow
+                label="Grouping distance"
+                help="Joins pieces of text closer than this many characters into one region. Higher joins more. Applies the next time OCR runs on a page."
+                value={current.ocrMergeThreshold ?? 0.35}
+                min={0.05}
+                max={3}
+                step={0.05}
+                onChange={(v) => handleChange("ocrMergeThreshold", v)}
+              />
+              <SwitchRow
+                label="Turn text to match tilted lines"
+                help="Off sets every text level. Applies the next time OCR runs on a page."
+                checked={current.ocrTextAngle !== false}
+                onChange={(v) => handleChange("ocrTextAngle", v)}
+              />
+            </Box>
+          </>
+        );
+      case "tl":
+        return (
+          <>
+            {stageChain(
+              "tl",
+              "Translation",
+              "The first model translates; the next one takes over when it fails or is withdrawn.",
+            )}
+            <ModelChain
+              title="If a model refuses"
+              help="When a model declines a line, the first one here that differs from it is asked instead, with the page's context and then without."
+              value={current.tlRefusalFallbackModels ?? []}
+              options={stageModels("tl", current.tlProvider)}
+              offReason={
+                savedProviders.tl !== undefined &&
+                current.tlProvider !== savedProviders.tl
+                  ? `Save first to choose ${current.tlProvider} models.`
+                  : null
+              }
+              emptyText="None. The same model is asked once more, without context."
+              onAddCustom={addCustom(current.tlProvider, "tl")}
+              noteFor={(id) => modelNote(syncStatus, current.tlProvider, id)}
+              onChange={(next) => handleChange("tlRefusalFallbackModels", next)}
+            />
+            <Box>
+              <ReasoningEffortSelect
+                label="Translation reasoning"
+                value={current.tlReasoningEffort ?? ""}
+                models={translationStageModels(current)}
+                onChange={(v) => handleChange("tlReasoningEffort", v)}
+              />
+              <SwitchRow
+                label="Ask models to flag refusals"
+                help="Each translated line also says whether the model declined it, and why. Refusals are still detected when this is off."
+                checked={current.refusalFields === true}
+                onChange={(v) => handleChange("refusalFields", v)}
+              />
+            </Box>
+          </>
+        );
+      case "qa":
+        return (
+          <>
+            <Box>
+              <SelectRow
+                label="Check translations with"
+                help="Automatic uses vision when a vision model is set, otherwise text."
+                value={current.qaMode || "auto"}
+                options={QA_MODE_OPTIONS}
+                onChange={(v) => handleChange("qaMode", v)}
+              />
+              <SelectRow
+                label="Quality check provider"
+                value={
+                  providers.includes(current.qaProvider)
+                    ? current.qaProvider
+                    : ""
+                }
+                options={[
+                  ...(providers.includes(current.qaProvider)
+                    ? []
+                    : [{ value: "", label: "Not available", disabled: true }]),
+                  ...providers.map((p) => ({ value: p, label: p })),
+                ]}
+                onChange={(v) => handleProviderChange("qaProvider", v)}
+              />
+            </Box>
+            {stageChain(
+              "qaLlm",
+              "Text check",
+              "Reads the original and the translation. The next model takes over when the first fails.",
+              {
+                withProvider: false,
+                offReason: qaOffReason(current.qaMode, "llm"),
+              },
+            )}
+            {stageChain(
+              "qaVlm",
+              "Vision check",
+              "Looks at the finished page. The next model is asked only about the regions the first one gave no answer for.",
+              {
+                withProvider: false,
+                offReason: qaOffReason(current.qaMode, "vlm"),
+              },
+            )}
+            <Box>
+              <ReasoningEffortSelect
+                label="Quality check reasoning"
+                value={current.qaReasoningEffort ?? ""}
+                models={qaStageModels(current)}
+                onChange={(v) => handleChange("qaReasoningEffort", v)}
+              />
+              <SwitchRow
+                label="Show regions instead of the whole page"
+                help="The vision model sees a crop of each region rather than the full page."
+                checked={current.qaVisionCrops === true}
+                onChange={(v) => handleChange("qaVisionCrops", v)}
+              />
+              {current.qaVisionCrops === true && (
+                <SwitchRow
+                  label="Skip regions that can't be cropped"
+                  help="Rare: a region with no usable box. On flags it for your review; off sends the whole page for it."
+                  checked={current.qaSkipUncroppable === true}
+                  onChange={(v) => handleChange("qaSkipUncroppable", v)}
+                />
+              )}
+            </Box>
+          </>
+        );
+      case "page":
+        return (
+          <>
+            <Box>
+              <SelectRow
+                label="Cleanup"
+                help="How the art under erased lettering is rebuilt. Applies to pages cleaned from now on; redo OCR to clean a page again."
+                value={current.cleanupMode || "auto"}
+                options={CLEANUP_MODE_OPTIONS}
+                onChange={(v) => handleChange("cleanupMode", v)}
+              />
+              <SwitchRow
+                label="Erase text outlines"
+                help="Also erases the outline or glow around lettering on art. Off erases the letters only."
+                disabled={current.cleanupMode === "off"}
+                checked={current.cleanupHaloGrow !== false}
+                onChange={(v) => handleChange("cleanupHaloGrow", v)}
+              />
+            </Box>
+            <Box>
+              <Typography
+                component="h3"
+                variant="subtitle2"
+                sx={{ fontWeight: 700 }}
+              >
+                Space around text
+              </Typography>
+              <Typography
+                variant="caption"
+                component="p"
+                sx={{ color: "text.secondary" }}
+              >
+                Applies to pages rendered from now on.
+              </Typography>
+              <NumberRow
+                label="Padding"
+                help="A share of each box's shorter side, kept between the smallest and largest padding below."
+                unit="%"
+                value={current.textBoxPaddingPercent ?? 4}
+                min={0}
+                max={50}
+                onChange={(v) => handleChange("textBoxPaddingPercent", v)}
+              />
+              <NumberRow
+                label="Smallest padding"
+                unit="px"
+                value={current.textBoxPaddingMinPx ?? 0}
+                min={0}
+                max={64}
+                onChange={(v) => handleChange("textBoxPaddingMinPx", v)}
+              />
+              <NumberRow
+                label="Largest padding"
+                help="0 turns padding off."
+                unit="px"
+                value={current.textBoxPaddingMaxPx ?? 4}
+                min={0}
+                max={64}
+                onChange={(v) => handleChange("textBoxPaddingMaxPx", v)}
+              />
+              <NumberRow
+                label="Box area text may fill"
+                help="Of what is left after the padding. 100 uses all of it."
+                unit="%"
+                value={current.textBoxSafetyPercent ?? 100}
+                min={1}
+                max={100}
+                onChange={(v) => handleChange("textBoxSafetyPercent", v)}
+              />
+            </Box>
+          </>
+        );
+      case "models":
+        return (
+          <>
+            <ModelSyncPanel
+              status={syncStatus}
+              syncing={syncing}
+              onSync={() => void handleModelSync()}
+            />
+            <Box>
+              <SwitchRow
+                label="Keep models current"
+                help={`Fills empty fallback lists with free models. A withdrawn model is replaced after ${syncStatus?.retireAfterHours ?? 48} hours, or at once with Sync models now. Paid models are never added for you, and custom IDs are never changed.`}
+                checked={current.autoModels !== false}
+                onChange={(v) => handleChange("autoModels", v)}
+              />
+              <SwitchRow
+                label="Use fallback models"
+                help="Off: only the first model of each list is used, and a job fails when it does."
+                checked={current.useFallbackModels !== false}
+                onChange={(v) => handleChange("useFallbackModels", v)}
+              />
+              <SelectRow
+                label="OpenRouter prefers"
+                help="Which host OpenRouter sends a request to when several offer the same model."
+                disabled={
+                  ![
+                    current.ocrProvider,
+                    current.tlProvider,
+                    current.qaProvider,
+                  ].includes("openrouter")
+                }
+                value={current.routingStrategy || "lowest-cost"}
+                options={[
+                  { value: "lowest-cost", label: "Lowest cost" },
+                  { value: "highest-throughput", label: "Highest speed" },
+                ]}
+                onChange={(v) => handleChange("routingStrategy", v)}
+              />
+            </Box>
+            {(current.customModels ?? []).length > 0 && (
+              <Box>
+                <Typography
+                  component="h3"
+                  variant="subtitle2"
+                  sx={{ fontWeight: 700, mb: 1 }}
+                >
+                  Custom model IDs
+                </Typography>
+                {(current.customModels ?? []).map((m) => (
+                  <Chip
+                    key={`${m.provider}/${m.task}/${m.id}`}
+                    size="small"
+                    label={`${m.id} · ${m.provider} ${m.task}`}
+                    onDelete={() => void removeCustomModel(m)}
+                    sx={{ mr: 0.5, mb: 0.5 }}
+                  />
+                ))}
+              </Box>
+            )}
+          </>
+        );
+    }
   };
 
   return (
@@ -474,38 +737,102 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       open={isOpen}
       onClose={onClose}
       fullWidth
+      fullScreen={narrow}
       maxWidth="md"
       aria-labelledby="settings-dialog-title"
+      // A fixed height, so the dialog does not jump when the tab changes.
+      slotProps={{
+        paper: { sx: narrow ? {} : { height: "min(760px, 90vh)" } },
+      }}
     >
       <DialogTitle id="settings-dialog-title">System Settings</DialogTitle>
-      <DialogContent dividers>
-        {loading ? (
-          <Typography
-            align="center"
-            sx={{ py: 4 }}
+      <DialogContent
+        dividers
+        sx={{
+          p: 0,
+          display: "flex",
+          flexDirection: narrow ? "column" : "row",
+          overflow: "hidden",
+        }}
+      >
+        {loading || !settings ? (
+          <Box
+            sx={{
+              flex: 1,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 1,
+            }}
           >
-            <CircularProgress
-              size={28}
-              sx={{ mb: 1 }}
-            />
-            <br />
-            Loading settings...
-          </Typography>
-        ) : !settings ? (
-          <Typography
-            align="center"
-            color="error"
-            sx={{ py: 4 }}
-          >
-            Failed to load settings.
-          </Typography>
+            {loading ? (
+              <>
+                <CircularProgress size={28} />
+                <Typography>Loading settings...</Typography>
+              </>
+            ) : (
+              <Typography color="error">Failed to load settings.</Typography>
+            )}
+          </Box>
         ) : (
-          <Grid
-            container
-            spacing={1.5}
-          >
-            {providers.length === 0 && (
-              <Grid size={12}>
+          <>
+            <Tabs
+              value={tab}
+              onChange={(_, next: TabId) => setTab(next)}
+              orientation={narrow ? "horizontal" : "vertical"}
+              variant="scrollable"
+              allowScrollButtonsMobile
+              aria-label="Settings sections"
+              sx={{
+                flexShrink: 0,
+                ...(narrow
+                  ? { borderBottom: 1 }
+                  : { borderRight: 1, width: 184, pt: 1 }),
+                // After the border shorthands, which would reset it.
+                borderColor: "divider",
+              }}
+            >
+              {TABS.map((t) => (
+                <Tab
+                  key={t.id}
+                  value={t.id}
+                  id={`settings-tab-${t.id}`}
+                  aria-controls={`settings-panel-${t.id}`}
+                  label={
+                    <Badge
+                      color="warning"
+                      variant="dot"
+                      invisible={!missingTabs.has(t.id)}
+                      sx={{ "& .MuiBadge-badge": { right: -8, top: 8 } }}
+                    >
+                      {t.label}
+                    </Badge>
+                  }
+                  sx={{
+                    textTransform: "none",
+                    minHeight: 44,
+                    ...(narrow ? {} : { alignItems: "flex-start" }),
+                  }}
+                />
+              ))}
+            </Tabs>
+            <Box
+              role="tabpanel"
+              id={`settings-panel-${tab}`}
+              aria-labelledby={`settings-tab-${tab}`}
+              sx={{
+                flex: 1,
+                minWidth: 0,
+                overflowY: "auto",
+                p: { xs: 2, sm: 3 },
+                display: "flex",
+                flexDirection: "column",
+                gap: 2.5,
+                "& > *": { flexShrink: 0 },
+              }}
+            >
+              {providers.length === 0 && (
                 <Typography
                   role="status"
                   variant="body2"
@@ -519,851 +846,10 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                     ? "The worker has not published any providers yet. Reopen Settings once it is running."
                     : "Waiting for the worker to publish providers. The model lists fill in when it does."}
                 </Typography>
-              </Grid>
-            )}
-            <Grid
-              size={12}
-              sx={{ my: 0, py: 0 }}
-            >
-              <Typography
-                variant="overline"
-                sx={{
-                  color: "text.disabled",
-                  display: "block",
-                  m: 0,
-                  p: 0,
-                }}
-              >
-                OCR
-              </Typography>
-            </Grid>
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-              >
-                <InputLabel>Global OCR Provider</InputLabel>
-                <Select
-                  value={settings.ocrProvider || ""}
-                  label="Global OCR Provider"
-                  onChange={(e) => {
-                    const newProv = e.target.value;
-                    const ocrModels =
-                      settings.providerModelsMap?.[newProv]?.ocr || [];
-                    const defaultModel =
-                      ocrModels.length > 0
-                        ? ocrModels[0].id
-                        : settings.ocrModel || "";
-                    setSettings((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            ocrProvider: newProv,
-                            ocrModel: defaultModel,
-                          }
-                        : null,
-                    );
-                  }}
-                >
-                  {ocrProviders.map((p) => (
-                    <MenuItem
-                      key={p}
-                      value={p}
-                    >
-                      {p}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              {(() => {
-                const isLocalOcr = settings.ocrProvider === "local";
-                const localOcrModels =
-                  settings.providerModelsMap?.["local"]?.ocr || [];
-                // Only fall back to the single legacy entry when the worker has not published its
-                // catalog yet — otherwise local behaves like any other provider.
-                const localUnpublished =
-                  isLocalOcr && localOcrModels.length === 0;
-                const capabilityMissing =
-                  !isLocalOcr &&
-                  isCapabilityMissing(
-                    settings.providerModelsMap,
-                    settings.ocrProvider,
-                    "ocr",
-                    settings.ocrVlmModelList,
-                  );
-                const label = isLocalOcr
-                  ? "Global Local OCR Model"
-                  : "Global OCR VLM Model";
-                return (
-                  <FormControl
-                    fullWidth
-                    size="small"
-                    disabled={localUnpublished || capabilityMissing}
-                  >
-                    <InputLabel>{label}</InputLabel>
-                    <Select
-                      value={
-                        localUnpublished
-                          ? settings.localOcrModel || "local"
-                          : capabilityMissing
-                            ? "N/A"
-                            : settings.ocrModel || settings.localOcrModel || ""
-                      }
-                      label={label}
-                      onChange={(e) =>
-                        pickModel(
-                          "ocrModel",
-                          settings.ocrProvider,
-                          "ocr",
-                          e.target.value,
-                        )
-                      }
-                    >
-                      {localUnpublished ? (
-                        <MenuItem value={settings.localOcrModel || "local"}>
-                          {settings.localOcrModel || "Local Worker Model"}
-                        </MenuItem>
-                      ) : (
-                        renderModelOptions(
-                          settings.providerModelsMap,
-                          settings.ocrProvider,
-                          "ocr",
-                          settings.ocrVlmModelList,
-                          settings.ocrModel,
-                        )
-                      )}
-                    </Select>
-                    {missingHelper(settings.ocrProvider, settings.ocrModel)}
-                  </FormControl>
-                );
-              })()}
-            </Grid>
-
-            <Grid size={12}>{fallbackList("ocr")}</Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <TextField
-                fullWidth
-                size="small"
-                type="number"
-                label="OCR Grouping Threshold"
-                helperText="Join OCR fragments closer than this many characters; higher joins more. Applies on redo OCR"
-                value={settings.ocrMergeThreshold ?? 0.35}
-                // The ceiling while typing, the floor on blur: a floor per keystroke turns the "0"
-                // of "0.3" into 0.05 and the user can never type it.
-                onChange={(e) => {
-                  const parsed = parseFloat(e.target.value);
-                  if (Number.isFinite(parsed)) {
-                    handleChange("ocrMergeThreshold", Math.min(3, parsed));
-                  }
-                }}
-                onBlur={() => {
-                  if ((settings.ocrMergeThreshold ?? 0.35) < 0.05) {
-                    handleChange("ocrMergeThreshold", 0.05);
-                  }
-                }}
-                slotProps={{ htmlInput: { min: 0.05, max: 3, step: 0.05 } }}
-              />
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-              >
-                <InputLabel>Angle Tilted Text</InputLabel>
-                <Select
-                  value={settings.ocrTextAngle !== false ? "true" : "false"}
-                  label="Angle Tilted Text"
-                  onChange={(e) =>
-                    handleChange("ocrTextAngle", e.target.value === "true")
-                  }
-                >
-                  <MenuItem value="true">Enabled</MenuItem>
-                  <MenuItem value="false">Disabled</MenuItem>
-                </Select>
-                <FormHelperText>
-                  Turns text to match tilted lines in the source. Disabled sets
-                  every text level, as before. Redo OCR to apply to a page
-                </FormHelperText>
-              </FormControl>
-            </Grid>
-
-            <Grid size={12}>
-              <Typography
-                variant="overline"
-                sx={{
-                  color: "text.disabled",
-                  display: "block",
-                  borderTop: 1,
-                  borderColor: "divider",
-                  pt: 1,
-                }}
-              >
-                Translation
-              </Typography>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-              >
-                <InputLabel>Global Translation Provider</InputLabel>
-                <Select
-                  value={tlProviderUnavailable ? "" : settings.tlProvider}
-                  label="Global Translation Provider"
-                  onChange={(e) =>
-                    handleProviderChange("tlProvider", e.target.value)
-                  }
-                >
-                  {tlProviderUnavailable && (
-                    <MenuItem
-                      value=""
-                      disabled
-                    >
-                      Not Available
-                    </MenuItem>
-                  )}
-                  {providers.map((p) => (
-                    <MenuItem
-                      key={p}
-                      value={p}
-                    >
-                      {p}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-              >
-                <InputLabel>Global Translation LLM Model</InputLabel>
-                <Select
-                  value={
-                    isCapabilityMissing(
-                      settings.providerModelsMap,
-                      settings.tlProvider,
-                      "tl",
-                      settings.tlLlmModelList,
-                    )
-                      ? "N/A"
-                      : settings.tlModel || ""
-                  }
-                  label="Global Translation LLM Model"
-                  onChange={(e) =>
-                    pickModel(
-                      "tlModel",
-                      settings.tlProvider,
-                      "tl",
-                      e.target.value,
-                    )
-                  }
-                >
-                  {renderModelOptions(
-                    settings.providerModelsMap,
-                    settings.tlProvider,
-                    "tl",
-                    settings.tlLlmModelList,
-                    settings.tlModel,
-                  )}
-                </Select>
-                {missingHelper(settings.tlProvider, settings.tlModel)}
-              </FormControl>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <ReasoningEffortSelect
-                id="tl-reasoning-effort"
-                label="Translation Reasoning Effort"
-                value={settings.tlReasoningEffort ?? ""}
-                models={translationStageModels(settings)}
-                onChange={(effort) => handleChange("tlReasoningEffort", effort)}
-              />
-            </Grid>
-
-            <Grid size={12}>{fallbackList("tl")}</Grid>
-
-            <Grid size={12}>
-              <OrderedModelList
-                id="tl-refusal-fallback-models"
-                label="Models to try when a model refuses"
-                helperText="When a model declines a line, the first model here that differs from it is asked once with the page's context, then without. Order is preference."
-                emptyText="None. A declined line is retried once on the same model without context."
-                value={settings.tlRefusalFallbackModels ?? []}
-                options={
-                  settings.providerModelsMap?.[settings.tlProvider]?.tl ?? []
-                }
-                primary={settings.tlModel}
-                disabledReason={
-                  savedProviders.tl !== undefined &&
-                  settings.tlProvider !== savedProviders.tl
-                    ? "This list belongs to the saved provider. Save the provider change first, then choose its models."
-                    : null
-                }
-                onAddCustom={
-                  settings.tlProvider && settings.tlProvider !== "local"
-                    ? (add) =>
-                        setCustomRequest({
-                          provider: settings.tlProvider,
-                          task: "tl",
-                          apply: add,
-                        })
-                    : undefined
-                }
-                noteFor={(id) => modelNote(syncStatus, settings.tlProvider, id)}
-                onChange={(next) =>
-                  handleChange("tlRefusalFallbackModels", next)
-                }
-              />
-            </Grid>
-
-            <Grid size={12}>
-              <FormControl
-                fullWidth
-                size="small"
-              >
-                <InputLabel id="refusal-fields-label">
-                  Ask Models to Flag Refusals
-                </InputLabel>
-                <Select
-                  labelId="refusal-fields-label"
-                  value={settings.refusalFields === true ? "true" : "false"}
-                  label="Ask Models to Flag Refusals"
-                  onChange={(e) =>
-                    handleChange("refusalFields", e.target.value === "true")
-                  }
-                >
-                  <MenuItem value="true">Enabled</MenuItem>
-                  <MenuItem value="false">Disabled</MenuItem>
-                </Select>
-                <FormHelperText>
-                  Each translated line also says whether the model declined it,
-                  and why. Refusals are still detected when this is off
-                </FormHelperText>
-              </FormControl>
-            </Grid>
-
-            <Grid size={12}>
-              <Typography
-                variant="overline"
-                sx={{
-                  color: "text.disabled",
-                  display: "block",
-                  borderTop: 1,
-                  borderColor: "divider",
-                  pt: 1,
-                }}
-              >
-                Quality Assurance
-              </Typography>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-              >
-                <InputLabel>Global QA Provider</InputLabel>
-                <Select
-                  value={qaProviderUnavailable ? "" : settings.qaProvider}
-                  label="Global QA Provider"
-                  onChange={(e) =>
-                    handleProviderChange("qaProvider", e.target.value)
-                  }
-                >
-                  {qaProviderUnavailable && (
-                    <MenuItem
-                      value=""
-                      disabled
-                    >
-                      Not Available
-                    </MenuItem>
-                  )}
-                  {providers.map((p) => (
-                    <MenuItem
-                      key={p}
-                      value={p}
-                    >
-                      {p}
-                    </MenuItem>
-                  ))}
-                </Select>
-                {(tlProviderUnavailable || qaProviderUnavailable) && (
-                  <Typography
-                    variant="caption"
-                    sx={{
-                      color: "text.secondary",
-                    }}
-                  >
-                    Providers not available yet — retrying in the background…
-                  </Typography>
-                )}
-              </FormControl>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-              >
-                <InputLabel>Global QA Mode</InputLabel>
-                <Select
-                  value={settings.qaMode || ""}
-                  label="Global QA Mode"
-                  onChange={(e) => handleChange("qaMode", e.target.value)}
-                >
-                  {QA_MODES.map((m) => (
-                    <MenuItem
-                      key={m}
-                      value={m}
-                    >
-                      {m}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-                disabled={
-                  settings.qaMode === "vlm" || settings.qaMode === "none"
-                }
-              >
-                <InputLabel>Global QA LLM Model</InputLabel>
-                <Select
-                  value={
-                    isCapabilityMissing(
-                      settings.providerModelsMap,
-                      settings.qaProvider,
-                      "qaLLM",
-                      settings.qaLlmModelList,
-                    )
-                      ? "N/A"
-                      : settings.qaLlmModel || ""
-                  }
-                  label="Global QA LLM Model"
-                  onChange={(e) =>
-                    pickModel(
-                      "qaLlmModel",
-                      settings.qaProvider,
-                      "qaLLM",
-                      e.target.value,
-                    )
-                  }
-                >
-                  {renderModelOptions(
-                    settings.providerModelsMap,
-                    settings.qaProvider,
-                    "qaLLM",
-                    settings.qaLlmModelList,
-                    settings.qaLlmModel,
-                  )}
-                </Select>
-                {missingHelper(settings.qaProvider, settings.qaLlmModel)}
-              </FormControl>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-                disabled={
-                  settings.qaMode === "llm" || settings.qaMode === "none"
-                }
-              >
-                <InputLabel>Global QA VLM Model</InputLabel>
-                <Select
-                  value={
-                    isCapabilityMissing(
-                      settings.providerModelsMap,
-                      settings.qaProvider,
-                      "qaVLM",
-                      settings.qaVlmModelList,
-                    )
-                      ? "N/A"
-                      : settings.qaVlmModel || ""
-                  }
-                  label="Global QA VLM Model"
-                  onChange={(e) =>
-                    pickModel(
-                      "qaVlmModel",
-                      settings.qaProvider,
-                      "qaVLM",
-                      e.target.value,
-                    )
-                  }
-                >
-                  {renderModelOptions(
-                    settings.providerModelsMap,
-                    settings.qaProvider,
-                    "qaVLM",
-                    settings.qaVlmModelList,
-                    settings.qaVlmModel,
-                  )}
-                </Select>
-                {missingHelper(settings.qaProvider, settings.qaVlmModel)}
-              </FormControl>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <ReasoningEffortSelect
-                id="qa-reasoning-effort"
-                label="QA Reasoning Effort"
-                value={settings.qaReasoningEffort ?? ""}
-                models={qaStageModels(settings)}
-                onChange={(effort) => handleChange("qaReasoningEffort", effort)}
-              />
-            </Grid>
-
-            <Grid size={12}>{fallbackList("qaLlm")}</Grid>
-
-            <Grid size={12}>
-              <OrderedModelList
-                id="qa-vlm-fallback-models"
-                label="Vision QA models to try next"
-                helperText="When the vision QA model gives no usable verdict for some regions, the next model here is asked about those regions only. Order is preference."
-                emptyText="None. Regions the vision model leaves unjudged stay unchecked."
-                value={settings.qaVlmFallbackModels ?? []}
-                options={
-                  settings.providerModelsMap?.[settings.qaProvider]?.qaVLM ?? []
-                }
-                primary={settings.qaVlmModel}
-                disabledReason={
-                  savedProviders.qa !== undefined &&
-                  settings.qaProvider !== savedProviders.qa
-                    ? "This list belongs to the saved provider. Save the provider change first, then choose its models."
-                    : null
-                }
-                onAddCustom={
-                  settings.qaProvider && settings.qaProvider !== "local"
-                    ? (add) =>
-                        setCustomRequest({
-                          provider: settings.qaProvider,
-                          task: "qaVLM",
-                          apply: add,
-                        })
-                    : undefined
-                }
-                noteFor={(id) => modelNote(syncStatus, settings.qaProvider, id)}
-                onChange={(next) => handleChange("qaVlmFallbackModels", next)}
-              />
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-              >
-                <InputLabel id="qa-vision-crops-label">
-                  Vision QA Shows
-                </InputLabel>
-                <Select
-                  labelId="qa-vision-crops-label"
-                  value={settings.qaVisionCrops === true ? "true" : "false"}
-                  label="Vision QA Shows"
-                  onChange={(e) =>
-                    handleChange("qaVisionCrops", e.target.value === "true")
-                  }
-                >
-                  <MenuItem value="false">The Whole Page</MenuItem>
-                  <MenuItem value="true">Region Crops</MenuItem>
-                </Select>
-                <FormHelperText>
-                  Crops show the model each region instead of the full page
-                </FormHelperText>
-              </FormControl>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-                disabled={settings.qaVisionCrops !== true}
-              >
-                <InputLabel id="qa-skip-uncroppable-label">
-                  Region That Can&apos;t Be Cropped
-                </InputLabel>
-                <Select
-                  labelId="qa-skip-uncroppable-label"
-                  value={settings.qaSkipUncroppable === true ? "true" : "false"}
-                  label="Region That Can't Be Cropped"
-                  onChange={(e) =>
-                    handleChange("qaSkipUncroppable", e.target.value === "true")
-                  }
-                >
-                  <MenuItem value="false">Send the Whole Page</MenuItem>
-                  <MenuItem value="true">Skip It, Flag for Review</MenuItem>
-                </Select>
-                <FormHelperText>
-                  Rare: a region with no usable box on the page
-                </FormHelperText>
-              </FormControl>
-            </Grid>
-
-            <Grid size={12}>
-              <Typography
-                variant="overline"
-                sx={{
-                  color: "text.disabled",
-                  display: "block",
-                  borderTop: 1,
-                  borderColor: "divider",
-                  pt: 1,
-                }}
-              >
-                Cleanup &amp; Text Fit
-              </Typography>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-              >
-                <InputLabel>Cleanup Mode</InputLabel>
-                <Select
-                  value={settings.cleanupMode || "auto"}
-                  label="Cleanup Mode"
-                  onChange={(e) => handleChange("cleanupMode", e.target.value)}
-                >
-                  {CLEANUP_MODE_OPTIONS.map((option) => (
-                    <MenuItem
-                      key={option.value}
-                      value={option.value}
-                    >
-                      {option.label}
-                    </MenuItem>
-                  ))}
-                </Select>
-                <FormHelperText>
-                  Applies to pages cleaned from now on; redo OCR to re-clean a
-                  page
-                </FormHelperText>
-              </FormControl>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-                disabled={settings.cleanupMode === "off"}
-              >
-                <InputLabel>Erase Text Outlines</InputLabel>
-                <Select
-                  value={settings.cleanupHaloGrow !== false ? "true" : "false"}
-                  label="Erase Text Outlines"
-                  onChange={(e) =>
-                    handleChange("cleanupHaloGrow", e.target.value === "true")
-                  }
-                >
-                  <MenuItem value="true">Enabled</MenuItem>
-                  <MenuItem value="false">Disabled</MenuItem>
-                </Select>
-                <FormHelperText>
-                  Also erases the outline or glow round lettering on art.
-                  Disabled erases the letters only
-                </FormHelperText>
-              </FormControl>
-            </Grid>
-
-            <Grid size={12}>
-              <TextField
-                fullWidth
-                size="small"
-                type="number"
-                label="Text Safety Margin (%)"
-                helperText="Share of the padded box text may use; 100 = all of it. Text box settings apply to pages rendered from now on"
-                value={settings.textBoxSafetyPercent ?? 100}
-                onChange={(e) =>
-                  handleChange(
-                    "textBoxSafetyPercent",
-                    Math.min(100, Math.max(1, parseInt(e.target.value) || 1)),
-                  )
-                }
-                slotProps={{ htmlInput: { min: 1, max: 100, step: 1 } }}
-              />
-            </Grid>
-
-            {/* AUDIT-F16: the space around text inside its box, per edge. One rule in three
-                parts -- a share of the box, lifted to a floor, stopped at a cap -- so the three
-                fields sit on one row. */}
-            <Grid size={{ xs: 12, sm: 4 }}>
-              <TextField
-                fullWidth
-                size="small"
-                type="number"
-                label="Text Box Padding (%)"
-                helperText="Of each box's shorter side; 0 = none"
-                value={settings.textBoxPaddingPercent ?? 4}
-                onChange={(e) =>
-                  handleChange(
-                    "textBoxPaddingPercent",
-                    Math.min(50, Math.max(0, parseInt(e.target.value) || 0)),
-                  )
-                }
-                slotProps={{ htmlInput: { min: 0, max: 50, step: 1 } }}
-              />
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 4 }}>
-              <TextField
-                fullWidth
-                size="small"
-                type="number"
-                label="Min Padding (px)"
-                helperText="Floor for small boxes; 0 = none"
-                value={settings.textBoxPaddingMinPx ?? 0}
-                onChange={(e) =>
-                  handleChange(
-                    "textBoxPaddingMinPx",
-                    Math.min(64, Math.max(0, parseInt(e.target.value) || 0)),
-                  )
-                }
-                slotProps={{ htmlInput: { min: 0, max: 64, step: 1 } }}
-              />
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 4 }}>
-              <TextField
-                fullWidth
-                size="small"
-                type="number"
-                label="Max Padding (px)"
-                helperText="Cap for large boxes; 0 = no padding"
-                value={settings.textBoxPaddingMaxPx ?? 4}
-                onChange={(e) =>
-                  handleChange(
-                    "textBoxPaddingMaxPx",
-                    Math.min(64, Math.max(0, parseInt(e.target.value) || 0)),
-                  )
-                }
-                slotProps={{ htmlInput: { min: 0, max: 64, step: 1 } }}
-              />
-            </Grid>
-
-            <Grid size={12}>
-              <Typography
-                variant="overline"
-                sx={{
-                  color: "text.disabled",
-                  display: "block",
-                  borderTop: 1,
-                  borderColor: "divider",
-                  pt: 1,
-                }}
-              >
-                Advanced Routing (OpenRouter)
-              </Typography>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-                disabled={
-                  ![
-                    settings.ocrProvider,
-                    settings.tlProvider,
-                    settings.qaProvider,
-                  ].includes("openrouter")
-                }
-              >
-                <InputLabel>OpenRouter Routing Strategy</InputLabel>
-                <Select
-                  value={settings.routingStrategy || "lowest-cost"}
-                  label="OpenRouter Routing Strategy"
-                  onChange={(e) =>
-                    handleChange("routingStrategy", e.target.value)
-                  }
-                >
-                  <MenuItem value="lowest-cost">Lowest Cost</MenuItem>
-                  <MenuItem value="highest-throughput">
-                    Highest Throughput
-                  </MenuItem>
-                </Select>
-              </FormControl>
-            </Grid>
-
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl
-                fullWidth
-                size="small"
-              >
-                <InputLabel>Use Fallback Models</InputLabel>
-                <Select
-                  value={
-                    settings.useFallbackModels !== false ? "true" : "false"
-                  }
-                  label="Use Fallback Models"
-                  onChange={(e) =>
-                    handleChange("useFallbackModels", e.target.value === "true")
-                  }
-                >
-                  <MenuItem value="true">Enabled</MenuItem>
-                  <MenuItem value="false">Disabled</MenuItem>
-                </Select>
-              </FormControl>
-            </Grid>
-
-            <Grid size={12}>
-              <Typography
-                variant="overline"
-                sx={{
-                  color: "text.disabled",
-                  display: "block",
-                  borderTop: 1,
-                  borderColor: "divider",
-                  pt: 1,
-                }}
-              >
-                Model Catalog
-              </Typography>
-              <ModelSyncPanel
-                status={syncStatus}
-                syncing={syncing}
-                onSync={() => void handleModelSync()}
-              />
-            </Grid>
-
-            <Grid size={12}>
-              <Typography
-                variant="caption"
-                sx={{ color: "text.secondary", display: "block", mb: 0.5 }}
-              >
-                Custom model IDs — add one with “Custom model ID…” in any model
-                list
-              </Typography>
-              {(settings.customModels ?? []).length === 0 ? (
-                <Typography
-                  variant="caption"
-                  sx={{ color: "text.disabled" }}
-                >
-                  None
-                </Typography>
-              ) : (
-                (settings.customModels ?? []).map((m) => (
-                  <Chip
-                    key={`${m.provider}/${m.task}/${m.id}`}
-                    size="small"
-                    label={`${m.id} · ${m.provider} ${m.task}`}
-                    onDelete={() => void removeCustomModel(m)}
-                    sx={{ mr: 0.5, mb: 0.5 }}
-                  />
-                ))
               )}
-            </Grid>
-          </Grid>
+              {renderTab(settings)}
+            </Box>
+          </>
         )}
       </DialogContent>
       <CustomModelDialog

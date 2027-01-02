@@ -87,21 +87,27 @@ describe("CreateChapterDialog", () => {
 
   it("opens overrides accordion", async () => {
     render(<CreateChapterDialog {...defaultProps} />);
-    const accordionBtn = screen.getByText("Model Overrides (Optional)");
+    const accordionBtn = screen.getByText("Models and processing");
     fireEvent.click(accordionBtn);
     await waitFor(() => {
-      expect(screen.getAllByText("OCR Provider").length).toBeGreaterThanOrEqual(
-        1,
-      );
+      expect(
+        screen.getAllByRole("combobox", { name: "OCR provider" }).length,
+      ).toBeGreaterThanOrEqual(1);
     });
   });
 
   it("inherits System Settings' refusal list only under the same translation provider", async () => {
+    const openTranslation = () => {
+      fireEvent.click(screen.getByText("Models and processing"));
+      fireEvent.click(screen.getByRole("tab", { name: /Translation/ }));
+    };
     const { unmount } = render(<CreateChapterDialog {...defaultProps} />);
-    fireEvent.click(screen.getByText("Model Overrides (Optional)"));
+    openTranslation();
     expect(
-      await screen.findByText("Inherited: global-alt"),
-    ).toBeInTheDocument();
+      await screen.findByRole("list", {
+        name: "If a model refuses models, in order",
+      }),
+    ).toHaveTextContent("global-alt");
     unmount();
 
     render(
@@ -110,14 +116,15 @@ describe("CreateChapterDialog", () => {
         selectedSeries={{ ...mockSeries, tlProvider: "gemini" }}
       />,
     );
-    fireEvent.click(screen.getByText("Model Overrides (Optional)"));
-    // The refusal row and the translation fallback row (#441) both say so.
+    openTranslation();
+    // The refusal card and the translation card (#441) both say so.
     expect(
-      await screen.findAllByText(
-        "Inherited: the list saved for gemini in System Settings.",
-      ),
-    ).toHaveLength(2);
-    expect(screen.queryByText("Inherited: global-alt")).not.toBeInTheDocument();
+      await screen.findByText("The gemini list from System Settings."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Then the gemini list from System Settings."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("global-alt")).not.toBeInTheDocument();
   });
 
   it("submits form data when Create Chapter is clicked", async () => {

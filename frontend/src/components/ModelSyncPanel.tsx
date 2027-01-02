@@ -1,20 +1,28 @@
 import React from "react";
+import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
-import Chip from "@mui/material/Chip";
-import CircularProgress from "@mui/material/CircularProgress";
 import Typography from "@mui/material/Typography";
+import SyncIcon from "@mui/icons-material/Sync";
 import {
   formatSyncTime,
-  modelNote,
   providerName,
+  type MissingModel,
   type ModelSyncStatus,
 } from "../utils/modelSync";
 
+/** What happens next to a model its provider stopped listing. */
+const nextStep = (m: MissingModel) => {
+  if (m.custom) return "Your custom ID, so it is left as it is.";
+  if (m.retiredAt) return "No replacement was found: pick another model.";
+  return m.retiresAt
+    ? `Replaced on ${formatSyncTime(m.retiresAt)}, or now with Sync models now.`
+    : "";
+};
+
 /**
- * Model sync (#440) in System Settings: when the provider catalogs were last refreshed, every
- * model a setting names that a provider no longer lists (with where it is named), and
- * "Sync models now".
+ * Model sync (#440) in System Settings: when the provider catalogs were last refreshed, "Sync
+ * models now", and the models in use that a provider no longer lists. Silent when there are none.
  */
 const ModelSyncPanel: React.FC<{
   status: ModelSyncStatus | null;
@@ -24,130 +32,82 @@ const ModelSyncPanel: React.FC<{
 }> = ({ status, syncing, onSync }) => {
   const refresh = status?.catalogRefresh;
   const live = status ? Object.entries(status.live) : [];
-  const hours = status?.retireAfterHours ?? 48;
+  const failed = refresh?.refreshedAt && refresh.ok === false;
   return (
     <Box
       role="region"
       aria-label="Model catalog"
     >
-      <Box
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          gap: 1,
-          flexWrap: "wrap",
-          mb: 0.5,
-        }}
-      >
-        <Typography
-          variant="body2"
-          sx={{ flex: 1, minWidth: 200 }}
-        >
-          {!status
-            ? "Loading the model catalog status…"
-            : !refresh?.refreshedAt
-              ? "The provider catalogs have not been refreshed yet."
-              : refresh.ok === false
-                ? `Last refresh failed (${formatSyncTime(refresh.refreshedAt)}): ${refresh.error ?? "unknown error"}`
-                : `Last refreshed ${formatSyncTime(refresh.refreshedAt)}${
-                    live.length > 0
-                      ? `: ${live
-                          .map(
-                            ([provider, entry]) =>
-                              `${entry.count} ${providerName(provider)} models`,
-                          )
-                          .join(", ")}`
-                      : ""
-                  }.`}
-        </Typography>
+      <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 1 }}>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Typography variant="body2">
+            {!status
+              ? "Loading…"
+              : refresh?.refreshedAt
+                ? `${failed ? "Last sync failed" : "Synced"} ${formatSyncTime(refresh.refreshedAt)}`
+                : "Not synced yet"}
+          </Typography>
+          {live.length > 0 && (
+            <Typography
+              variant="caption"
+              component="p"
+              sx={{ color: "text.secondary" }}
+            >
+              {live
+                .map(
+                  ([provider, entry]) =>
+                    `${entry.count} ${providerName(provider)} models`,
+                )
+                .join(", ")}
+            </Typography>
+          )}
+        </Box>
         {onSync && (
           <Button
-            size="small"
             variant="outlined"
+            size="small"
             onClick={onSync}
-            disabled={syncing}
-            startIcon={syncing ? <CircularProgress size={14} /> : undefined}
+            loading={syncing}
+            loadingPosition="start"
+            startIcon={<SyncIcon />}
           >
-            {syncing ? "Syncing…" : "Sync models now"}
+            Sync models now
           </Button>
         )}
       </Box>
-      <Typography
-        variant="caption"
-        component="p"
-        sx={{ color: "text.secondary", mb: 0.5 }}
-      >
-        The catalogs refresh daily. A model a provider stops listing is replaced
-        by the next model in its fallback list after {hours} hours; where there
-        is none, you are asked to pick one. Past jobs and exports keep the
-        model&apos;s name.
-      </Typography>
-      {status && status.models.length === 0 && (
-        <Typography
-          variant="body2"
-          sx={{ color: "text.secondary" }}
+      {failed && (
+        <Alert
+          severity="error"
+          sx={{ mb: 1 }}
         >
-          Every model in use is listed by its provider.
-        </Typography>
+          {refresh.error ?? "Unknown error"}
+        </Alert>
       )}
       {status && status.models.length > 0 && (
         <Box
           component="ul"
           aria-label="Models no longer listed"
-          sx={{ m: 0, pl: 2.5 }}
+          sx={{ listStyle: "none", m: 0, p: 0 }}
         >
-          {status.models.map((m) => {
-            const note = modelNote(status, m.provider, m.model);
-            return (
-              <Box
-                component="li"
-                key={`${m.provider}|${m.model}`}
-                sx={{ fontSize: "12px", mb: 0.5 }}
-              >
-                <Box
-                  sx={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 0.5,
-                    flexWrap: "wrap",
-                  }}
+          {status.models.map((m) => (
+            <Alert
+              component="li"
+              key={`${m.provider}|${m.model}`}
+              severity={m.custom ? "info" : m.retiredAt ? "error" : "warning"}
+              sx={{ mb: 1 }}
+            >
+              <strong>{m.model}</strong> is no longer listed by{" "}
+              {providerName(m.provider)}. {nextStep(m)}
+              {m.uses.length > 0 && (
+                <Typography
+                  variant="caption"
+                  component="p"
                 >
-                  <Box
-                    component="span"
-                    sx={{ wordBreak: "break-all" }}
-                  >
-                    {m.model} ({providerName(m.provider)})
-                  </Box>
-                  {note && (
-                    <Chip
-                      size="small"
-                      variant="outlined"
-                      label={note.label}
-                      color={note.color}
-                      title={note.title}
-                    />
-                  )}
-                </Box>
-                <Box
-                  component="span"
-                  sx={{ color: "text.secondary" }}
-                >
-                  {m.custom
-                    ? "Custom ID, left as it is. "
-                    : m.retiredAt
-                      ? "Retired. "
-                      : m.retiresAt
-                        ? `Replaced on ${formatSyncTime(m.retiresAt)} if still missing. `
-                        : ""}
-                  {m.uses.length === 0
-                    ? "No setting uses it any more."
-                    : `Used as: ${m.uses
-                        .map((u) => `${u.label} in ${u.name}`)
-                        .join("; ")}.`}
-                </Box>
-              </Box>
-            );
-          })}
+                  {m.uses.map((u) => `${u.name}: ${u.label}`).join("; ")}
+                </Typography>
+              )}
+            </Alert>
+          ))}
         </Box>
       )}
     </Box>

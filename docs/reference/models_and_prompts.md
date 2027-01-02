@@ -41,11 +41,13 @@ Each stage (OCR, translation, text QA, vision QA) has an ordered list of models 
 After each catalog refresh (daily, or **Sync models now** in Settings) the worker stores the model IDs each provider lists, and the backend checks every model a setting names: the Settings models and lists, each series' and chapter's models and lists, and the refusal lists.
 
 - A model the provider no longer lists is noted (`model_tombstones`) and the editors get a notification. The worker skips it in a chain while a later model is left.
-- Still missing after `MODEL_RETIRE_AFTER_HOURS` (48): it is retired. Where it was the pick, the next listed model of that stage's fallback list takes its place; it leaves every fallback list. Where no fallback is left, nothing changes and the notification asks for a new model.
+- Still missing after `MODEL_RETIRE_AFTER_HOURS` (48): it is retired. Where it was the pick, the next listed model of that stage's fallback list takes its place; it leaves every fallback list. **Sync models now** does this at once instead of waiting.
+- With **Keep models current** on (Settings → Model updates, the default; `autoModels`), an empty fallback list of a Settings stage is filled with up to three free models the provider still serves, and a retired pick with no fallback left takes the best free one. The refusal list is never filled. Paid models are never chosen. With it off, or with no free model to offer, nothing changes and the notification asks for a new model; **Sync models now** then waits the 48 hours too.
+- The check also runs after every settings save.
 - A model that comes back is forgotten. Custom model IDs are reported, never changed.
 - Jobs, receipts and exports keep the name of the model that ran.
 
-`GET /api/settings/models` shows the last refresh and check and every missing model with where it is named. Apply `database/migrations/2026-12-17-model-tombstones.sql` to an existing database.
+`GET /api/settings/models` shows the last refresh and check and every missing model still named somewhere, with where. Apply `database/migrations/2026-12-17-model-tombstones.sql` to an existing database.
 
 ---
 

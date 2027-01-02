@@ -106,16 +106,16 @@ describe("EditSeriesDialog", () => {
 
   it("can toggle override accordion", async () => {
     render(<EditSeriesDialog {...defaultProps} />);
-    fireEvent.click(await screen.findByText("Model Overrides (Optional)"));
+    fireEvent.click(await screen.findByText("Models and processing"));
     await waitFor(() => {
-      const labels = screen.getAllByText("OCR Provider");
+      const labels = screen.getAllByRole("combobox", { name: "OCR provider" });
       expect(labels.length).toBeGreaterThanOrEqual(1);
     });
   });
 
   it("submits correct data on success", async () => {
     render(<EditSeriesDialog {...defaultProps} />);
-    await screen.findByText("Model Overrides (Optional)");
+    await screen.findByText("Models and processing");
 
     const titleInput = (await screen.findByLabelText(
       /Series Title/,
