@@ -3395,10 +3395,10 @@ fn keep_turned_box_on_page(text_box: TextBox, degrees: f64, page: Option<(f64, f
         let rate_along = s_along * (along.0 * outward.0 + along.1 * outward.1);
         let rate_across = s_across * (across.0 * outward.0 + across.1 * outward.1);
         let trim_along = (rate_along > 1e-6)
-            .then(|| overhang / rate_along)
+            .then_some(overhang / rate_along)
             .filter(|d| half_w - d / 2.0 >= min_half_w);
         let trim_across = (rate_across > 1e-6)
-            .then(|| overhang / rate_across)
+            .then_some(overhang / rate_across)
             .filter(|d| half_h - d / 2.0 >= min_half_h);
         let use_along = match (trim_along, trim_across) {
             (Some(a), Some(b)) => a * half_h <= b * half_w,
