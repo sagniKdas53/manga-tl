@@ -9,7 +9,7 @@ import {
   type APIRequestContext,
   type Page,
 } from "@playwright/test";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -66,7 +66,7 @@ async function adminSession(api: APIRequestContext): Promise<Session> {
   }
   const stamp = Date.now().toString(36);
   const email = `gate-${stamp}@gate.invalid`;
-  const password = `gate-${stamp}-${Math.random().toString(36).slice(2)}`;
+  const password = `gate-${randomUUID()}`;
   const res = await api.post("api/auth/register", {
     data: { email, password, displayName: "Gate", role: "admin" },
   });
