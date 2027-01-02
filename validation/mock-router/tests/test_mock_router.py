@@ -319,6 +319,36 @@ def test_a_held_reply_waits_for_its_release_event(router):
     assert entry["held"] == "release-late" and entry["released"] is True
 
 
+@pytest.mark.parametrize(
+    ("reply", "seconds"),
+    [
+        ({}, mr.MAX_HOLD_SECONDS),
+        ({"holdSeconds": 90}, 90.0),
+        ({"holdSeconds": 9999}, mr.HOLD_SECONDS_CAP),
+        ({"holdSeconds": 0}, mr.MAX_HOLD_SECONDS),
+        ({"holdSeconds": "soon"}, mr.MAX_HOLD_SECONDS),
+    ],
+)
+def test_a_rule_sets_how_long_its_reply_is_held(reply, seconds):
+    assert mr.hold_timeout(reply) == seconds
+
+
+def test_a_held_reply_goes_out_unreleased_after_its_own_timeout(router):
+    _, base = router
+    spec = {
+        "name": "short-hold",
+        "targets": {"A": {"source": SOURCES["A"]}},
+        "behaviors": {"fixture/primary-p": {"translate": {"*": {"A": {"translate": "Line A"}}}}},
+        "responses": [
+            {"match": {"model": "fixture/primary-p"}, "reply": {"compose": True, "hold": "never", "holdSeconds": 0.2}}
+        ],
+    }
+    call(base, "/__control", {"action": "load", "scenario": spec})
+    assert call(base, "/v1/chat/completions", batch_request("fixture/primary-p", ["A"], SOURCES))[0] == 200
+    entry = call(base, "/__requests")[2]["requests"][0]
+    assert entry["held"] == "never" and entry["released"] is False
+
+
 def test_qa_echoes_the_region_labels_it_was_given(router):
     _, base = router
     load(base, "happy-path.json")
@@ -445,3 +475,26 @@ def test_a_scenario_file_is_only_ever_one_of_the_listed_files(router):
     status, _, body = call(base, "/__control", {"action": "load", "file": "faults.json", "case": "no-such-case"})
     assert status == 400
     load(base, "faults.json", "truncated")
+
+
+def test_app_region_ids_are_matched_by_source_text_and_answered_under_their_own_id(router):
+    """The app sends region UUIDs, not fixture names: the text picks the behaviour, the id is echoed."""
+    _, base = router
+    load(base, "refusal-ladder.json", "alternate-answers-both")
+    ids = {"r-1": SOURCES["A"], "r-2": SOURCES["B"]}
+    status, _, body = call(base, "/v1/chat/completions", batch_request("fixture/primary-p", list(ids), ids))
+    assert status == 200
+    items = items_of(body)
+    assert items["r-1"]["translation"] == "Line A"
+    assert items["r-2"]["refused"] is True
+    _, _, journal = call(base, "/__requests")
+    assert journal["requests"][-1]["targets"] == ["A", "B"]
+
+
+def test_a_case_inherits_the_files_shared_behaviours():
+    spec = mr.load_scenario_file("refusal-gate.json", "no-eligible-alternate")
+    primary = spec["behaviors"]["fixture/primary-p"]
+    assert {"translate", "qa_text", "qa_vision"} <= set(primary)
+    assert "ocr_batch" in spec["behaviors"]["fixture/ocr"]
+    shared = mr.load_scenario_file("refusal-gate.json", "alternate-answers-both")
+    assert "fixture/alternate-f" in shared["behaviors"] and "fixture/alternate-f" not in spec["behaviors"]

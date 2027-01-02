@@ -1,0 +1,13 @@
+{
+  "name": "manga-tl-refusal-gate",
+  "private": true,
+  "description": "The browser release gate (refusal plan §8). Run through ../run-refusal-e2e.sh, which starts the isolated stack first.",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.62.1",
+    "@types/node": "^22.10.0"
+  }
+}
