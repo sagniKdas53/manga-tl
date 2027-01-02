@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  outlineInTextFrame,
   renderPageSceneSvg,
   resolvePageScene,
   type PageSceneContentInput,
@@ -355,5 +356,151 @@ describe("contract rule 8: the editor's typography", () => {
       measureText,
     );
     expect(explicitDefaults.objects).toEqual(before.objects);
+  });
+});
+
+describe("E3: a turned text box fits the outline turned back into its own frame", () => {
+  // A lopsided outline in the text's level frame: narrow and to the right at the top.
+  const box = { x: 0, y: 0, width: 200, height: 100 };
+  const level: [number, number][] = [
+    [120, 0],
+    [200, 0],
+    [200, 100],
+    [0, 100],
+  ];
+  const object = (rotationDegrees: number, outline: [number, number][]) => ({
+    objectId: "tilted",
+    text: "ab cd",
+    transform: { ...box, rotationDegrees },
+    writingMode: "horizontal-tb" as const,
+    alignment: "center" as const,
+    style: {
+      fontFamily: "Test Font",
+      fill: "#000000",
+      stroke: "",
+      weight: 400,
+      padding: 0,
+      fontSize: 10,
+      maskPolygon: outline,
+    },
+    visible: true,
+    zIndex: 1,
+  });
+  const lines = (rotationDegrees: number, outline: [number, number][]) =>
+    resolvePageScene(
+      {
+        source: { href: "source.png", width: 400, height: 400 },
+        cleanupAssets: [],
+        textObjects: [object(rotationDegrees, outline)],
+      },
+      measureText,
+    ).objects[0].lineBoxes.map((line) => ({
+      text: line.text,
+      x: Math.round(line.x * 1000) / 1000,
+      width: Math.round(line.width * 1000) / 1000,
+    }));
+
+  it("turns an outline back to where it was", () => {
+    const turned = outlineInTextFrame(level, box, -35);
+    const back = outlineInTextFrame(turned, box, 35);
+    back.forEach(([x, y], i) => {
+      expect(x).toBeCloseTo(level[i][0], 9);
+      expect(y).toBeCloseTo(level[i][1], 9);
+    });
+    expect(outlineInTextFrame(level, box, 0)).toBe(level);
+  });
+
+  it("wraps tilted text in a tilted balloon exactly as level text in the level balloon", () => {
+    const flat = lines(0, level);
+    // The outline matters here: in it the line sits right of centre, in a plain box it doesn't.
+    const plain = lines(0, [
+      [0, 0],
+      [200, 0],
+      [200, 100],
+      [0, 100],
+    ]);
+    expect(flat).not.toEqual(plain);
+    for (const degrees of [-40, 12, 90]) {
+      expect(lines(degrees, outlineInTextFrame(level, box, -degrees))).toEqual(
+        flat,
+      );
+    }
+  });
+
+  const fitted = (
+    rotationDegrees: number,
+    outline: [number, number][] | undefined,
+    text: string,
+  ) => {
+    return resolvePageScene(
+      {
+        source: { href: "source.png", width: 400, height: 400 },
+        cleanupAssets: [],
+        textObjects: [
+          {
+            ...object(rotationDegrees, []),
+            text,
+            // Sized to fit: the fixed size above would hide which size wins.
+            style: {
+              ...object(rotationDegrees, []).style,
+              fontSize: undefined,
+              maskPolygon: outline,
+            },
+          },
+        ],
+      },
+      measureText,
+    ).objects[0];
+  };
+
+  it("keeps turned text inside an outline that a bigger size would leave", () => {
+    // As wide as the box only along its bottom edge, so big words fit the box and not the outline.
+    const narrow: [number, number][] = [
+      [80, 0],
+      [120, 0],
+      [120, 90],
+      [200, 100],
+      [0, 100],
+      [80, 90],
+    ];
+    const text = "aaaa bbbb cccc";
+    const plain = fitted(0, undefined, text);
+    // Level text keeps the old rule: the size that ignores the outline still wins.
+    expect(fitted(0, narrow, text).fontSize).toBe(plain.fontSize);
+    for (const degrees of [-40, 12, 90]) {
+      const turned = fitted(
+        degrees,
+        outlineInTextFrame(narrow, box, -degrees),
+        text,
+      );
+      expect(turned.fontSize).toBeLessThan(plain.fontSize);
+      for (const line of turned.lineBoxes) {
+        expect(line.x).toBeGreaterThanOrEqual(80);
+        expect(line.x + line.width).toBeLessThanOrEqual(120);
+      }
+    }
+  });
+
+  it("ignores a level rectangle around turned text, which is no balloon", () => {
+    const detected: [number, number][] = [
+      [10, 5],
+      [190, 5],
+      [190, 95],
+      [10, 95],
+    ];
+    const text = "aaaa bbbb cccc dddd";
+    for (const degrees of [-40, 12]) {
+      expect(outlineInTextFrame(detected, box, degrees)).toEqual([]);
+      expect(fitted(degrees, detected, text)).toEqual(
+        fitted(degrees, undefined, text),
+      );
+    }
+    // Turned by a right angle, or drawn along the text, a rectangle still bounds it.
+    expect(outlineInTextFrame(detected, box, 90)).toHaveLength(4);
+    const turnedAlong = detected.map(([x, y]): [number, number] => [
+      x + y / 10,
+      y - x / 10,
+    ]);
+    expect(outlineInTextFrame(turnedAlong, box, 12)).toHaveLength(4);
   });
 });

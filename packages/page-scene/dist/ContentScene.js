@@ -1,4 +1,4 @@
-import { clampLineCenter, fitTextInBox, textFitBox, } from "./layout.js";
+import { clampLineCenter, fitTextInBox, outlineInTextFrame, textFitBox, } from "./layout.js";
 import { fontFamilyList, SYMBOL_FALLBACK_FAMILY } from "./fonts.js";
 /**
  * A cleanup patch fills its rect exactly, whatever the rect's aspect ratio. An edited patch may be
@@ -98,10 +98,11 @@ export function resolvePageScene(input, measureText) {
             boxX: fitBox.x,
             boxY: fitBox.y,
             maskPolygon: object.style.maskPolygon
-                ? JSON.stringify(object.style.maskPolygon)
+                ? JSON.stringify(outlineInTextFrame(object.style.maskPolygon, object.transform, object.transform.rotationDegrees))
                 : undefined,
             fontWeight: String(object.style.weight),
             fontStyle: object.style.fontStyle === "italic" ? "italic" : "normal",
+            keepToOutline: Boolean(object.transform.rotationDegrees),
         }, measureText);
         const fontSize = fixedSize ?? fit.fontSize;
         const overflow = fixedSize === undefined

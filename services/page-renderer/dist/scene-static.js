@@ -54,6 +54,25 @@ var PageSceneStatic = (() => {
     const half = lineWidth / 2;
     return Math.min(Math.max(center, boxX + half), boxX + boxWidth - half);
   }
+  function outlineInTextFrame(outline, box, rotationDegrees) {
+    if (!rotationDegrees || !Number.isFinite(rotationDegrees)) return outline;
+    if (rotationDegrees % 90 !== 0 && isLevelRectangle(outline)) return [];
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    const radians = -rotationDegrees * Math.PI / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    return outline.map(([x, y]) => [
+      cx + (x - cx) * cos - (y - cy) * sin,
+      cy + (x - cx) * sin + (y - cy) * cos
+    ]);
+  }
+  function isLevelRectangle(outline) {
+    return outline.length === 4 && outline.every(([x, y], index) => {
+      const [nextX, nextY] = outline.at((index + 1) % 4);
+      return x === nextX !== (y === nextY);
+    });
+  }
   function parsePolygon(maskPolygon) {
     if (!maskPolygon) return null;
     try {
@@ -78,7 +97,8 @@ var PageSceneStatic = (() => {
     boxY = 0,
     maskPolygon,
     fontWeight = "normal",
-    fontStyle = "normal"
+    fontStyle = "normal",
+    keepToOutline = false
   }, measureText) {
     const cleanText = (text || "").replace(/\r\n/g, "\n");
     let polygonPoints = parsePolygon(maskPolygon);
@@ -228,7 +248,8 @@ var PageSceneStatic = (() => {
         return {
           lines: lines2,
           lineCenters: lines2.map(() => boxX + maxWidth / 2),
-          failed: wordOverflow
+          failed: wordOverflow,
+          leftOutline: Boolean(polygonPoints)
         };
       }
       const lineHeight = fontSize2 * LINE_HEIGHT_MULTIPLIER;
@@ -335,7 +356,7 @@ var PageSceneStatic = (() => {
       const out = {
         res,
         fitsHeight,
-        fitsClean: fitsHeight && !res.failed && unbroken && widestLine <= maxWidth,
+        fitsClean: fitsHeight && !res.failed && !(keepToOutline && res.leftOutline) && unbroken && widestLine <= maxWidth,
         fitsContained: fitsHeight && widestLine <= maxWidth
       };
       evaluated.set(fontSize2, out);
@@ -450,9 +471,16 @@ var PageSceneStatic = (() => {
           shape: object.style.shape === "elliptical" ? "elliptical" : "rectangular",
           boxX: fitBox.x,
           boxY: fitBox.y,
-          maskPolygon: object.style.maskPolygon ? JSON.stringify(object.style.maskPolygon) : void 0,
+          maskPolygon: object.style.maskPolygon ? JSON.stringify(
+            outlineInTextFrame(
+              object.style.maskPolygon,
+              object.transform,
+              object.transform.rotationDegrees
+            )
+          ) : void 0,
           fontWeight: String(object.style.weight),
-          fontStyle: object.style.fontStyle === "italic" ? "italic" : "normal"
+          fontStyle: object.style.fontStyle === "italic" ? "italic" : "normal",
+          keepToOutline: Boolean(object.transform.rotationDegrees)
         },
         measureText
       );
