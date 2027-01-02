@@ -2322,7 +2322,7 @@ pub fn cleanup_region_entry_with(input_generation: i32, region: &OcrRegion, acti
         "{input_generation}:{}:{}:{}:{}:{}:{action}",
         region.id, region.bbox_x, region.bbox_y, region.bbox_w, region.bbox_h
     );
-    json!({
+    let mut entry = json!({
         "regionId": region.id,
         "x": region.bbox_x,
         "y": region.bbox_y,
@@ -2331,7 +2331,19 @@ pub fn cleanup_region_entry_with(input_generation: i32, region: &OcrRegion, acti
         "policyAction": action,
         "ocrText": region.text,
         "inputDigest": hex::encode(Sha256::digest(digest_input.as_bytes())),
-    })
+    });
+    // OCR asks for a redraw on a balloon whose lettering touches the border: a flat fill would
+    // leave a gap in it. Every other region's entry stays as it was.
+    let asks_for_redraw = region
+        .ownership_provenance
+        .as_ref()
+        .and_then(|provenance| provenance.get("cleanupMode"))
+        .and_then(Value::as_str)
+        == Some("aot");
+    if asks_for_redraw {
+        entry["cleanupMode"] = json!("aot");
+    }
+    entry
 }
 
 /// Queue one cleanup job for `regions` of a page. `replace` forces the `replace` action, which an
@@ -7020,6 +7032,25 @@ mod textbox_tests {
         neighbour["bubbleId"] = serde_json::json!("bubble_0");
         let neighbour = region(neighbour);
         assert_eq!(grown(&r, &[r.clone(), neighbour]), INSET_BOX);
+    }
+
+    #[test]
+    fn a_cleanup_entry_asks_for_a_redraw_only_when_ocr_did() {
+        let plain = region(bubble_region(60, 540, 440, 300));
+        let before = cleanup_region_entry(1, &plain);
+        assert!(before.get("cleanupMode").is_none());
+
+        let mut marked = plain.clone();
+        marked.ownership_provenance = Some(serde_json::json!({ "cleanupMode": "aot" }));
+        let mut entry = cleanup_region_entry(1, &marked);
+        assert_eq!(entry["cleanupMode"], "aot");
+        // Nothing else about the entry moves.
+        entry.as_object_mut().unwrap().remove("cleanupMode");
+        assert_eq!(entry, before);
+
+        // Anything but a redraw is not OCR's to choose.
+        marked.ownership_provenance = Some(serde_json::json!({ "cleanupMode": "off" }));
+        assert_eq!(cleanup_region_entry(1, &marked), before);
     }
 
     #[test]
