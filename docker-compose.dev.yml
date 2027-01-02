@@ -81,6 +81,11 @@ services:
       WORKER_URLS: http://worker:8000
       WORKER_POLL_MS: ${WORKER_POLL_MS:-2000}
       RENDER_DEBOUNCE_SECONDS: ${RENDER_DEBOUNCE_SECONDS:-30}
+      # Storage clean-up (#464): deletes stored files no page uses. See .env.example.
+      STORAGE_CLEANUP: ${STORAGE_CLEANUP:-on}
+      STORAGE_CLEANUP_INTERVAL_HOURS: ${STORAGE_CLEANUP_INTERVAL_HOURS:-24}
+      STORAGE_CLEANUP_GRACE_HOURS: ${STORAGE_CLEANUP_GRACE_HOURS:-24}
+      STORAGE_CLEANUP_MAX_SHARE: ${STORAGE_CLEANUP_MAX_SHARE:-0.5}
       PAGE_RENDERER_URL: http://page-renderer:8090
       CONTEXT_PATH: ${CONTEXT_PATH:-/tlhub}
       # Every signed-in user is an admin; false goes back to the stored roles.
