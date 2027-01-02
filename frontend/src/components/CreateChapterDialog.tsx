@@ -13,6 +13,11 @@ import { fetchHighestChapterNumber } from "./chapterNumbering";
 import ModelOverridesAccordion, {
   type ModelOverridesValue,
 } from "./ModelOverridesAccordion";
+import {
+  cleanFallbackOverrides,
+  inheritedFallbackLists,
+  type FallbackOverrides,
+} from "../utils/fallbackLists";
 
 interface CreateChapterDialogProps {
   open: boolean;
@@ -86,6 +91,9 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
   const [useFallbackModels, setUseFallbackModels] = useState<boolean | null>(
     editingChapter?.useFallbackModels ?? null,
   );
+  const [fallbackModels, setFallbackModels] = useState<FallbackOverrides>(
+    cleanFallbackOverrides(editingChapter?.fallbackModels),
+  );
 
   const [settings, setSettings] = useState<SystemSettingsDto | null>(null);
   const [saving, setSaving] = useState(false);
@@ -124,6 +132,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
         editingChapter.tlRefusalFallbackModels ?? null,
       );
       setUseFallbackModels(editingChapter.useFallbackModels ?? null);
+      setFallbackModels(cleanFallbackOverrides(editingChapter.fallbackModels));
     } else {
       setNumber(defaultNum);
       setTitle("");
@@ -143,6 +152,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
       setCleanupHaloGrow(null);
       setTlRefusalFallbackModels(null);
       setUseFallbackModels(null);
+      setFallbackModels({});
     }
   } else if (!open && prevOpen) {
     setPrevOpen(false);
@@ -199,6 +209,8 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
     };
   }, [open, editingChapter, selectedSeries, user.token]);
 
+  const inheritedFallbacks = inheritedFallbackLists(selectedSeries, settings);
+
   const overridesValue: ModelOverridesValue = {
     ocrProvider,
     ocrModel,
@@ -215,6 +227,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
     cleanupHaloGrow,
     useFallbackModels,
     tlRefusalFallbackModels,
+    fallbackModels,
   };
 
   const overrideSetters: {
@@ -235,6 +248,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
     cleanupHaloGrow: setCleanupHaloGrow,
     tlRefusalFallbackModels: setTlRefusalFallbackModels,
     useFallbackModels: setUseFallbackModels,
+    fallbackModels: setFallbackModels,
   };
 
   const handleOverrideChange = <K extends keyof ModelOverridesValue>(
@@ -276,6 +290,7 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
           cleanupHaloGrow,
           useFallbackModels: useFallbackModels,
           tlRefusalFallbackModels,
+          fallbackModels,
         }),
       });
       if (!res.ok) {
@@ -377,6 +392,8 @@ const CreateChapterDialog: React.FC<CreateChapterDialogProps> = ({
                 : undefined),
             tlRefusalFallbackModelsFromSeries:
               selectedSeries?.tlRefusalFallbackModels != null,
+            fallbackModels: inheritedFallbacks.lists,
+            fallbackModelsFromSeries: inheritedFallbacks.fromSeries,
           }}
         />
       </DialogContent>

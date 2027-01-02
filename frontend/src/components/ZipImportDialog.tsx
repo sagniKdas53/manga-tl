@@ -77,6 +77,7 @@ const EMPTY_OVERRIDES: ModelOverridesValue = {
   cleanupHaloGrow: null,
   useFallbackModels: null,
   tlRefusalFallbackModels: null,
+  fallbackModels: {},
 };
 
 /** "[Group] Some Title (Ch. 3).zip" → "[Group] Some Title (Ch. 3)" */
@@ -1016,6 +1017,7 @@ export const ZipImportDialog: React.FC<ZipImportDialogProps> = ({
               settings={settings}
               inherited={inherited}
               showRefusalList={false}
+              showFallbackLists={false}
               ocrModelLabel="OCR Model"
               tlModelLabel="TL Model"
               localOcrModelLabel="Local"

@@ -390,6 +390,7 @@ describe("Dashboard Component", () => {
             cleanupHaloGrow: null,
             useFallbackModels: null,
             tlRefusalFallbackModels: null,
+            fallbackModels: {},
           }),
         });
         expect(mockSetSeriesList).toHaveBeenCalled();
@@ -463,6 +464,7 @@ describe("Dashboard Component", () => {
           cleanupHaloGrow: null,
           useFallbackModels: null,
           tlRefusalFallbackModels: null,
+          fallbackModels: {},
         }),
       });
     });
@@ -892,6 +894,7 @@ describe("Dashboard Component", () => {
             cleanupHaloGrow: null,
             useFallbackModels: null,
             tlRefusalFallbackModels: null,
+            fallbackModels: {},
           }),
         });
         expect(mockSetSeriesList).toHaveBeenCalled();

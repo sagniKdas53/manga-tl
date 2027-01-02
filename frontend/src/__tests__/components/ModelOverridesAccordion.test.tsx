@@ -48,6 +48,7 @@ const emptyValue: ModelOverridesValue = {
   cleanupHaloGrow: null,
   useFallbackModels: null,
   tlRefusalFallbackModels: null,
+  fallbackModels: {},
 };
 
 const Harness = ({
@@ -91,7 +92,7 @@ describe("ModelOverridesAccordion", () => {
   it("renders the summary with overridden/inherited counts", () => {
     render(<Harness inherited={{}} />);
     expect(screen.getByText("Model Overrides (Optional)")).toBeInTheDocument();
-    expect(screen.getByText("0 overridden, 15 inherited")).toBeInTheDocument();
+    expect(screen.getByText("0 overridden, 19 inherited")).toBeInTheDocument();
   });
 
   it("shows the inherited value for non-overridden selects", () => {
@@ -145,14 +146,14 @@ describe("ModelOverridesAccordion", () => {
 
     // Override applied: shows the overridden value, chip counts it, X appears
     expect(getFallbackSelect().textContent).toBe("Disabled");
-    expect(screen.getByText("1 overridden, 14 inherited")).toBeInTheDocument();
+    expect(screen.getByText("1 overridden, 18 inherited")).toBeInTheDocument();
     const clearBtns = document.querySelectorAll('[data-testid="CloseIcon"]');
     expect(clearBtns.length).toBe(1);
 
     // Clearing reverts to displaying the inherited value
     fireEvent.click(clearBtns[0]);
     expect(getFallbackSelect().textContent).toBe("Enabled");
-    expect(screen.getByText("0 overridden, 15 inherited")).toBeInTheDocument();
+    expect(screen.getByText("0 overridden, 19 inherited")).toBeInTheDocument();
     expect(document.querySelectorAll('[data-testid="CloseIcon"]').length).toBe(
       0,
     );
@@ -167,7 +168,7 @@ describe("ModelOverridesAccordion", () => {
     );
     expect(getFallbackSelect().textContent).toBe("Enabled");
     // Still counts as overridden because the value is explicitly set
-    expect(screen.getByText("1 overridden, 14 inherited")).toBeInTheDocument();
+    expect(screen.getByText("1 overridden, 18 inherited")).toBeInTheDocument();
     expect(document.querySelectorAll('[data-testid="CloseIcon"]').length).toBe(
       1,
     );
@@ -274,7 +275,7 @@ describe("ModelOverridesAccordion", () => {
 
     fireEvent.change(field, { target: { value: "0.9" } });
     expect(field).toHaveValue(0.9);
-    expect(screen.getByText("1 overridden, 14 inherited")).toBeInTheDocument();
+    expect(screen.getByText("1 overridden, 18 inherited")).toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", {
         name: "Clear OCR Grouping Threshold override",
@@ -294,6 +295,12 @@ describe("ModelOverridesAccordion", () => {
     );
     // The refusal list is a whole row of its own, after the paired fields.
     expect(cells.pop()).toMatch(/^# Models to try when a model refuses/);
+    // Before it, the translation and QA "models to try next" lists, whole rows too (#441); the
+    // OCR one closes the OCR group.
+    for (const stage of ["Vision QA", "Text QA", "Translation"]) {
+      expect(cells.pop()).toMatch(new RegExp(`^# ${stage} models to try next`));
+    }
+    expect(cells.splice(7, 1)[0]).toMatch(/^# OCR models to try next/);
     expect(cells).toEqual([
       "# OCR & Cleanup",
       "OCR Provider",
@@ -333,7 +340,7 @@ describe("ModelOverridesAccordion", () => {
     expect(getSelectByLabel("Erase Text Outlines")).toHaveTextContent(
       "Enabled",
     );
-    expect(screen.getByText("1 overridden, 14 inherited")).toBeInTheDocument();
+    expect(screen.getByText("1 overridden, 18 inherited")).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", {
@@ -459,7 +466,7 @@ describe("ModelOverridesAccordion", () => {
         onChange={onChange}
       />,
     );
-    expect(screen.getByText("1 overridden, 14 inherited")).toBeInTheDocument();
+    expect(screen.getByText("1 overridden, 18 inherited")).toBeInTheDocument();
     expect(
       screen.getByText(
         "None. A declined line is retried once on the same model without context.",
@@ -483,11 +490,12 @@ describe("ModelOverridesAccordion", () => {
         initialValue={{ tlProvider: "gemini" }}
       />,
     );
+    // The refusal row and the translation fallback row (#441) both say so.
     expect(
-      screen.getByText(
+      screen.getAllByText(
         "Inherited: the list saved for gemini in System Settings.",
       ),
-    ).toBeInTheDocument();
+    ).toHaveLength(2);
   });
 
   it("keeps a series' own refusal list under another translation provider", () => {
@@ -519,5 +527,50 @@ describe("ModelOverridesAccordion", () => {
     expect(
       screen.queryByText("Models to try when a model refuses"),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("ModelOverridesAccordion fallback lists (#441)", () => {
+  it("shows the inherited list, sets one here and clears it", () => {
+    render(
+      <Harness
+        inherited={{
+          tlProvider: "openrouter",
+          fallbackModels: { tl: ["fb-a"] },
+        }}
+      />,
+    );
+    expect(screen.getByText("Inherited: fb-a")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Set Translation models to try next here",
+      }),
+    );
+    expect(
+      screen.getByRole("list", { name: "Translation models to try next" }),
+    ).toHaveTextContent("fb-a");
+    expect(screen.getByText("1 overridden, 18 inherited")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Clear Translation models to try next override",
+      }),
+    );
+    expect(screen.getByText("Inherited: fb-a")).toBeInTheDocument();
+    expect(screen.getByText("0 overridden, 19 inherited")).toBeInTheDocument();
+  });
+
+  it("says none when the parent's list is empty, and keeps a series' list under another provider", () => {
+    render(
+      <Harness
+        inherited={{
+          ocrProvider: "openrouter",
+          fallbackModels: { ocr: [], qaLlm: ["series-qa"] },
+          fallbackModelsFromSeries: { qaLlm: true },
+        }}
+        initialValue={{ qaProvider: "gemini" }}
+      />,
+    );
+    expect(screen.getByText("Inherited: none.")).toBeInTheDocument();
+    expect(screen.getByText("Inherited: series-qa")).toBeInTheDocument();
   });
 });
