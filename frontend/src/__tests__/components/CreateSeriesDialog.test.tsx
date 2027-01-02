@@ -142,7 +142,7 @@ describe("CreateSeriesDialog", () => {
     expect(
       screen.getByRole("heading", { name: "Edit One-shot" }),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/Model Overrides/)).toBeNull();
+    expect(screen.queryByText(/Models and processing/)).toBeNull();
     expect(
       screen.getByText(/models are set on its chapter/),
     ).toBeInTheDocument();

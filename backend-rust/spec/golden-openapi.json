@@ -129,6 +129,25 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "fallbackModels": {
+            "description": "Model sync (#441): this chapter's own fallback lists per stage. A stage left out inherits the series, then System Settings; an empty list means none. Omitted on a PUT leaves the lists alone; null inherits every stage.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FallbackOverrides"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resolvedFallbackModels": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FallbackOverrides"
+              }
+            ],
+            "description": "The fallback list of every stage for the chapter's resolved providers, as its jobs resolve them (before the Settings model is added as the last rung)."
           }
         },
         "type": "object"
@@ -1197,6 +1216,17 @@
             },
             "type": "array"
           },
+          "fallbackModels": {
+            "description": "Model sync (#441): this series' own fallback lists per stage. A stage left out inherits System Settings; an empty list means none. Omitted on a PUT leaves the lists alone; null inherits every stage.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FallbackOverrides"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "kind": {
             "description": "series or oneshot (a series holding exactly one chapter, #226).",
             "enum": [
@@ -1349,6 +1379,10 @@
             "description": "Translation asks the model for `refused` and `refusalReason` on every region; default false. Global only. Applies to jobs queued from now on.",
             "type": "boolean"
           },
+          "autoModels": {
+            "description": "Model sync may fill empty fallback lists, and replace a withdrawn model that has no fallback left, with the provider's free models; default true. Omitted on a PUT leaves it unchanged.",
+            "type": "boolean"
+          },
           "qaVisionCrops": {
             "description": "Vision QA judges a sheet of region crops instead of the whole page; default false. Global only. Applies to jobs queued from now on.",
             "type": "boolean"
@@ -1383,6 +1417,27 @@
             },
             "type": "array"
           },
+          "ocrFallbackModels": {
+            "description": "Model sync (#441): OCR models to try next, in order, for ocrProvider. Same rules as tlRefusalFallbackModels.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tlFallbackModels": {
+            "description": "Translation models to try next when a model fails or is retired, for tlProvider. Not the refusal list. Same rules.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "qaLlmFallbackModels": {
+            "description": "Text QA models to try next, for qaProvider. Same rules.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "qaReasoningEffort": {
             "description": "Reasoning effort for QA calls (max, xhigh, high, medium, low, minimal, none), or empty for the model default. Same rules as tlReasoningEffort.",
             "type": "string"
@@ -1409,6 +1464,64 @@
           }
         },
         "type": "object"
+      },
+      "FallbackOverrides": {
+        "type": "object",
+        "description": "Model sync (#441): ordered fallback lists per stage. A stage left out (or null) inherits; an empty list means none.",
+        "properties": {
+          "ocr": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tl": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "qaLlm": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "qaVlm": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "CustomModel": {
         "type": "object",
@@ -5982,6 +6095,50 @@
         "tags": [
           "settings-controller"
         ]
+      }
+    },
+    "/api/settings/models": {
+      "get": {
+        "tags": [
+          "settings-controller"
+        ],
+        "operationId": "getModelStatus",
+        "description": "Model sync (#440): last catalog refresh and check, and every model a setting names that its provider no longer lists.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/models/sync": {
+      "post": {
+        "tags": [
+          "settings-controller"
+        ],
+        "operationId": "syncModels",
+        "description": "\"Sync models now\": the worker refreshes the catalogs, then the check runs. 502 when no worker could refresh.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/settings/custom-models": {

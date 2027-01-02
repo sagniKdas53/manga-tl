@@ -39,7 +39,14 @@ export interface ModelCheckReport {
   checkedAt?: string;
   ok?: boolean;
   error?: string;
-  actions?: { kind: string; model: string; use: ModelUse }[];
+  actions?: {
+    kind: string;
+    model: string;
+    replacement?: string;
+    use: ModelUse;
+  }[];
+  /** Empty fallback lists the check filled with free models. */
+  filled?: { provider: string; models: string[]; use: ModelUse }[];
 }
 
 /** Model sync (#440): what the Settings page shows. */
@@ -64,6 +71,26 @@ export const providerName = (provider: string) =>
     : provider === "nvidia"
       ? "NVIDIA"
       : provider;
+
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** What the last check changed, in one line; null when it changed nothing. */
+export const syncChanges = (
+  check: ModelCheckReport | null | undefined,
+): string | null => {
+  const actions = check?.actions ?? [];
+  const replaced = actions.filter((a) => a.kind === "promoted").length;
+  const removed = actions.filter((a) => a.kind === "removed").length;
+  const needs = actions.filter((a) => a.kind === "needsModel").length;
+  const filled = check?.filled?.length ?? 0;
+  const parts = [
+    replaced > 0 ? `${count(replaced, "model")} replaced` : "",
+    filled > 0 ? `${count(filled, "empty list")} filled` : "",
+    removed > 0 ? `${count(removed, "fallback")} removed` : "",
+    needs > 0 ? `${count(needs, "model")} for you to pick` : "",
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(", ") : null;
+};
 
 const formatTime = (iso: string) =>
   new Date(iso).toLocaleString(undefined, {

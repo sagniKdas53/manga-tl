@@ -1492,7 +1492,9 @@ async fn fallback_lists_resolve_per_stage_and_reach_jobs() {
 /// model with no fallback left is kept and reported, and a model that comes back is forgotten.
 #[tokio::test]
 async fn retired_models_are_replaced_by_their_fallbacks() {
-    use manga_backend::model_sync::{CHECK_REPORT_KEY, LIVE_MODELS_KEY, RETIRED_KEY, check_models};
+    use manga_backend::model_sync::{
+        CHECK_REPORT_KEY, LIVE_MODELS_KEY, RETIRED_KEY, Trigger, check_models,
+    };
     use manga_backend::settings::TL_FALLBACK_MODELS;
     let Some((app, pool, jwt, redis, state)) = app().await else {
         eprintln!("skipping: SPRING_DATASOURCE_URL/REDIS_TEST_ADDR not set");
@@ -1591,7 +1593,7 @@ async fn retired_models_are_replaced_by_their_fallbacks() {
     let chapter_id: Uuid = chapter["id"].as_str().unwrap().parse().unwrap();
 
     // First check: noted and handed to the worker, nothing changed yet.
-    let report = check_models(&state).await;
+    let report = check_models(&state, Trigger::Background).await;
     let missing: Vec<String> = report["newlyMissing"]
         .as_array()
         .unwrap_or_else(|| panic!("{report}"))
@@ -1626,7 +1628,7 @@ async fn retired_models_are_replaced_by_their_fallbacks() {
     .await
     .unwrap();
     set_live(vec!["ms-next", "ms-other", "ms-series-next"]).await;
-    let report = check_models(&state).await;
+    let report = check_models(&state, Trigger::Background).await;
     let actions = report["actions"].as_array().unwrap();
     let needs = actions
         .iter()
@@ -1681,7 +1683,7 @@ async fn retired_models_are_replaced_by_their_fallbacks() {
     assert!(retired[P]["ms-dead"]["retiredAt"].is_string(), "{retired}");
 
     // A second run changes nothing more.
-    let report = check_models(&state).await;
+    let report = check_models(&state, Trigger::Background).await;
     assert!(
         report["actions"]
             .as_array()
@@ -1718,7 +1720,7 @@ async fn retired_models_are_replaced_by_their_fallbacks() {
 
     // A model that comes back is forgotten.
     set_live(vec!["ms-dead-ocr", "ms-other", "ms-series-next"]).await;
-    let report = check_models(&state).await;
+    let report = check_models(&state, Trigger::Background).await;
     assert!(
         report["returned"]
             .as_array()

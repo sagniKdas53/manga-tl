@@ -1915,6 +1915,8 @@ export interface components {
             cleanupHaloGrow?: boolean;
             /** @description Translation asks the model for `refused` and `refusalReason` on every region; default false. Global only. Applies to jobs queued from now on. */
             refusalFields?: boolean;
+            /** @description Model sync may fill empty fallback lists, and replace a withdrawn model that has no fallback left, with the provider's free models; default true. Omitted on a PUT leaves it unchanged. */
+            autoModels?: boolean;
             /** @description Vision QA judges a sheet of region crops instead of the whole page; default false. Global only. Applies to jobs queued from now on. */
             qaVisionCrops?: boolean;
             /** @description With qaVisionCrops on, a region that cannot be cropped is left out of vision QA and flagged for review instead of the whole page being sent; default false. Global only. */

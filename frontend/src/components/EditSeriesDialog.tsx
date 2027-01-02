@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Dialog from "@mui/material/Dialog";
 import DialogActions from "@mui/material/DialogActions";
@@ -196,7 +197,7 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
     <Dialog
       open={open}
       onClose={onClose}
-      maxWidth="sm"
+      maxWidth="md"
       fullWidth
     >
       <DialogTitle>Edit Series</DialogTitle>
@@ -211,66 +212,66 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
             margin="normal"
             placeholder="e.g. My Hero Academia"
           />
-          <FormControl
-            fullWidth
-            margin="normal"
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr 2fr" },
+              gap: 2,
+              mt: 1,
+            }}
           >
-            <InputLabel>Source Language</InputLabel>
-            <Select
-              value={lang}
-              label="Source Language"
-              onChange={(e) => setLang(e.target.value)}
-            >
-              {LANG_OPTS.map((l) => (
-                <MenuItem
-                  key={l}
-                  value={l}
-                >
-                  {l}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-          <FormControl
-            fullWidth
-            margin="normal"
-          >
-            <InputLabel>Target Language</InputLabel>
-            <Select
-              value={targetLang}
-              label="Target Language"
-              onChange={(e) => setTargetLang(e.target.value)}
-            >
-              {TARGET_OPTS.map((l) => (
-                <MenuItem
-                  key={l}
-                  value={l}
-                >
-                  {l}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-          <FormControl
-            fullWidth
-            margin="normal"
-          >
-            <InputLabel>Reading Direction</InputLabel>
-            <Select
-              value={direction}
-              label="Reading Direction"
-              onChange={(e) => setDirection(e.target.value)}
-            >
-              {DIR_OPTS.map((d) => (
-                <MenuItem
-                  key={d.value}
-                  value={d.value}
-                >
-                  {d.label}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
+            <FormControl fullWidth>
+              <InputLabel>Source Language</InputLabel>
+              <Select
+                value={lang}
+                label="Source Language"
+                onChange={(e) => setLang(e.target.value)}
+              >
+                {LANG_OPTS.map((l) => (
+                  <MenuItem
+                    key={l}
+                    value={l}
+                  >
+                    {l}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <FormControl fullWidth>
+              <InputLabel>Target Language</InputLabel>
+              <Select
+                value={targetLang}
+                label="Target Language"
+                onChange={(e) => setTargetLang(e.target.value)}
+              >
+                {TARGET_OPTS.map((l) => (
+                  <MenuItem
+                    key={l}
+                    value={l}
+                  >
+                    {l}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <FormControl fullWidth>
+              <InputLabel>Reading Direction</InputLabel>
+              <Select
+                value={direction}
+                label="Reading Direction"
+                onChange={(e) => setDirection(e.target.value)}
+              >
+                {DIR_OPTS.map((d) => (
+                  <MenuItem
+                    key={d.value}
+                    value={d.value}
+                  >
+                    {d.label}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+          </Box>
 
           <ModelOverridesAccordion
             token={user.token}
@@ -297,9 +298,6 @@ export const EditSeriesDialog: React.FC<EditSeriesDialogProps> = ({
               tlRefusalFallbackModels: settings?.tlRefusalFallbackModels,
               fallbackModels: settingsFallbackLists(settings),
             }}
-            ocrModelLabel="OCR Model"
-            tlModelLabel="TL Model"
-            localOcrModelLabel="Local"
             useResolvedQaModeForDisable={false}
           />
         </DialogContent>

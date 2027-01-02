@@ -1,5 +1,5 @@
 import { safeFetch } from "../utils";
-import type { CustomModel } from "../types";
+import type { CustomModel, ModelEntry, SystemSettingsDto } from "../types";
 
 /** The Select value of the "Custom model ID…" entry; it is never saved as a model. */
 export const CUSTOM_MODEL_VALUE = "__custom_model__";
@@ -40,3 +40,18 @@ export async function saveCustomModels(
   if (!res.ok) throw new Error("Could not save custom models");
   return (await res.json()) as CustomModel[];
 }
+
+/** The model a newly chosen provider starts with: its first free one, else its first. */
+export const firstModel = (models: ModelEntry[]): string =>
+  (models.find((m) => m.free) ?? models[0])?.id ?? "";
+
+/** The models a provider offers for a task; older backends send one plain list per task. */
+export const catalogModels = (
+  settings: SystemSettingsDto | null | undefined,
+  provider: string,
+  task: ModelCapability,
+  legacy: string[] | undefined,
+): ModelEntry[] =>
+  settings?.providerModelsMap
+    ? (settings.providerModelsMap[provider]?.[task] ?? [])
+    : (legacy ?? []).map((id) => ({ id, name: id }));

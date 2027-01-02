@@ -119,6 +119,10 @@ pub struct SystemSettingsDto {
     /// Reasoning effort for QA calls. Same rules as `tlReasoningEffort`.
     #[serde(default)]
     pub qaReasoningEffort: Option<String>,
+    /// Model sync: whether the check may fill empty fallback lists, and replace a withdrawn model
+    /// that has none, with the provider's free models. `None` on a PUT leaves it as it is.
+    #[serde(default)]
+    pub autoModels: Option<bool>,
     /// Model IDs typed in rather than picked from the catalog. Read-only here: a PUT of the whole
     /// settings object ignores it, and `PUT /api/settings/custom-models` replaces the list.
     #[serde(default)]
@@ -190,6 +194,9 @@ async fn build_dto(state: &AppState) -> SystemSettingsDto {
         refusalFields: Some(global.refusal_fields),
         qaVisionCrops: Some(global.qa_vision_crops),
         qaSkipUncroppable: Some(global.qa_skip_uncroppable),
+        autoModels: Some(
+            setting_value(&state.pool, crate::model_sync::AUTO_MODELS, "true").await != "false",
+        ),
         customModels: Some(state.providers.custom_models()),
         tlRefusalFallbackModels: Some(global.tl_refusal_fallback_models),
         qaVlmFallbackModels: Some(global.qa_vlm_fallback_models),
@@ -484,6 +491,7 @@ async fn save_dto_settings(
         ("refusalFields", dto.refusalFields),
         ("qaVisionCrops", dto.qaVisionCrops),
         ("qaSkipUncroppable", dto.qaSkipUncroppable),
+        (crate::model_sync::AUTO_MODELS, dto.autoModels),
     ] {
         if let Some(enabled) = value {
             save_setting(pool, key, if enabled { "true" } else { "false" }).await?;
@@ -541,6 +549,8 @@ pub async fn update_settings(
         tracing::error!("Could not persist geometry settings: {err}");
         return crate::error::internal_error("/api/settings");
     }
+    // Clears the notice of a model just replaced, and fills a list just left empty.
+    crate::model_sync::check_models(&state, crate::model_sync::Trigger::Background).await;
 
     Json(build_dto(&state).await).into_response()
 }
@@ -717,6 +727,6 @@ pub async fn sync_models(State(state): State<AppState>, user: AuthUser) -> Respo
     if let Some(redis) = &state.redis {
         state.providers.reload(redis).await;
     }
-    crate::model_sync::check_models(&state).await;
+    crate::model_sync::check_models(&state, crate::model_sync::Trigger::Manual).await;
     Json(crate::model_sync::status(&state).await).into_response()
 }
